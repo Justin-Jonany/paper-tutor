@@ -74,9 +74,12 @@ def build_paper():
             "sections": [{"title": t, "appendix": a, "text": x} for t, a, x in secs], "chunks": []}
 
 
-def loc(p, idx, quote, role="primary", table=None):
-    return {"section_index": idx, "section_title": p["sections"][idx]["title"],
-            "table": table, "quote": quote, "role": role}
+def loc(p, idx, quote, role="primary", table=None, part=None):
+    d = {"section_index": idx, "section_title": p["sections"][idx]["title"],
+         "table": table, "quote": quote, "role": role}
+    if part is not None:
+        d["part"] = part
+    return d
 
 
 def question(p, n, cat, paraphrased, locs, i):
@@ -116,7 +119,7 @@ def build_goldens(p):
         add("appendix_only", False, [loc(p, sec, fact(i))], i)
     for a, b in ((15, 16), (15, 16), (15, 16)):
         q = add("cross_section", False,
-                [loc(p, 2, fact(a), "part"), loc(p, 4, fact(b), "part")], a)
+                [loc(p, 2, fact(a), "part", part=1), loc(p, 4, fact(b), "part", part=2)], a)
         q["required"] = ["%s points" % val(a), "%s points" % val(b)]
     # distinct wording so the cross-section trio are not near-duplicates
     qs[-3]["question"] = "Compare the %s %s result with the %s %s result." % (BIRDS[15], COLORS[15], BIRDS[16], COLORS[16])
@@ -236,6 +239,26 @@ def run_mutations():
     mutation("cross_section parts same top-level", lambda g: cat_q(g, "cross_section")["gold_locations"].__setitem__(1, loc(PAPER, 3, "Implementation notes follow.", "part")), "different top-level sections")
     mutation("cross_section unnumbered inherits", lambda g: cat_q(g, "cross_section")["gold_locations"].__setitem__(1, loc(PAPER, 5, "Minor ablations changed little.", "part")) or cat_q(g, "cross_section")["gold_locations"].__setitem__(0, loc(PAPER, 4, fact(16), "part")), "different top-level sections")
     mutation("cross_section cited_single true", lambda g: cat_q(g, "cross_section").update(cited_single=True), "cited_single false")
+    cs = lambda g: cat_q(g, "cross_section")
+    mutation("cross_section part number missing", lambda g: cs(g)["gold_locations"][0].pop("part"), "needs an integer 'part'")
+    mutation("cross_section duplicate part numbers", lambda g: cs(g)["gold_locations"][1].update(part=1), "distinct part numbers 1..2")
+    mutation("cross_section part numbers not from 1", lambda g: cs(g)["gold_locations"][1].update(part=3), "distinct part numbers 1..2")
+    mutation("cross_section primary forbidden", lambda g: cs(g)["gold_locations"][0].update(role="primary"), "must not have a 'primary'")
+    mutation("cross_section equivalent unknown part",
+             lambda g: cs(g)["gold_locations"].append(loc(PAPER, 3, "Implementation notes follow.", "equivalent", part=5)),
+             "names part 5")
+    mutation("cross_section equivalent without part",
+             lambda g: cs(g)["gold_locations"].append(loc(PAPER, 3, "Implementation notes follow.", "equivalent")),
+             "needs an integer 'part'")
+    mutation("part field outside cross_section", lambda g: g["questions"][5]["gold_locations"][0].update(part=1), "only for cross_section locations")
+    mutation("part field non-int", lambda g: cs(g)["gold_locations"][0].update(part="1"), "wrong type")
+    mutation("followup parts scheme: bad numbers",
+             lambda g: g["followups"][0]["turn2"].update(gold_locations=[
+                 loc(PAPER, 2, fact(10), "part", part=1), loc(PAPER, 4, fact(16), "part", part=1)],
+                 cited_single=False, required=["%s points" % val(10), "%s points" % val(16)]),
+             "distinct part numbers")
+    mutation("followup: part field without part role",
+             lambda g: g["followups"][0]["turn2"]["gold_locations"][0].update(part=1), "only for cross_section locations")
     mutation("not_in_paper with locations", lambda g: cat_q(g, "not_in_paper")["gold_locations"].append(loc(PAPER, 1, fact(5))), "must have gold_locations []")
     mutation("not_in_paper cited_single", lambda g: cat_q(g, "not_in_paper").update(cited_single=True), "cited_single false")
     mutation("cited_single inconsistent", lambda g: g["questions"][5].update(cited_single=False), "cited_single must be true")
@@ -273,6 +296,40 @@ def run_mutations():
              lambda g: cat_q(g, "not_in_paper").update(question="Is this thing not mentioned in the paper at all?"), "hints that the answer is missing", kind="warn")
     mutation("warn: not_in_paper actually present",
              lambda g: cat_q(g, "not_in_paper").update(question="Variant encoder reached points suite held-out?"), "double-check the answer is really absent", kind="warn")
+
+
+def run_equivalent_tests():
+    def dup_paper(p):  # the part-2 fact is also stated in section 3
+        p["sections"][3]["text"] += " " + fact(16)
+    g = copy.deepcopy(GOOD)
+    q = cat_q(g, "cross_section")
+    errs, warns = V.validate(_with(dup_paper), g)
+    check("cross_section: unlisted duplicate warns per part",
+          any("of part 2" in w for w in warns) and not errs, str((errs, warns)))
+    for q in g["questions"]:
+        if q["category"] == "cross_section":
+            q["gold_locations"].append(loc(PAPER, 3, fact(16), "equivalent", part=2))
+    errs, warns = V.validate(_with(dup_paper), g)
+    check("cross_section: listed equivalent is valid and silences warning", not errs and not warns, str((errs, warns)))
+    # follow-up turn2 may use the parts scheme, with an equivalent
+    g = copy.deepcopy(GOOD)
+    g["followups"][0]["turn2"].update(
+        gold_locations=[loc(PAPER, 2, fact(10), "part", part=1), loc(PAPER, 4, fact(16), "part", part=2),
+                        loc(PAPER, 3, fact(16), "equivalent", part=2)],
+        cited_single=False, required=["%s points" % val(10), "%s points" % val(16)])
+    errs, _ = V.validate(_with(dup_paper), g)
+    check("followup turn2: parts scheme with equivalent is valid", not errs, str(errs))
+    c = V.collision_numbers
+    check("collision: bare year ignored", c("published in 2024") == set())
+    check("collision: year with decimals kept", c("2024.5 points") == {"2024.5"})
+    check("collision: model-name digits ignored", c("GPT-5.5 was best") == set() and c("Qwen3 was best") == set())
+    check("collision: other numbers kept next to a model name", c("GPT-5.5 scored 73.2%") == {"73.2"})
+
+
+def _with(fn):
+    p = copy.deepcopy(PAPER)
+    fn(p)
+    return p
 
 
 def run_number_tests():
@@ -362,6 +419,7 @@ def run_real_papers():
 if __name__ == "__main__":
     run_number_tests()
     run_mutations()
+    run_equivalent_tests()
     run_freeze_tests()
     run_cli_test()
     run_real_papers()

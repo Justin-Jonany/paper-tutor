@@ -51,6 +51,7 @@ TURN2_FIELDS = {
 TURN2_OPTIONAL = {"note": str}
 LOC_FIELDS = {"section_index": int, "section_title": str, "table": (str, type(None)),
               "quote": str, "role": str}
+LOC_OPTIONAL = {"part": int}
 
 STOP = set("""a an the and or but if of to in on at by for from with without as is are was were be been being
 do does did done have has had having it its this that these those there here what which who whom whose when where
@@ -133,7 +134,17 @@ def extract_numbers(s):
 def distinctive(n):
     """Skip bare 1-2 digit integers (counts, ranks) when hunting collisions."""
     digits = n.lstrip("-")
+    if "." not in digits and len(digits) == 4 and 1900 <= int(digits) <= 2099:
+        return False  # a bare year
     return "." in digits or len(digits) >= 3
+
+
+_MODEL_NAME = re.compile(r"\b[A-Za-z][A-Za-z0-9]*-?\d[\w.]*|\b[A-Za-z]+-\d[\w.]*")
+
+
+def collision_numbers(fact):
+    """Distinctive numbers of a required fact, ignoring digits inside model names (GPT-5.5, Qwen3)."""
+    return {n for n in extract_numbers(_MODEL_NAME.sub(" ", fact)) if distinctive(n)}
 
 
 # -------------------------------------------------------------------- words
@@ -308,7 +319,7 @@ def occurrences(text, quote):
 
 def check_location(r, where, loc, paper):
     """Validate one gold location. Returns normalized info dict or None."""
-    if not check_fields(r, where, loc, LOC_FIELDS):
+    if not check_fields(r, where, loc, LOC_FIELDS, LOC_OPTIONAL):
         return None
     idx, title, table, quote, role = (loc[k] for k in
                                       ("section_index", "section_title", "table", "quote", "role"))
@@ -354,7 +365,7 @@ def check_location(r, where, loc, paper):
                         allowed.update(range(a, b + 1))
                 if not any(all(i in allowed for i in line_span(p)) for p in occ):
                     r.err(where, "quote is not in the rows or caption of Table %d in sections[%d]" % (n, idx))
-    return {"index": idx, "role": role, "table": table, "quote": quote,
+    return {"index": idx, "role": role, "table": table, "quote": quote, "part": loc.get("part"),
             "appendix": bool(sec.get("appendix")), "key": paper.keys[idx]}
 
 
@@ -412,23 +423,41 @@ def check_common(r, where, q, paper, category, followup=False):
             r.err(where, "not_in_paper must have cited_single false")
         return locs, required
     if cat == "cross_section":
-        if nprim or roles.count("equivalent"):
-            r.err(where, "cross_section locations must all have role 'part'")
-        if npart < 2:
-            r.err(where, "cross_section needs 2+ 'part' locations (got %d)" % npart)
-        elif len({l["key"] for l in locs if l["role"] == "part"}) < 2:
-            r.err(where, "cross_section parts must come from different top-level sections")
+        check_parts(r, where, locs, raw)
+        if nprim:
+            r.err(where, "cross_section must not have a 'primary' location; use role 'part' (and 'equivalent' with the part number)")
         if q["cited_single"]:
             r.err(where, "cross_section must have cited_single false")
     else:
         if npart:
             r.err(where, "role 'part' is only for cross_section")
+        if any(l["part"] is not None for l in locs):
+            r.err(where, "field 'part' is only for cross_section locations")
         if nprim != 1 and len(locs) == len(raw):
             r.err(where, "exactly one 'primary' location required (got %d)" % nprim)
         if q["cited_single"] != (nprim == 1):
             r.err(where, "cited_single must be %s (true iff one primary location answers alone)"
                   % str(nprim == 1).lower())
     return locs, required
+
+
+def check_parts(r, where, locs, raw):
+    parts = [l for l in locs if l["role"] == "part"]
+    if len(parts) < 2:
+        r.err(where, "cross_section needs 2+ 'part' locations (got %d)" % len(parts))
+    elif len({l["key"] for l in parts}) < 2:
+        r.err(where, "cross_section parts must come from different top-level sections")
+    if len(locs) != len(raw):
+        return
+    for l in locs:
+        if l["part"] is None:
+            r.err(where, "every cross_section location needs an integer 'part' (section %d has none)" % l["index"])
+    nums = [l["part"] for l in parts]
+    if None not in nums and sorted(nums) != list(range(1, len(parts) + 1)):
+        r.err(where, "role 'part' items must have distinct part numbers 1..%d (got %s)" % (len(parts), nums))
+    for l in locs:
+        if l["role"] == "equivalent" and l["part"] is not None and l["part"] not in nums:
+            r.err(where, "equivalent in section %d names part %d, which no 'part' item has" % (l["index"], l["part"]))
 
 
 def check_numbers(r, where, required, locs, note, category):
@@ -565,7 +594,7 @@ def validate(paper_d, g):
 def check_followup(r, where, t2, paper):
     # Same rules as a non-cross question, except a cross-section turn2 may use parts.
     nparts = sum(1 for l in t2["gold_locations"] if isinstance(l, dict) and l.get("role") == "part")
-    cat = "cross_section" if nparts else "followup"
+    cat = "cross_section" if nparts else "followup"  # no primary: parts scheme applies
     locs, required = check_common(r, where, t2, paper, cat)
     if not t2["gold_locations"]:
         r.err(where, "turn2 needs gold_locations (not_in_paper follow-ups are not allowed)")
@@ -594,10 +623,10 @@ def check_category_rules(r, where, cat, locs, paper):
 def warn_collisions(r, where, required, locs, paper, cat):
     nums = set()
     for fact in required:
-        nums |= {n for n in extract_numbers(fact) if distinctive(n)}
+        nums |= collision_numbers(fact)
     if not nums:
         return
-    gold_idx = {l["index"] for l in locs}
+    gold_idx = {l["index"] for l in locs}  # includes listed equivalents
     if cat == "appendix_only":
         hits = [i for i, t in enumerate(paper.texts)
                 if not paper.sections[i].get("appendix") and nums & extract_numbers(t)]
@@ -605,12 +634,24 @@ def warn_collisions(r, where, required, locs, paper, cat):
             r.warn(where, "appendix_only number(s) %s also appear in main-text sections %s; "
                    "confirm the answer truly needs the appendix" % (sorted(nums & set().union(
                        *[extract_numbers(paper.texts[i]) for i in hits])), hits[:6]))
-    others = [i for i, t in enumerate(paper.texts)
-              if i not in gold_idx and nums <= {n for n in extract_numbers(t)}]
-    if others:
-        r.warn(where, "sections %s also contain all required numbers %s but are not listed; "
-               "add as equivalent if they answer fully, or make the question more specific"
-               % (others[:8] + (["..."] if len(others) > 8 else []), sorted(nums)))
+    if cat == "cross_section":
+        groups = {}
+        for l in locs:
+            if l["part"] is not None:
+                groups.setdefault(l["part"], set()).update(extract_numbers(l["quote"]))
+        checks = [(p, nums & qn) for p, qn in sorted(groups.items())]
+    else:
+        checks = [(None, nums)]
+    for part, ns in checks:
+        if not ns:
+            continue
+        others = [i for i, t in enumerate(paper.texts)
+                  if i not in gold_idx and ns <= extract_numbers(t)]
+        if others:
+            r.warn(where, "sections %s also contain all required numbers %s%s but are not listed; "
+                   "add as equivalent if they answer fully, or make the question more specific"
+                   % (others[:8] + (["..."] if len(others) > 8 else []), sorted(ns),
+                      "" if part is None else " of part %d" % part))
 
 
 _REVEAL = re.compile(r"not (?:mentioned|in the paper|reported|covered)|isn't (?:mentioned|in the paper)|"
