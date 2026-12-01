@@ -175,8 +175,8 @@ def big_papers_dir(tmp_path_factory):
     """The synthetic paper plus a long section and a long table, for cutting and pagination."""
     d = tmp_path_factory.mktemp("big_papers")
     paper = json.loads((FIX / "synth" / f"{PAPER_ID}.json").read_text())
-    sents = [f"Sentence number {i} records tide reading {i * 7 + 3} at buoy {i % 9}." for i in range(400)]
-    rows = [f"- Station = S{i:03d}; Error (%) = {i % 10}.{(i * 3) % 10}; Memory (KB) = {i + 1}.0" for i in range(250)]
+    sents = [f"Sentence number {i} records mussel count {i * 7 + 3} at reach {i % 9}." for i in range(400)]
+    rows = [f"- Station = S{i:03d}; Error (%) = {i % 10}.{(i * 3) % 10}; Effort (days) = {i + 1}.0" for i in range(250)]
     table = "Table 7: Per-station errors on the invented long run.\n" + "\n".join(rows)
     # An appendix, so it stays out of the fixed prompt and is reachable only through the tools.
     paper["sections"].append({"title": "Appendix C Long digression", "text": " ".join(sents) + "\n\n" + table,

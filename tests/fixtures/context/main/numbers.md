@@ -1,4 +1,4 @@
 # Numbers
 
-- Lanternfish relative error on Harbor-9: 2.7% (Table 1).
-- Lanternfish memory: 3.0 KB (Table 1).
+- Quadrat relative error on Creek-9: 2.7% (Table 1).
+- Quadrat effort: 3.0 field days (Table 1).

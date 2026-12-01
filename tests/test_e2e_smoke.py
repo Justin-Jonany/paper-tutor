@@ -29,28 +29,28 @@ def test_page_loads_and_shows_the_engine_and_papers(page, tutor_server, watched)
 
 def test_ask_a_question_and_see_the_streamed_answer_and_tool_log(page, tutor_server, engine, watched):
     engine.script(
-        call("search", query="harmonic mean"),
-        say("The estimate uses a **harmonic mean** (Sec 3.2) with $m^2$ in the numerator. "
+        call("search", query="scaled sum"),
+        say("The estimate uses a **scaled sum** (Sec 3.2) with $q^2$ in the numerator. "
             "It reaches 2.7% error, not 99.9%.", chunk_words=2, delay=0.02))
     page.goto(tutor_server.base)
-    page.fill("#q", "Why a harmonic mean?")
+    page.fill("#q", "Why a scaled sum?")
     page.press("#q", "Enter")
 
-    expect(page.locator(".msg.user")).to_have_text("Why a harmonic mean?")
+    expect(page.locator(".msg.user")).to_have_text("Why a scaled sum?")
     bot = page.locator(".msg.bot")
-    expect(bot).to_contain_text("The estimate uses a harmonic mean (Sec 3.2)")
-    expect(bot.locator("strong")).to_have_text("harmonic mean")          # markdown rendered
+    expect(bot).to_contain_text("The estimate uses a scaled sum (Sec 3.2)")
+    expect(bot.locator("strong")).to_have_text("scaled sum")          # markdown rendered
     expect(bot.locator(".katex")).to_have_count(1)                       # math rendered
     expect(bot.locator("u.unv")).to_have_text("99.9%")                   # the invented number is underlined
     expect(bot.locator("u.unv")).to_have_count(1)                        # and 2.7% (in the notes) is not
-    expect(bot.locator(".chip")).to_have_text("search(harmonic mean)")   # tool chip
+    expect(bot.locator(".chip")).to_have_text("search(scaled sum)")   # tool chip
 
     panel = page.locator("#panel")
     expect(panel).to_contain_text("What Qwen sees")
     expect(panel).to_contain_text("Tool calls (1)")
     expect(panel.locator("details summary")).to_contain_text("search")
     panel.locator("details summary").click()
-    expect(panel.locator("details pre")).to_contain_text("harmonic mean")   # the tool result is inspectable
+    expect(panel.locator("details pre")).to_contain_text("scaled sum")   # the tool result is inspectable
     expect(panel.locator("tr.missing").first).to_contain_text("MISSING")    # absent profile files are called out
     expect(page.locator("#send")).to_be_enabled()
     assert watched == []

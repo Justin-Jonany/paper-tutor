@@ -10,24 +10,24 @@ from fake_engine import Turn, call, calls, say
 
 # ---- search -----------------------------------------------------------------
 def test_search_finds_the_section_that_says_it(app):
-    out = app.tool_search({"query": "Keel counter Mooring filter"}, "main")
+    out = app.tool_search({"query": "Snorkel count Transect walk"}, "main")
     assert out.startswith("[paper 2608.26762 | 2 Related Work |")
-    out = app.tool_search({"query": "storm surge Stream C"}, "main")
+    out = app.tool_search({"query": "flood year Reach C"}, "main")
     assert "Appendix B Extra results" in out.split("\n")[0]
 
 
 def test_search_returns_at_most_four_hits_with_locations(app):
-    out = app.tool_search({"query": "Lanternfish"}, "main")
+    out = app.tool_search({"query": "Quadrat"}, "main")
     heads = re.findall(r"^\[(?:paper|notes)[^\]]*\]$", out, re.M)
     assert 1 <= len(heads) <= 4
     assert all("score" in h for h in heads)
 
 
 def test_search_scopes(app):
-    assert "No matches" in app.tool_search({"query": "Keel", "scope": "notes"}, "main")   # the notes never mention it
-    assert "[notes main/qa.md" in app.tool_search({"query": "harmonic damps", "scope": "notes"}, "main")
-    assert "[paper " in app.tool_search({"query": "Keel", "scope": "papers"}, "main")
-    assert "unknown scope" in app.tool_search({"query": "Keel", "scope": "everything"}, "main")
+    assert "No matches" in app.tool_search({"query": "Snorkel", "scope": "notes"}, "main")   # the notes never mention it
+    assert "[notes main/qa.md" in app.tool_search({"query": "proportional size", "scope": "notes"}, "main")
+    assert "[paper " in app.tool_search({"query": "Snorkel", "scope": "papers"}, "main")
+    assert "unknown scope" in app.tool_search({"query": "Snorkel", "scope": "everything"}, "main")
 
 
 def test_search_edge_cases(app):
@@ -37,7 +37,7 @@ def test_search_edge_cases(app):
 
 # ---- read_section -----------------------------------------------------------
 @pytest.mark.parametrize("ask_for, title", [
-    ("3", "3 Method"), ("3.1", "3.1 Bucket layout"), ("3.2", "3.2 Estimator"), ("6", "6 Conclusion"),
+    ("3", "3 Method"), ("3.1", "3.1 Plot layout"), ("3.2", "3.2 Estimator"), ("6", "6 Conclusion"),
     ("A.1", "A.1 Variance bound"), ("Appendix A", "Appendix A Proof of the estimator"),
     ("estimator", "3.2 Estimator"), ("results", "5 Results"), ("5 Results", "5 Results"),
 ])
@@ -94,20 +94,20 @@ def test_read_section_pagination_loses_nothing(big_app, engine):
 def test_get_table_by_number_in_any_spelling(app):
     for n in ("1", "Table 1", "table 1", "Table 1:", " 1 "):
         out = app.tool_get_table({"number": n}, "main")
-        assert out.startswith("[2608.26762 | 5 Results]\nTable 1: Relative error and memory on Harbor-9")
+        assert out.startswith("[2608.26762 | 5 Results]\nTable 1: Relative error and effort on Creek-9")
         assert out.count("\n- ") == 3   # every row, nothing from Table 2
-        assert "Method = Lanternfish; Accuracy / Error (%) = 2.7" in out
+        assert "Method = Quadrat; Accuracy / Error (%) = 2.7" in out
 
 
 def test_get_table_appendix_number_and_group_label(app):
     out = app.tool_get_table({"number": "B.1"}, "main")
-    assert out.startswith("[2608.26762 | Appendix B Extra results]\nTable B.1: Per-stream")
-    assert "- [Storm surge] Stream = Stream C; Error (%) = 3.8" in out
+    assert out.startswith("[2608.26762 | Appendix B Extra results]\nTable B.1: Per-reach")
+    assert "- [Flood year] Reach = Reach C; Error (%) = 3.8" in out
 
 
 def test_get_table_row_filter(app):
-    out = app.tool_get_table({"number": "1", "rows": "mooring"}, "main")
-    assert "Mooring filter" in out and "Lanternfish;" not in out and "Table 1:" in out   # caption stays
+    out = app.tool_get_table({"number": "1", "rows": "transect"}, "main")
+    assert "Transect walk" in out and "Quadrat;" not in out and "Table 1:" in out   # caption stays
     assert "No row contains 'zzz'" in app.tool_get_table({"number": "1", "rows": "zzz"}, "main")
 
 
@@ -140,7 +140,7 @@ def test_unknown_tool_and_tool_exceptions_reach_the_model_as_text(app):
 
 # ---- chat_turn tool loop ----------------------------------------------------
 def test_structured_tool_call_round_trip(app, engine):
-    engine.script(call("get_table", number="1"), say("Lanternfish has 2.7% error."))
+    engine.script(call("get_table", number="1"), say("Quadrat has 2.7% error."))
     events = run_turn(app, ask("What is the error in Table 1?"))
     tool = ev(events, "tool_call")[0]
     assert tool["name"] == "get_table" and tool["args"] == {"number": "1"} and "Table 1:" in tool["result"]
@@ -152,7 +152,7 @@ def test_structured_tool_call_round_trip(app, engine):
     assert follow[0]["role"] == "assistant" and follow[0]["tool_calls"][0]["id"] == "call_f0"
     assert json.loads(follow[0]["tool_calls"][0]["function"]["arguments"]) == {"number": "1"}   # split deltas reassembled
     assert follow[1] == {"role": "tool", "tool_call_id": "call_f0", "content": tool["result"]}
-    assert "".join(e["text"] for e in ev(events, "token")) == "Lanternfish has 2.7% error."
+    assert "".join(e["text"] for e in ev(events, "token")) == "Quadrat has 2.7% error."
     assert ev(events, "done")[0]["tool_calls"] == 1
 
 
@@ -167,7 +167,7 @@ def test_parallel_structured_calls_run_in_order_and_each_gets_its_result(app, en
 
 
 def test_tool_call_limit_per_question(app, engine):
-    six = calls(*[("search", {"query": f"tide {i}"}) for i in range(6)])
+    six = calls(*[("search", {"query": f"mussel {i}"}) for i in range(6)])
     engine.script(six, say("done"))
     events = run_turn(app, ask("search a lot"))
     results = [t["result"] for t in ev(events, "tool_call")]
@@ -176,7 +176,7 @@ def test_tool_call_limit_per_question(app, engine):
 
 
 def test_no_tools_offered_after_the_limit(app, engine):
-    four = calls(*[("search", {"query": f"tide {i}"}) for i in range(4)])
+    four = calls(*[("search", {"query": f"mussel {i}"}) for i in range(4)])
     engine.script(four, say("done"))
     run_turn(app, ask("search a lot"))
     assert "tools" not in engine.chat_requests()[1]["body"]
@@ -219,7 +219,7 @@ def test_garbled_text_tool_call_is_hidden_with_a_notice(app, engine):
 
 
 def test_text_tool_call_after_the_limit_is_not_run(app, engine):
-    four = calls(*[("search", {"query": f"tide {i}"}) for i in range(4)])
+    four = calls(*[("search", {"query": f"mussel {i}"}) for i in range(4)])
     engine.script(four, say('<tool_call>{"name": "search", "arguments": {"query": "more"}}</tool_call>'))
     events = run_turn(app, ask("x"))
     assert len(ev(events, "tool_call")) == 4

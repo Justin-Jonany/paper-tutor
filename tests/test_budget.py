@@ -52,7 +52,7 @@ def test_nothing_dropped_when_it_fits(app):
 def test_drops_are_visible_to_the_page_and_to_the_model(app, engine):
     total = full_fixed_tokens(app)
     set_cfg(app, engine, fixed_limit=int(total * 0.8), ctx=12000, max_gen=100)
-    events = run_turn(app, ask("What is Lanternfish?"))
+    events = run_turn(app, ask("What is Quadrat?"))
     context = ev(events, "context")[0]
     assert context["dropped"], "the panel needs a list of what was dropped"
     names = [d["name"].replace("paper: ", "") for d in context["dropped"]]
@@ -144,7 +144,7 @@ def test_one_tool_result_is_capped(big_app, engine):
 
 def test_capped_cuts_and_says_so(app, engine):
     set_cfg(app, engine, tool_cap=300)
-    text, tokens, cut = app.capped("tide reading " * 2000)
+    text, tokens, cut = app.capped("mussel count " * 2000)
     assert cut and tokens <= 300 and engine.count(text) == tokens
     assert "OUTPUT CUT" in text
     assert app.capped("short")[2] is False
@@ -205,7 +205,7 @@ def test_four_parallel_tool_results_never_overflow(big_app, engine):
 def test_four_small_parallel_results_fit(app, engine):
     set_cfg(app, engine, ctx=12000, max_gen=100)
     four = calls(*[("get_table", {"number": "1"}), ("get_table", {"number": "2"}),
-                   ("read_section", {"section": "3.2"}), ("search", {"query": "harmonic mean"})])
+                   ("read_section", {"section": "3.2"}), ("search", {"query": "scaled sum"})])
     engine.script(four, say("done"))
     events = run_turn(app, ask("Look at several things"))
     assert [t["n"] for t in ev(events, "tool_call")] == [1, 2, 3, 4]

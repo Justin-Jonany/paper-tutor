@@ -63,11 +63,11 @@ def test_health_when_the_engine_is_down(tutor_server, engine):
 
 # ---- a normal chat ----------------------------------------------------------
 def test_chat_streams_context_tokens_and_done(tutor_server, engine):
-    engine.script(say("Lanternfish reaches 2.7% error.", chunk_words=2))
+    engine.script(say("Quadrat reaches 2.7% error.", chunk_words=2))
     status, events = tutor_server.chat(ask("How accurate is it?"))
     assert status == 200
     assert [e["type"] for e in events][0] == "context" and events[-1]["type"] == "done"
-    assert tokens(events) == "Lanternfish reaches 2.7% error."
+    assert tokens(events) == "Quadrat reaches 2.7% error."
     assert len(ev(events, "token")) == 2   # arrived in pieces, not one blob
     done = events[-1]
     assert done["finish"] == "stop" and done["unverified"] == []   # 2.7% is in the loaded notes

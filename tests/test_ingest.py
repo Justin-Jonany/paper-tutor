@@ -37,11 +37,11 @@ def test_sections_and_appendix_flag(paper):
     titles = [(s["title"], s["appendix"]) for s in paper["sections"]]
     assert titles == [
         ("Abstract", False), ("1 Introduction", False), ("2 Related Work", False), ("3 Method", False),
-        ("3.1 Bucket layout", False), ("3.2 Estimator", False), ("4 Experimental Setup", False),
+        ("3.1 Plot layout", False), ("3.2 Estimator", False), ("4 Experimental Setup", False),
         ("5 Results", False), ("6 Conclusion", False), ("Acknowledgments", False),
         ("Appendix A Proof of the estimator", True), ("A.1 Variance bound", True),
         ("Appendix B Extra results", True)]
-    assert paper["title"] == "Lanternfish: Counting Distinct Tides With Tiny Sketches"
+    assert paper["title"] == "Quadrat: Estimating Mussel Density With Few Plots"
 
 
 def test_no_script_or_markup_in_text(paper):
@@ -82,17 +82,17 @@ def test_every_table_cell_and_row_survives(paper):
 
 def test_math_is_kept_as_latex(paper):
     secs = {s["title"]: s["text"] for s in paper["sections"]}
-    assert "$$\\hat{n}=\\alpha_{m}\\,m^{2}\\Big/\\sum_{j=1}^{m}2^{-M_{j}}$$" in secs["3.2 Estimator"]
-    assert "$M_{j}$" in secs["3.2 Estimator"] and "$m$" in secs["3 Method"]
-    assert "$1.04^{2}/m$" in secs["A.1 Variance bound"]
+    assert "$$\\hat{N}=\\frac{A}{q}\\sum_{j=1}^{q}c_{j}$$" in secs["3.2 Estimator"]
+    assert "$c_{j}$" in secs["3.2 Estimator"] and "$q$" in secs["3 Method"]
+    assert "$0.11^{2}/q$" in secs["A.1 Variance bound"]
 
 
 def test_tables_have_captions_headers_and_group_labels(paper):
     results = next(s["text"] for s in paper["sections"] if s["title"] == "5 Results")
-    assert "Table 1: Relative error and memory on Harbor-9 (mean of five seeds)." in results
-    assert "- Method = Lanternfish; Accuracy / Error (%) = 2.7; Accuracy / Coverage (%) = 95.3; Memory (KB) = 3.0" in results
+    assert "Table 1: Relative error and effort on Creek-9 (mean of five seeds)." in results
+    assert "- Method = Quadrat; Accuracy / Error (%) = 2.7; Accuracy / Coverage (%) = 95.3; Effort (days) = 3.0" in results
     appendix = next(s["text"] for s in paper["sections"] if s["title"] == "Appendix B Extra results")
-    assert "- [Storm surge] Stream = Stream C; Error (%) = 3.8" in appendix
+    assert "- [Flood year] Reach = Reach C; Error (%) = 3.8" in appendix
 
 
 def test_section_titles_unique_and_numbers_resolve(paper, app):
@@ -131,7 +131,7 @@ def doc(body, title="A Test Paper"):
 
 
 def test_long_paragraph_is_split_without_losing_a_word(convert):
-    sentences = [f"Reading {i} was recorded at the far buoy near mark {i * 3}." for i in range(300)]
+    sentences = [f"Reading {i} was recorded at the far reach near mark {i * 3}." for i in range(300)]
     paper = convert(doc(f'<div class="ltx_para"><p class="ltx_p">{" ".join(sentences)}</p></div>'))
     chunks = [c["text"] for c in paper["chunks"]]
     assert len(chunks) > 3
