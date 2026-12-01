@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Lanternfish</title><script>var x = "script text must not reach the output";</script></head>
+<body>
+<div class="ltx_page_main"><div class="ltx_page_content">
+<!-- Invented for the tests. The id is borrowed only because tutor.py hardcodes its paper ids. -->
+<article class="ltx_document">
+<h1 class="ltx_title ltx_title_document">Lanternfish: Counting Distinct Tides With Tiny Sketches</h1>
+<div class="ltx_authors"><span class="ltx_personname">A. Fictional</span></div>
+<div id="abstract1" class="ltx_abstract"><h6 class="ltx_title ltx_title_abstract">Abstract</h6>
+<p class="ltx_p">We present Lanternfish, a sketch that estimates the number of distinct tide readings in a stream using 48 bytes per counter. On the invented Harbor-9 benchmark it reaches a relative error of 2.7% while a plain hash set needs 310 times more memory.</p>
+</div>
+
+<section id="S1" class="ltx_section">
+<h2 class="ltx_title ltx_title_section"><span class="ltx_tag ltx_tag_section">1 </span>Introduction</h2>
+<div class="ltx_para"><p class="ltx_p">Harbor operators log millions of water-level readings per day. Counting how many distinct readings occurred is cheap on a laptop but costly on a buoy with 16 kilobytes of memory.</p></div>
+<div class="ltx_para"><p class="ltx_p">Our contribution is the Lanternfish sketch, which keeps one small counter per bucket and merges buckets lazily. We show that the estimate is unbiased up to a factor of <math id="S1.m1" class="ltx_Math" alttext="1+\epsilon" display="inline"><semantics><mrow><mn>1</mn><mo>+</mo><mi>ϵ</mi></mrow><annotation encoding="application/x-tex">1+\epsilon</annotation></semantics></math>.</p></div>
+</section>
+
+<section id="S2" class="ltx_section">
+<h2 class="ltx_title ltx_title_section"><span class="ltx_tag ltx_tag_section">2 </span>Related Work</h2>
+<div class="ltx_para"><p class="ltx_p">Earlier counting sketches, such as the Mooring filter and the Keel counter, trade accuracy for space. Neither supports lazy merging of buckets, which Lanternfish needs for buoy firmware updates.</p></div>
+</section>
+
+<section id="S3" class="ltx_section">
+<h2 class="ltx_title ltx_title_section"><span class="ltx_tag ltx_tag_section">3 </span>Method</h2>
+<div class="ltx_para"><p class="ltx_p">Lanternfish hashes each reading into one of <math id="S3.m1" class="ltx_Math" alttext="m" display="inline"><semantics><mi>m</mi><annotation encoding="application/x-tex">m</annotation></semantics></math> buckets and stores the largest run of leading zeros seen there.</p></div>
+<section id="S3.SS1" class="ltx_subsection">
+<h3 class="ltx_title ltx_title_subsection"><span class="ltx_tag ltx_tag_subsection">3.1 </span>Bucket layout</h3>
+<div class="ltx_para"><p class="ltx_p">Each bucket holds a 6-bit run length. With m = 4096 buckets the sketch occupies 3 kilobytes, which fits the buoy budget.</p></div>
+</section>
+<section id="S3.SS2" class="ltx_subsection">
+<h3 class="ltx_title ltx_title_subsection"><span class="ltx_tag ltx_tag_subsection">3.2 </span>Estimator</h3>
+<div class="ltx_para"><p class="ltx_p">The estimate combines all buckets with a harmonic mean:</p></div>
+<div class="ltx_para"><table class="ltx_equation"><tbody><tr class="ltx_equation"><td class="ltx_eqn_cell"><math id="S3.E1.m1" class="ltx_Math" alttext="\hat{n}=\alpha_{m}\,m^{2}\Big/\sum_{j=1}^{m}2^{-M_{j}}" display="block"><semantics><mrow><mover><mi>n</mi><mo>^</mo></mover></mrow><annotation encoding="application/x-tex">\hat{n}=\alpha_{m}\,m^{2}\Big/\sum_{j=1}^{m}2^{-M_{j}}</annotation></semantics></math></td></tr></tbody></table></div>
+<div class="ltx_para"><p class="ltx_p">where <math id="S3.m2" class="ltx_Math" alttext="M_{j}" display="inline"><semantics><msub><mi>M</mi><mi>j</mi></msub><annotation encoding="application/x-tex">M_{j}</annotation></semantics></math> is the stored run length of bucket j and the constant alpha is 0.72 for our setting.</p></div>
+</section>
+</section>
+
+<section id="S4" class="ltx_section">
+<h2 class="ltx_title ltx_title_section"><span class="ltx_tag ltx_tag_section">4 </span>Experimental Setup</h2>
+<div class="ltx_para"><p class="ltx_p">We use the Harbor-9 benchmark, nine synthetic streams of 1.5 million readings each, and compare against the Hash set, the Mooring filter and Lanternfish. Every method is run five times with different seeds.</p></div>
+</section>
+
+<section id="S5" class="ltx_section">
+<h2 class="ltx_title ltx_title_section"><span class="ltx_tag ltx_tag_section">5 </span>Results</h2>
+<div class="ltx_para"><p class="ltx_p">Table 1 summarizes accuracy and memory. Lanternfish reaches 2.7% relative error with 3 kilobytes, close to the Mooring filter but with a quarter of its memory.</p></div>
+<figure id="S5.T1" class="ltx_table">
+<figcaption class="ltx_caption ltx_centering"><span class="ltx_tag ltx_tag_table">Table 1: </span>Relative error and memory on Harbor-9 (mean of five seeds).</figcaption>
+<table class="ltx_tabular ltx_align_middle"><tbody class="ltx_tbody">
+<tr class="ltx_tr"><td class="ltx_td"></td><td class="ltx_td ltx_align_center" colspan="2"><span class="ltx_text">Accuracy</span></td><td class="ltx_td"></td></tr>
+<tr class="ltx_tr"><th class="ltx_td ltx_th ltx_th_column">Method</th><th class="ltx_td ltx_th ltx_th_column">Error (%)</th><th class="ltx_td ltx_th ltx_th_column">Coverage (%)</th><th class="ltx_td ltx_th ltx_th_column">Memory (KB)</th></tr>
+<tr class="ltx_tr"><td class="ltx_td">Hash set</td><td class="ltx_td">0.0</td><td class="ltx_td">100.0</td><td class="ltx_td">930.0</td></tr>
+<tr class="ltx_tr"><td class="ltx_td">Mooring filter</td><td class="ltx_td">2.4</td><td class="ltx_td">94.1</td><td class="ltx_td">12.0</td></tr>
+<tr class="ltx_tr"><td class="ltx_td">Lanternfish</td><td class="ltx_td">2.7</td><td class="ltx_td">95.3</td><td class="ltx_td">3.0</td></tr>
+</tbody></table>
+</figure>
+<div class="ltx_para"><p class="ltx_p">The error grows as the stream gets shorter, which Table 2 quantifies.</p></div>
+<figure id="S5.T2" class="ltx_table">
+<figcaption class="ltx_caption"><span class="ltx_tag ltx_tag_table">Table 2: </span>Lanternfish error by stream length.</figcaption>
+<table class="ltx_tabular"><tbody class="ltx_tbody">
+<tr class="ltx_tr"><th class="ltx_td ltx_th ltx_th_column">Readings</th><th class="ltx_td ltx_th ltx_th_column">Error (%)</th></tr>
+<tr class="ltx_tr"><td class="ltx_td">10,000</td><td class="ltx_td">6.8</td></tr>
+<tr class="ltx_tr"><td class="ltx_td">100,000</td><td class="ltx_td">3.9</td></tr>
+<tr class="ltx_tr"><td class="ltx_td">1,500,000</td><td class="ltx_td">2.7</td></tr>
+</tbody></table>
+</figure>
+</section>
+
+<section id="S6" class="ltx_section">
+<h2 class="ltx_title ltx_title_section"><span class="ltx_tag ltx_tag_section">6 </span>Conclusion</h2>
+<div class="ltx_para"><p class="ltx_p">Lanternfish gives small, mergeable distinct counts. Future work will test it on real tide gauges.</p></div>
+</section>
+
+<section id="Sx1" class="ltx_section">
+<h2 class="ltx_title ltx_title_section">Acknowledgments</h2>
+<div class="ltx_para"><p class="ltx_p">The authors thank the imaginary harbor master for lending a quiet dock.</p></div>
+</section>
+
+<section id="A1" class="ltx_appendix">
+<h2 class="ltx_title ltx_title_appendix"><span class="ltx_tag ltx_tag_appendix">Appendix A </span>Proof of the estimator</h2>
+<div class="ltx_para"><p class="ltx_p">We sketch why the harmonic mean is unbiased. Let <math id="A1.m1" class="ltx_Math" alttext="X_{j}=2^{-M_{j}}" display="inline"><semantics><mi>X</mi><annotation encoding="application/x-tex">X_{j}=2^{-M_{j}}</annotation></semantics></math> and note that the expected value is 0.31 for a bucket that saw one reading.</p></div>
+<section id="A1.SS1" class="ltx_subsection">
+<h3 class="ltx_title ltx_title_subsection"><span class="ltx_tag ltx_tag_subsection">A.1 </span>Variance bound</h3>
+<div class="ltx_para"><p class="ltx_p">The variance of the estimate is at most <math id="A1.m2" class="ltx_Math" alttext="1.04^{2}/m" display="inline"><semantics><mi>v</mi><annotation encoding="application/x-tex">1.04^{2}/m</annotation></semantics></math>, so 4096 buckets give a standard error near 1.6%.</p></div>
+</section>
+</section>
+
+<section id="A2" class="ltx_appendix">
+<h2 class="ltx_title ltx_title_appendix"><span class="ltx_tag ltx_tag_appendix">Appendix B </span>Extra results</h2>
+<div class="ltx_para"><p class="ltx_p">Table B.1 lists the per-stream errors that Table 1 averages.</p></div>
+<figure id="A2.T1" class="ltx_table">
+<figcaption class="ltx_caption"><span class="ltx_tag ltx_tag_table">Table B.1: </span>Per-stream Lanternfish error on Harbor-9.</figcaption>
+<table class="ltx_tabular"><tbody class="ltx_tbody">
+<tr class="ltx_tr"><th class="ltx_td ltx_th ltx_th_column">Stream</th><th class="ltx_td ltx_th ltx_th_column">Error (%)</th></tr>
+<tr class="ltx_tr"><td class="ltx_td" colspan="2"><span class="ltx_text">Calm seas</span></td></tr>
+<tr class="ltx_tr"><td class="ltx_td">Stream A</td><td class="ltx_td">1.9</td></tr>
+<tr class="ltx_tr"><td class="ltx_td">Stream B</td><td class="ltx_td">2.2</td></tr>
+<tr class="ltx_tr"><td class="ltx_td" colspan="2"><span class="ltx_text">Storm surge</span></td></tr>
+<tr class="ltx_tr"><td class="ltx_td">Stream C</td><td class="ltx_td">3.8</td></tr>
+</tbody></table>
+</figure>
+</section>
+</article>
+</div></div>
+</body></html>

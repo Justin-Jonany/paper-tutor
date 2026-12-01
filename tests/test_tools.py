@@ -1,0 +1,234 @@
+"""search, read_section, get_table, and how chat_turn runs tool calls."""
+import json
+import re
+
+import pytest
+
+from conftest import ask, ev, run_turn
+from fake_engine import Turn, call, calls, say
+
+
+# ---- search -----------------------------------------------------------------
+def test_search_finds_the_section_that_says_it(app):
+    out = app.tool_search({"query": "Keel counter Mooring filter"}, "main")
+    assert out.startswith("[paper 2608.26762 | 2 Related Work |")
+    out = app.tool_search({"query": "storm surge Stream C"}, "main")
+    assert "Appendix B Extra results" in out.split("\n")[0]
+
+
+def test_search_returns_at_most_four_hits_with_locations(app):
+    out = app.tool_search({"query": "Lanternfish"}, "main")
+    heads = re.findall(r"^\[(?:paper|notes)[^\]]*\]$", out, re.M)
+    assert 1 <= len(heads) <= 4
+    assert all("score" in h for h in heads)
+
+
+def test_search_scopes(app):
+    assert "No matches" in app.tool_search({"query": "Keel", "scope": "notes"}, "main")   # the notes never mention it
+    assert "[notes main/qa.md" in app.tool_search({"query": "harmonic damps", "scope": "notes"}, "main")
+    assert "[paper " in app.tool_search({"query": "Keel", "scope": "papers"}, "main")
+    assert "unknown scope" in app.tool_search({"query": "Keel", "scope": "everything"}, "main")
+
+
+def test_search_edge_cases(app):
+    assert app.tool_search({"query": "   "}, "main") == "search needs a query."
+    assert "No matches" in app.tool_search({"query": "zzyzx"}, "main")
+
+
+# ---- read_section -----------------------------------------------------------
+@pytest.mark.parametrize("ask_for, title", [
+    ("3", "3 Method"), ("3.1", "3.1 Bucket layout"), ("3.2", "3.2 Estimator"), ("6", "6 Conclusion"),
+    ("A.1", "A.1 Variance bound"), ("Appendix A", "Appendix A Proof of the estimator"),
+    ("estimator", "3.2 Estimator"), ("results", "5 Results"), ("5 Results", "5 Results"),
+])
+def test_read_section_resolves(app, ask_for, title):
+    out = app.tool_read_section({"section": ask_for}, "main")
+    assert out.splitlines()[0].startswith(f"[2608.26762 | {title}")
+
+
+def test_read_section_flags_appendix_and_lists_other_matches(app):
+    out = app.tool_read_section({"section": "estimator"}, "main")
+    assert "Other sections that also matched: Appendix A Proof of the estimator" in out
+    assert "| appendix]" in app.tool_read_section({"section": "A.1"}, "main").splitlines()[0]
+
+
+def test_read_section_lists_titles_when_empty(app):
+    out = app.tool_read_section({"section": ""}, "main")
+    assert "- Abstract" in out and "- Appendix A Proof of the estimator (appendix)" in out
+
+
+def test_read_section_errors_are_text(app):
+    assert "No section matching 'zzz'" in app.tool_read_section({"section": "zzz"}, "main")
+    assert "unknown paper" in app.tool_read_section({"section": "3", "paper": "9999.99999"}, "main")
+
+
+@pytest.mark.xfail(strict=True, reason="An appendix letter alone ('B') is not a number the matcher knows, so it falls "
+                   "back to a substring match and returns the Abstract.")
+def test_read_section_resolves_a_bare_appendix_letter(app):
+    assert app.tool_read_section({"section": "B"}, "main").splitlines()[0].startswith(
+        "[2608.26762 | Appendix B Extra results")
+
+
+def test_read_section_pagination_loses_nothing(big_app, engine):
+    big_app.CFG["tool_cap"] = 600
+    paper = big_app.load_paper("2608.26762")
+    section = next(s for s in paper["sections"] if s["title"] == "Appendix C Long digression")
+    first = big_app.tool_read_section({"section": "Appendix C"}, "main")
+    total = int(re.search(r"\[Part 1 of (\d+)\.", first).group(1))
+    assert total > 2 and "Next: read_section(section='Appendix C Long digression'), part=2." in first
+    seen = []
+    for part in range(1, total + 1):
+        out = big_app.tool_read_section({"section": "Appendix C", "part": part}, "main")
+        assert engine.count(out) <= 600
+        lines = out.splitlines()
+        assert lines[0] == "[2608.26762 | Appendix C Long digression | appendix]"
+        last = out
+        seen += lines[1:-1]   # drop the head repeated on every part and the "[Part n of m]" footer
+    # A long line is cut on word boundaries, so compare words rather than lines: none lost, none repeated.
+    assert " ".join(seen).split() == section["text"].split()
+    assert "no part" in big_app.tool_read_section({"section": "Appendix C", "part": total + 1}, "main")
+    assert "This is the last part." in last
+
+
+# ---- get_table --------------------------------------------------------------
+def test_get_table_by_number_in_any_spelling(app):
+    for n in ("1", "Table 1", "table 1", "Table 1:", " 1 "):
+        out = app.tool_get_table({"number": n}, "main")
+        assert out.startswith("[2608.26762 | 5 Results]\nTable 1: Relative error and memory on Harbor-9")
+        assert out.count("\n- ") == 3   # every row, nothing from Table 2
+        assert "Method = Lanternfish; Accuracy / Error (%) = 2.7" in out
+
+
+def test_get_table_appendix_number_and_group_label(app):
+    out = app.tool_get_table({"number": "B.1"}, "main")
+    assert out.startswith("[2608.26762 | Appendix B Extra results]\nTable B.1: Per-stream")
+    assert "- [Storm surge] Stream = Stream C; Error (%) = 3.8" in out
+
+
+def test_get_table_row_filter(app):
+    out = app.tool_get_table({"number": "1", "rows": "mooring"}, "main")
+    assert "Mooring filter" in out and "Lanternfish;" not in out and "Table 1:" in out   # caption stays
+    assert "No row contains 'zzz'" in app.tool_get_table({"number": "1", "rows": "zzz"}, "main")
+
+
+def test_get_table_does_not_confuse_1_with_10(app):
+    # Table 1 and Table 10 must not share a prefix match; only Table 1 exists here.
+    assert "not found" in app.tool_get_table({"number": "10"}, "main")
+    assert "not found" in app.tool_get_table({"number": "3"}, "main")
+    assert "needs a table number" in app.tool_get_table({"number": "Table"}, "main")
+
+
+def test_get_table_pagination_repeats_caption_and_loses_no_row(big_app, engine):
+    big_app.CFG["tool_cap"] = 500
+    first = big_app.tool_get_table({"number": "7"}, "main")
+    total = int(re.search(r"\[Part 1 of (\d+)\.", first).group(1))
+    assert total > 3
+    rows = []
+    for part in range(1, total + 1):
+        out = big_app.tool_get_table({"number": "7", "part": part}, "main")
+        assert out.splitlines()[1].startswith("Table 7: Per-station errors")   # caption on every part
+        assert engine.count(out) <= 500
+        rows += re.findall(r"^- Station = (S\d+);", out, re.M)
+    assert rows == [f"S{i:03d}" for i in range(250)]
+
+
+def test_unknown_tool_and_tool_exceptions_reach_the_model_as_text(app):
+    assert "unknown tool 'rm'" in app.run_tool("rm", {}, "main")
+    assert app.run_tool("read_section", {"section": "3", "part": "x"}, "main").startswith("[")   # bad part falls back to 1
+    assert app.run_tool("search", {"query": ["not", "a", "string"]}, "main")                     # no crash
+
+
+# ---- chat_turn tool loop ----------------------------------------------------
+def test_structured_tool_call_round_trip(app, engine):
+    engine.script(call("get_table", number="1"), say("Lanternfish has 2.7% error."))
+    events = run_turn(app, ask("What is the error in Table 1?"))
+    tool = ev(events, "tool_call")[0]
+    assert tool["name"] == "get_table" and tool["args"] == {"number": "1"} and "Table 1:" in tool["result"]
+    assert [e["type"] for e in events if e["type"] in ("tool_break", "tool_call", "done")] == ["tool_break", "tool_call", "done"]
+    first, second = (r["body"] for r in engine.chat_requests())
+    assert first["stream"] is True and [t["function"]["name"] for t in first["tools"]] == ["search", "read_section", "get_table"]
+    assert first["stream_options"] == {"include_usage": True}
+    follow = second["messages"][-2:]
+    assert follow[0]["role"] == "assistant" and follow[0]["tool_calls"][0]["id"] == "call_f0"
+    assert json.loads(follow[0]["tool_calls"][0]["function"]["arguments"]) == {"number": "1"}   # split deltas reassembled
+    assert follow[1] == {"role": "tool", "tool_call_id": "call_f0", "content": tool["result"]}
+    assert "".join(e["text"] for e in ev(events, "token")) == "Lanternfish has 2.7% error."
+    assert ev(events, "done")[0]["tool_calls"] == 1
+
+
+def test_parallel_structured_calls_run_in_order_and_each_gets_its_result(app, engine):
+    engine.script(calls(("get_table", {"number": "1"}), ("get_table", {"number": "2"}), ("read_section", {"section": "3.2"})),
+                  say("ok"))
+    events = run_turn(app, ask("compare"))
+    assert [(t["n"], t["name"]) for t in ev(events, "tool_call")] == [(1, "get_table"), (2, "get_table"), (3, "read_section")]
+    follow = engine.chat_requests()[1]["body"]["messages"]
+    assert [m["tool_call_id"] for m in follow if m["role"] == "tool"] == ["call_f0", "call_f1", "call_f2"]
+    assert len(follow[-4]["tool_calls"]) == 3
+
+
+def test_tool_call_limit_per_question(app, engine):
+    six = calls(*[("search", {"query": f"tide {i}"}) for i in range(6)])
+    engine.script(six, say("done"))
+    events = run_turn(app, ask("search a lot"))
+    results = [t["result"] for t in ev(events, "tool_call")]
+    assert len(results) == 6 and ev(events, "done")[0]["tool_calls"] == 4
+    assert all(r.startswith("NOT RUN") for r in results[4:]) and not any(r.startswith("NOT RUN") for r in results[:4])
+
+
+def test_no_tools_offered_after_the_limit(app, engine):
+    four = calls(*[("search", {"query": f"tide {i}"}) for i in range(4)])
+    engine.script(four, say("done"))
+    run_turn(app, ask("search a lot"))
+    assert "tools" not in engine.chat_requests()[1]["body"]
+
+
+def test_empty_tool_arguments_reach_the_model_as_text(app, engine):
+    engine.script(call("search"), say("ok"))
+    events = run_turn(app, ask("x"))
+    assert ev(events, "tool_call")[0]["result"] == "search needs a query."
+
+
+@pytest.mark.parametrize("text_call", [
+    '<tool_call>{"name": "get_table", "arguments": {"number": "1"}}</tool_call>',
+    "<tool_call>\n<function=get_table>\n<parameter=number>\n1\n</parameter>\n</function>\n</tool_call>",
+    '<tool_call>{"name": "get_table", "arguments": {"number": "1"}}',   # never closed
+])
+def test_text_form_tool_call_is_run_and_hidden(app, engine, text_call):
+    engine.script(say("Let me check. " + text_call), say("It is 2.7."))
+    events = run_turn(app, ask("error in table 1?"))
+    tool = ev(events, "tool_call")[0]
+    assert tool["name"] == "get_table" and tool["args"] == {"number": "1"}
+    assert ev(events, "done")[0]["tool_calls"] == 1
+    assistant = engine.chat_requests()[1]["body"]["messages"][-2]
+    assert "<tool_call>" not in assistant["content"] and assistant["content"] == "Let me check."
+
+
+def test_several_text_form_calls_in_one_reply(app, engine):
+    two = ('<tool_call>{"name": "get_table", "arguments": {"number": "1"}}</tool_call>'
+           '<tool_call>{"name": "get_table", "arguments": {"number": "2"}}</tool_call>')
+    engine.script(say(two), say("ok"))
+    assert [t["args"] for t in ev(run_turn(app, ask("both")), "tool_call")] == [{"number": "1"}, {"number": "2"}]
+
+
+def test_garbled_text_tool_call_is_hidden_with_a_notice(app, engine):
+    engine.script(say("<tool_call>{not json at all</tool_call>"))
+    events = run_turn(app, ask("x"))
+    replaced = ev(events, "replace")
+    assert replaced and "wrote a tool call as text" in replaced[0]["text"]
+    assert not ev(events, "tool_call") and ev(events, "done")
+
+
+def test_text_tool_call_after_the_limit_is_not_run(app, engine):
+    four = calls(*[("search", {"query": f"tide {i}"}) for i in range(4)])
+    engine.script(four, say('<tool_call>{"name": "search", "arguments": {"query": "more"}}</tool_call>'))
+    events = run_turn(app, ask("x"))
+    assert len(ev(events, "tool_call")) == 4
+    assert "after the tool-call limit" in ev(events, "replace")[0]["text"]
+
+
+def test_arguments_that_are_not_a_json_object(app, engine):
+    # The fake serializes whatever it is given, so a bare string arrives as the JSON string "{broken".
+    engine.script(Turn(tool_calls=[("search", "{broken")]), say("ok"))
+    events = run_turn(app, ask("x"))
+    assert "not valid JSON" in ev(events, "tool_call")[0]["result"]
+    assert ev(events, "done")

@@ -1,0 +1,125 @@
+{
+ "id": "2608.26762",
+ "title": "Lanternfish: Counting Distinct Tides With Tiny Sketches",
+ "sections": [
+  {
+   "title": "Abstract",
+   "text": "We present Lanternfish, a sketch that estimates the number of distinct tide readings in a stream using 48 bytes per counter. On the invented Harbor-9 benchmark it reaches a relative error of 2.7% while a plain hash set needs 310 times more memory.",
+   "appendix": false
+  },
+  {
+   "title": "1 Introduction",
+   "text": "Harbor operators log millions of water-level readings per day. Counting how many distinct readings occurred is cheap on a laptop but costly on a buoy with 16 kilobytes of memory.\n\nOur contribution is the Lanternfish sketch, which keeps one small counter per bucket and merges buckets lazily. We show that the estimate is unbiased up to a factor of $1+\\epsilon$.",
+   "appendix": false
+  },
+  {
+   "title": "2 Related Work",
+   "text": "Earlier counting sketches, such as the Mooring filter and the Keel counter, trade accuracy for space. Neither supports lazy merging of buckets, which Lanternfish needs for buoy firmware updates.",
+   "appendix": false
+  },
+  {
+   "title": "3 Method",
+   "text": "Lanternfish hashes each reading into one of $m$ buckets and stores the largest run of leading zeros seen there.",
+   "appendix": false
+  },
+  {
+   "title": "3.1 Bucket layout",
+   "text": "Each bucket holds a 6-bit run length. With m = 4096 buckets the sketch occupies 3 kilobytes, which fits the buoy budget.",
+   "appendix": false
+  },
+  {
+   "title": "3.2 Estimator",
+   "text": "The estimate combines all buckets with a harmonic mean:\n\n$$\\hat{n}=\\alpha_{m}\\,m^{2}\\Big/\\sum_{j=1}^{m}2^{-M_{j}}$$\n\nwhere $M_{j}$ is the stored run length of bucket j and the constant alpha is 0.72 for our setting.",
+   "appendix": false
+  },
+  {
+   "title": "4 Experimental Setup",
+   "text": "We use the Harbor-9 benchmark, nine synthetic streams of 1.5 million readings each, and compare against the Hash set, the Mooring filter and Lanternfish. Every method is run five times with different seeds.",
+   "appendix": false
+  },
+  {
+   "title": "5 Results",
+   "text": "Table 1 summarizes accuracy and memory. Lanternfish reaches 2.7% relative error with 3 kilobytes, close to the Mooring filter but with a quarter of its memory.\n\nTable 1: Relative error and memory on Harbor-9 (mean of five seeds).\n- Method = Hash set; Accuracy / Error (%) = 0.0; Accuracy / Coverage (%) = 100.0; Memory (KB) = 930.0\n- Method = Mooring filter; Accuracy / Error (%) = 2.4; Accuracy / Coverage (%) = 94.1; Memory (KB) = 12.0\n- Method = Lanternfish; Accuracy / Error (%) = 2.7; Accuracy / Coverage (%) = 95.3; Memory (KB) = 3.0\n\nThe error grows as the stream gets shorter, which Table 2 quantifies.\n\nTable 2: Lanternfish error by stream length.\n- Readings = 10,000; Error (%) = 6.8\n- Readings = 100,000; Error (%) = 3.9\n- Readings = 1,500,000; Error (%) = 2.7",
+   "appendix": false
+  },
+  {
+   "title": "6 Conclusion",
+   "text": "Lanternfish gives small, mergeable distinct counts. Future work will test it on real tide gauges.",
+   "appendix": false
+  },
+  {
+   "title": "Acknowledgments",
+   "text": "The authors thank the imaginary harbor master for lending a quiet dock.",
+   "appendix": false
+  },
+  {
+   "title": "Appendix A Proof of the estimator",
+   "text": "We sketch why the harmonic mean is unbiased. Let $X_{j}=2^{-M_{j}}$ and note that the expected value is 0.31 for a bucket that saw one reading.",
+   "appendix": true
+  },
+  {
+   "title": "A.1 Variance bound",
+   "text": "The variance of the estimate is at most $1.04^{2}/m$, so 4096 buckets give a standard error near 1.6%.",
+   "appendix": true
+  },
+  {
+   "title": "Appendix B Extra results",
+   "text": "Table B.1 lists the per-stream errors that Table 1 averages.\n\nTable B.1: Per-stream Lanternfish error on Harbor-9.\n- [Calm seas] Stream = Stream A; Error (%) = 1.9\n- [Calm seas] Stream = Stream B; Error (%) = 2.2\n- [Storm surge] Stream = Stream C; Error (%) = 3.8",
+   "appendix": true
+  }
+ ],
+ "chunks": [
+  {
+   "section": "Abstract",
+   "text": "We present Lanternfish, a sketch that estimates the number of distinct tide readings in a stream using 48 bytes per counter. On the invented Harbor-9 benchmark it reaches a relative error of 2.7% while a plain hash set needs 310 times more memory."
+  },
+  {
+   "section": "1 Introduction",
+   "text": "Harbor operators log millions of water-level readings per day. Counting how many distinct readings occurred is cheap on a laptop but costly on a buoy with 16 kilobytes of memory.\n\nOur contribution is the Lanternfish sketch, which keeps one small counter per bucket and merges buckets lazily. We show that the estimate is unbiased up to a factor of $1+\\epsilon$."
+  },
+  {
+   "section": "2 Related Work",
+   "text": "Earlier counting sketches, such as the Mooring filter and the Keel counter, trade accuracy for space. Neither supports lazy merging of buckets, which Lanternfish needs for buoy firmware updates."
+  },
+  {
+   "section": "3 Method",
+   "text": "Lanternfish hashes each reading into one of $m$ buckets and stores the largest run of leading zeros seen there."
+  },
+  {
+   "section": "3.1 Bucket layout",
+   "text": "Each bucket holds a 6-bit run length. With m = 4096 buckets the sketch occupies 3 kilobytes, which fits the buoy budget."
+  },
+  {
+   "section": "3.2 Estimator",
+   "text": "The estimate combines all buckets with a harmonic mean:\n\n$$\\hat{n}=\\alpha_{m}\\,m^{2}\\Big/\\sum_{j=1}^{m}2^{-M_{j}}$$\n\nwhere $M_{j}$ is the stored run length of bucket j and the constant alpha is 0.72 for our setting."
+  },
+  {
+   "section": "4 Experimental Setup",
+   "text": "We use the Harbor-9 benchmark, nine synthetic streams of 1.5 million readings each, and compare against the Hash set, the Mooring filter and Lanternfish. Every method is run five times with different seeds."
+  },
+  {
+   "section": "5 Results",
+   "text": "Table 1 summarizes accuracy and memory. Lanternfish reaches 2.7% relative error with 3 kilobytes, close to the Mooring filter but with a quarter of its memory.\n\nTable 1: Relative error and memory on Harbor-9 (mean of five seeds).\n- Method = Hash set; Accuracy / Error (%) = 0.0; Accuracy / Coverage (%) = 100.0; Memory (KB) = 930.0\n- Method = Mooring filter; Accuracy / Error (%) = 2.4; Accuracy / Coverage (%) = 94.1; Memory (KB) = 12.0\n- Method = Lanternfish; Accuracy / Error (%) = 2.7; Accuracy / Coverage (%) = 95.3; Memory (KB) = 3.0\n\nThe error grows as the stream gets shorter, which Table 2 quantifies.\n\nTable 2: Lanternfish error by stream length.\n- Readings = 10,000; Error (%) = 6.8\n- Readings = 100,000; Error (%) = 3.9\n- Readings = 1,500,000; Error (%) = 2.7"
+  },
+  {
+   "section": "6 Conclusion",
+   "text": "Lanternfish gives small, mergeable distinct counts. Future work will test it on real tide gauges."
+  },
+  {
+   "section": "Acknowledgments",
+   "text": "The authors thank the imaginary harbor master for lending a quiet dock."
+  },
+  {
+   "section": "Appendix A Proof of the estimator",
+   "text": "We sketch why the harmonic mean is unbiased. Let $X_{j}=2^{-M_{j}}$ and note that the expected value is 0.31 for a bucket that saw one reading."
+  },
+  {
+   "section": "A.1 Variance bound",
+   "text": "The variance of the estimate is at most $1.04^{2}/m$, so 4096 buckets give a standard error near 1.6%."
+  },
+  {
+   "section": "Appendix B Extra results",
+   "text": "Table B.1 lists the per-stream errors that Table 1 averages.\n\nTable B.1: Per-stream Lanternfish error on Harbor-9.\n- [Calm seas] Stream = Stream A; Error (%) = 1.9\n- [Calm seas] Stream = Stream B; Error (%) = 2.2\n- [Storm surge] Stream = Stream C; Error (%) = 3.8"
+  }
+ ]
+}
