@@ -1,0 +1,21 @@
+# Dev tooling only. The app itself (tutor.py, ingest.py) stays stdlib + the
+# one inline dependency in ingest.py; nothing here is installed to run it.
+[project]
+name = "paper-tutor"
+version = "0.0.0"
+requires-python = ">=3.10"
+
+[dependency-groups]
+dev = [
+    "beautifulsoup4==4.12.3",   # same pin as ingest.py's inline metadata
+    "pytest>=8",
+    "pytest-playwright>=0.5",
+]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+markers = ["e2e: drives a real browser (Playwright) against tutor.py and the fake engine"]
