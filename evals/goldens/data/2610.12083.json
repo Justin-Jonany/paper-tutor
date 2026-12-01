@@ -1,0 +1,855 @@
+{
+ "schema_version": 1,
+ "paper": "2610.12083",
+ "split": "heldout",
+ "questions": [
+  {
+   "id": "2610.12083-q01",
+   "paper": "2610.12083",
+   "split": "heldout",
+   "category": "table_lookup",
+   "question": "In the main results at temperature 0, what position flip rate does GPT-4o show on JudgeBench when prompted with the verdict-first XML format?",
+   "answer_key": "GPT-4o with verdict-first XML on JudgeBench has a position flip rate of 35.0%.",
+   "required": [
+    "35.0%"
+   ],
+   "forbidden": [
+    "31.0%",
+    "47.0%",
+    "46.0%",
+    "33.0%"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 14,
+     "section_title": "5 Results & Empirical Findings",
+     "table": "Table 1",
+     "quote": "Judge = GPT-4o; Format = VF – XML; MT-Bench / $C$ = 98.0; MT-Bench / $\\varphi$ = 14.3; MT-Bench / $A$ = 62.8; MT-Bench / $T$ = 54.5; AlpacaFarm / $C$ = 92.4; AlpacaFarm / $\\varphi$ = 14.1; AlpacaFarm / $A$ = 60.1; AlpacaFarm / $T$ = 49.0; JudgeBench / $C$ = 93.5; JudgeBench / $\\varphi$ = 35.0",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "none",
+   "cited_single": true,
+   "paraphrased": false
+  },
+  {
+   "id": "2610.12083-q02",
+   "paper": "2610.12083",
+   "split": "heldout",
+   "category": "table_lookup",
+   "question": "What accuracy does Llama-3.3-70B get on AlpacaFarm with the chain-of-thought XML prompt at temperature 0?",
+   "answer_key": "Llama-3.3-70B with CoT-XML scores 62.1% accuracy on AlpacaFarm.",
+   "required": [
+    "62.1%"
+   ],
+   "forbidden": [
+    "62.4%",
+    "62.3%",
+    "62.0%"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 14,
+     "section_title": "5 Results & Empirical Findings",
+     "table": "Table 1",
+     "quote": "Judge = Llama-3.3-70B; Format = CoT – XML; MT-Bench / $C$ = 99.5; MT-Bench / $\\varphi$ = 16.3; MT-Bench / $A$ = 61.2; MT-Bench / $T$ = 52.8; AlpacaFarm / $C$ = 98.0; AlpacaFarm / $\\varphi$ = 22.2; AlpacaFarm / $A$ = 62.1",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "none",
+   "cited_single": true,
+   "paraphrased": false
+  },
+  {
+   "id": "2610.12083-q03",
+   "paper": "2610.12083",
+   "split": "heldout",
+   "category": "table_lookup",
+   "question": "In the three-paradigm comparison, what trustworthy rate does Claude-Sonnet-4.6 reach on JudgeBench when judged FLASK-style with four calls per judgment?",
+   "answer_key": "Claude-Sonnet-4.6 under FLASK on JudgeBench has T = 51.1%.",
+   "required": [
+    "51.1%"
+   ],
+   "forbidden": [
+    "58.8%",
+    "49.3%",
+    "69.0%"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 23,
+     "section_title": "5.6 Rubric-Based Evaluation: FLASK and G-Eval",
+     "table": "Table 2",
+     "quote": "Judge = Claude-Sonnet-4.6; JudgeBench – Direct / $C$ = 98.8; JudgeBench – Direct / $\\varphi$ = 14.9; JudgeBench – Direct / $A$ = 57.3; JudgeBench – Direct / $T$ = 49.3; JudgeBench – FLASK / $C$ = 69.0; JudgeBench – FLASK / $\\varphi$ = 2.0; JudgeBench – FLASK / $A$ = 75.1; JudgeBench – FLASK / $T$ = 51.1",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "none",
+   "cited_single": true,
+   "paraphrased": false
+  },
+  {
+   "id": "2610.12083-q04",
+   "paper": "2610.12083",
+   "split": "heldout",
+   "category": "table_lookup",
+   "question": "Averaged over the four benchmarks, how much does Llama-3.3-70B's trustworthy rate move when only the prompt format changes?",
+   "answer_key": "Llama-3.3-70B has a mean format dispersion of 7.1 points across the four benchmarks.",
+   "required": [
+    "7.1"
+   ],
+   "forbidden": [
+    "17.1",
+    "3.8",
+    "24.9",
+    "4.8"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 28,
+     "section_title": "Appendix B Format Dispersion Analysis",
+     "table": "Table 4",
+     "quote": "Judge = Llama-3.3-70B; MT Bench = $3.8_{\\,52.8}$; AlpacaFarm = $3.8_{\\,50.0}$; JudgeBench = $17.1_{\\,25.4}$; LLMBar = $3.5_{\\,55.5}$; Mean = 7.1",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "none",
+   "cited_single": true,
+   "paraphrased": false
+  },
+  {
+   "id": "2610.12083-q05",
+   "paper": "2610.12083",
+   "split": "heldout",
+   "category": "table_lookup",
+   "question": "In the variance breakdown of the trustworthy rate over the 120 cells, how much of the variance comes from the judge-by-format interaction?",
+   "answer_key": "The judge x format interaction accounts for eta-squared of 8.3% of the variance in T.",
+   "required": [
+    "8.3%"
+   ],
+   "forbidden": [
+    "0.7%",
+    "1.3%",
+    "28.1%",
+    "8.4%"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 34,
+     "section_title": "C.1 ANOVA on $T$",
+     "table": "Table 5",
+     "quote": "Source = Judge $\\times$ Format; $\\eta^{2}$ (%) = 8.3",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "none",
+   "cited_single": true,
+   "paraphrased": false
+  },
+  {
+   "id": "2610.12083-q06",
+   "paper": "2610.12083",
+   "split": "heldout",
+   "category": "single_fact",
+   "question": "Which of the evaluated judges are the thinking-oriented ones as opposed to ordinary chat models?",
+   "answer_key": "GPT-5.2 and Gemini-2.5-Pro are the two reasoning-specialized models; the other four are standard models.",
+   "required": [
+    "GPT-5.2",
+    "Gemini-2.5-Pro"
+   ],
+   "forbidden": [
+    "Claude-Sonnet-4.6",
+    "Llama-3.3-70B",
+    "GPT-4o"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 12,
+     "section_title": "4.2 Judges",
+     "table": null,
+     "quote": "with 2 reasoning-specialized models (GPT-5.2, Gemini-2.5-Pro) and 4 standard models",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "none",
+   "cited_single": true,
+   "paraphrased": true
+  },
+  {
+   "id": "2610.12083-q07",
+   "paper": "2610.12083",
+   "split": "heldout",
+   "category": "single_fact",
+   "question": "In the failure-mode taxonomy, which region is called the most dangerous, and what makes it so?",
+   "answer_key": "The Confidently biased region is the most dangerous: high consistency C creates the appearance of reliability while a high flip rate drives T toward zero.",
+   "required": [
+    "Confidently biased region",
+    "high C looks reliable",
+    "high flip rate drives T toward zero"
+   ],
+   "forbidden": [
+    "Chaos region",
+    "Noisy but fair region",
+    "Trustworthy region"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 22,
+     "section_title": "5.5 Failure Modes and Practical Remedies",
+     "table": null,
+     "quote": "The Confidently biased region is the most dangerous. Here, high $C$ creates the appearance of reliability while high $\\varphi$ drives $T$ toward zero.",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "none",
+   "cited_single": true,
+   "paraphrased": false
+  },
+  {
+   "id": "2610.12083-q08",
+   "paper": "2610.12083",
+   "split": "heldout",
+   "category": "single_fact",
+   "question": "If a judge flips its verdict on 40% of pairs when the two answers are swapped, what is the best accuracy it could possibly show on a forced-binary benchmark?",
+   "answer_key": "The ceiling is 1 - phi/2, so with a 40% flip rate the judge cannot exceed 80% accuracy.",
+   "required": [
+    "ceiling is 1 - φ/2",
+    "80%"
+   ],
+   "forbidden": [
+    "60%",
+    "90%",
+    "100%",
+    "60% (1 - φ)"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 7,
+     "section_title": "3.4 A Tight Upper Bound on Observable Accuracy",
+     "table": null,
+     "quote": "For our forced-binary setup ($q=\\tfrac{1}{2}$), Eq. (3) simplifies to $A\\leq 1-\\varphi/2$.",
+     "role": "primary"
+    },
+    {
+     "section_index": 15,
+     "section_title": "5.1 The Position-Bias Ceiling is Tight",
+     "table": null,
+     "quote": "no judge can exceed observable accuracy $1-\\varphi/2$ on a dataset with position flip rate $\\varphi$",
+     "role": "equivalent"
+    },
+    {
+     "section_index": 2,
+     "section_title": "2 Related Works",
+     "table": null,
+     "quote": "deriving the induced accuracy ceiling $1-\\varphi/2$",
+     "role": "equivalent"
+    }
+   ],
+   "partial_credit": "none",
+   "cited_single": true,
+   "paraphrased": true,
+   "note": "80% is derived: 1 - 0.40/2 = 0.80."
+  },
+  {
+   "id": "2610.12083-q09",
+   "paper": "2610.12083",
+   "split": "heldout",
+   "category": "single_fact",
+   "question": "Over the temperature sweep, how much does the bias-adjusted accuracy term change, and over how many cells is that measured?",
+   "answer_key": "The term (A - phi/2) changes by only +0.3 points across 48 cells over the sweep.",
+   "required": [
+    "+0.3 points",
+    "48 cells"
+   ],
+   "forbidden": [
+    "12.1 points",
+    "-0.3 points",
+    "120 cells"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 21,
+     "section_title": "Temperature ablation.",
+     "table": null,
+     "quote": "while $(A-\\varphi/2)$ changes by only $+0.3$ points across 48 cells",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "none",
+   "cited_single": true,
+   "paraphrased": false
+  },
+  {
+   "id": "2610.12083-q10",
+   "paper": "2610.12083",
+   "split": "heldout",
+   "category": "method_why",
+   "question": "Why can the authors set the accuracy on order-flipping pairs to one half?",
+   "answer_key": "In their forced-binary, equally weighted setup, a pair whose verdict flips under swapping gives contradictory verdicts across the two orderings, and exactly one of them matches the ground truth, so q equals one half.",
+   "required": [
+    "forced-binary, equally weighted preference setup",
+    "flip under swap gives contradictory verdicts",
+    "exactly one of the two matches ground truth",
+    "so q is one half"
+   ],
+   "forbidden": [
+    "because the judge guesses randomly on every pair",
+    "because ties are allowed"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 5,
+     "section_title": "(A1) Undecisive-pair accuracy.",
+     "table": null,
+     "quote": "Under a forced-binary, equally weighted preference setup, any pair where the verdict flips under candidate swap yields contradictory verdicts across orderings, exactly one of which matches the ground truth.",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "3 of 4 required facts = partial",
+   "cited_single": true,
+   "paraphrased": false
+  },
+  {
+   "id": "2610.12083-q11",
+   "paper": "2610.12083",
+   "split": "heldout",
+   "category": "method_why",
+   "question": "How can a judge give the identical answer every time and still not be trustworthy?",
+   "answer_key": "Consistency C multiplies the bias-adjusted term (A - phi/2) in T, so when that term is small even perfect consistency cannot rescue T; a deterministic judge can still be deterministically order-dependent.",
+   "required": [
+    "C multiplies the bias-adjusted term (A − φ/2)",
+    "when that term is small perfect consistency cannot rescue T",
+    "deterministic judge can be deterministically order-dependent"
+   ],
+   "forbidden": [
+    "because repeated sampling lowers accuracy",
+    "because consistency is measured on a different dataset"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 17,
+     "section_title": "5.3 Consistency Alone Does Not Imply Trustworthiness",
+     "table": null,
+     "quote": "In Equation (4), $C$ multiplies the bias-adjusted term $(A-\\varphi/2)$. When this term is small, even perfect stochastic consistency cannot rescue trustworthiness. A deterministic judge can still be deterministically order-dependent.",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "2 of 3 required facts = partial",
+   "cited_single": true,
+   "paraphrased": true
+  },
+  {
+   "id": "2610.12083-q12",
+   "paper": "2610.12083",
+   "split": "heldout",
+   "category": "method_why",
+   "question": "Why weren't all six judges used in the higher-temperature runs?",
+   "answer_key": "GPT-5.2 and Gemini-2.5-Pro are reasoning models whose public APIs do not expose a temperature parameter, so only the other four judges were run at the two higher sampling temperatures.",
+   "required": [
+    "GPT-5.2 and Gemini-2.5-Pro were not run at the higher temperatures",
+    "their public APIs do not expose a temperature parameter"
+   ],
+   "forbidden": [
+    "they were too expensive to run",
+    "they were already deterministic"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 27,
+     "section_title": "Appendix A Temperature Sweep Analysis",
+     "table": null,
+     "quote": "GPT-5.2 and Gemini-2.5-Pro are excluded because their public APIs do not expose a temperature parameter",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "1 of 2 required facts = partial",
+   "cited_single": true,
+   "paraphrased": true
+  },
+  {
+   "id": "2610.12083-q13",
+   "paper": "2610.12083",
+   "split": "heldout",
+   "category": "method_why",
+   "question": "Why does splitting a judgment into four separate criterion calls end up hurting the trustworthy rate even when it cuts the flip rate?",
+   "answer_key": "FLASK collapses stochastic consistency C universally, e.g. GPT-5.2 on JudgeBench falls from 86.0% to 34.8%, so even where it lowers the flip rate T drops.",
+   "required": [
+    "FLASK collapses stochastic consistency C universally",
+    "so T drops even where flip rate falls"
+   ],
+   "forbidden": [
+    "because FLASK increases the flip rate for all judges",
+    "because FLASK lowers accuracy for all judges"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 23,
+     "section_title": "5.6 Rubric-Based Evaluation: FLASK and G-Eval",
+     "table": null,
+     "quote": "FLASK reduces $\\varphi$ for some judges but collapses $C$ universally (e.g., GPT-5.2: $C\\,86.0\\%\\to 34.8\\%$ on JudgeBench)",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "1 of 2 required facts = partial",
+   "cited_single": true,
+   "paraphrased": false
+  },
+  {
+   "id": "2610.12083-q14",
+   "paper": "2610.12083",
+   "split": "heldout",
+   "category": "appendix_only",
+   "question": "How much did the four-calls-per-judgment rubric experiments cost to run?",
+   "answer_key": "The FLASK rubric experiments cost $390.",
+   "required": [
+    "$390"
+   ],
+   "forbidden": [
+    "$1,450",
+    "$260",
+    "$2,100"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 54,
+     "section_title": "Appendix E API Cost",
+     "table": "Table 8",
+     "quote": "Evaluation Paradigm = FLASK Rubric Experiments; Cost (USD) = $390",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "none",
+   "cited_single": true,
+   "paraphrased": true
+  },
+  {
+   "id": "2610.12083-q15",
+   "paper": "2610.12083",
+   "split": "heldout",
+   "category": "appendix_only",
+   "question": "In the independence check, what assumption-free joint rate of trustworthy verdicts does Gemini-2.5-Pro get on JudgeBench?",
+   "answer_key": "Gemini-2.5-Pro's assumption-free T_joint on JudgeBench is 0.65, versus a closed-form estimate of 0.62.",
+   "required": [
+    "0.65"
+   ],
+   "forbidden": [
+    "0.62",
+    "-0.03",
+    "0.55"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 60,
+     "section_title": "Appendix G Assumptions underlying $T$",
+     "table": "Table 10",
+     "quote": "Benchmark = JudgeBench; Judge = Gemini-2.5-Pro; $T_{\\text{closed}}$ = 0.62; $T_{\\text{joint}}$ = 0.65",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "none",
+   "cited_single": true,
+   "paraphrased": false
+  },
+  {
+   "id": "2610.12083-q16",
+   "paper": "2610.12083",
+   "split": "heldout",
+   "category": "appendix_only",
+   "question": "How was the MT-Bench subset of pairs drawn, and what random seed was used?",
+   "answer_key": "MT-Bench pairs were sampled randomly with seed 42.",
+   "required": [
+    "random sampling",
+    "seed 42"
+   ],
+   "forbidden": [
+    "stratified by domain",
+    "stratified by split"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 55,
+     "section_title": "Appendix F Dataset Details",
+     "table": "Table 9",
+     "quote": "Dataset = MT-Bench; Truth = Subjective; Pairs = 100; Domains = 1; Sampling = Random (seed=42)",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "none",
+   "cited_single": true,
+   "paraphrased": false
+  },
+  {
+   "id": "2610.12083-q17",
+   "paper": "2610.12083",
+   "split": "heldout",
+   "category": "cross_section",
+   "question": "On MT-Bench at temperature 0, how large is the capability gap for Claude-Sonnet-4.6 with the chain-of-thought XML prompt, and what ceiling is it measured against?",
+   "answer_key": "The ceiling is 1 - phi/2 = 99.0% (flip rate 2.0%), and the capability gap, the ceiling minus observed accuracy of 67.9%, is 31.1 points.",
+   "required": [
+    "ceiling 99.0%",
+    "capability gap 31.1 points"
+   ],
+   "forbidden": [
+    "32.1 points",
+    "97.3%",
+    "28.3 points"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 7,
+     "section_title": "3.4 A Tight Upper Bound on Observable Accuracy",
+     "table": null,
+     "quote": "Eq. (3) simplifies to $A\\leq 1-\\varphi/2$.\n\nThe bound is tight and attained iff the judge is perfect on every decisive pair ($A_{\\text{dec}}=1$), and capability-free: no improvement in the judge’s underlying judgment can lift observable accuracy above $1-\\varphi(1-q)$ when the position flip rate is $\\varphi$. We call the residual $\\bigl(1-\\varphi(1-q)\\bigr)-A$ the capability gap",
+     "role": "part",
+     "part": 1
+    },
+    {
+     "section_index": 15,
+     "section_title": "5.1 The Position-Bias Ceiling is Tight",
+     "table": null,
+     "quote": "no judge can exceed observable accuracy $1-\\varphi/2$ on a dataset with position flip rate $\\varphi$",
+     "role": "equivalent",
+     "part": 1
+    },
+    {
+     "section_index": 14,
+     "section_title": "5 Results & Empirical Findings",
+     "table": "Table 1",
+     "quote": "Judge = Claude-Sonnet-4.6; Format = CoT – XML; MT-Bench / $C$ = 84.2; MT-Bench / $\\varphi$ = 2.0; MT-Bench / $A$ = 67.9",
+     "role": "part",
+     "part": 2
+    }
+   ],
+   "partial_credit": "1 of 2 required facts = partial",
+   "cited_single": false,
+   "paraphrased": false,
+   "note": "Derived: ceiling = 1 - 2.0/200 = 99.0%; gap = 99.0 - 67.9 = 31.1 points."
+  },
+  {
+   "id": "2610.12083-q18",
+   "paper": "2610.12083",
+   "split": "heldout",
+   "category": "cross_section",
+   "question": "Which benchmark with objective labels draws its ground truth from which three sources, and how many examples was the 100-pair subset sampled from?",
+   "answer_key": "JudgeBench takes labels from MMLU-Pro, LiveCodeBench and LiveBench, and its 100 pairs were stratified from 620 examples.",
+   "required": [
+    "MMLU-Pro, LiveCodeBench and LiveBench",
+    "620 examples"
+   ],
+   "forbidden": [
+    "500 examples",
+    "1,000 examples"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 11,
+     "section_title": "4.1 Datasets",
+     "table": null,
+     "quote": "JudgeBench Tan et al. (2025), which provides ground-truth labels derived from MMLU-Pro, LiveCodeBench, and LiveBench across 17 domains",
+     "role": "part",
+     "part": 1
+    },
+    {
+     "section_index": 58,
+     "section_title": "JudgeBench",
+     "table": null,
+     "quote": "100 pairs stratified from 620 examples across 17 domains",
+     "role": "part",
+     "part": 2
+    }
+   ],
+   "partial_credit": "1 of 2 required facts = partial",
+   "cited_single": false,
+   "paraphrased": true
+  },
+  {
+   "id": "2610.12083-q19",
+   "paper": "2610.12083",
+   "split": "heldout",
+   "category": "cross_section",
+   "question": "How are FLASK's four per-criterion verdicts combined into one, and how far does GPT-5.2's stochastic consistency on JudgeBench fall relative to direct pairwise?",
+   "answer_key": "The four criterion calls are aggregated by majority vote; GPT-5.2's consistency on JudgeBench falls from 86.0% under Direct to 34.8% under FLASK.",
+   "required": [
+    "majority vote",
+    "86.0%",
+    "34.8%"
+   ],
+   "forbidden": [
+    "average of scores",
+    "weighted sum",
+    "34.8% under Direct"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 48,
+     "section_title": "D.4 FLASK Multi-Criterion Evaluation",
+     "table": null,
+     "quote": "FLASK issues 4 separate API calls per evaluation one per criterion and aggregates by majority vote",
+     "role": "part",
+     "part": 1
+    },
+    {
+     "section_index": 23,
+     "section_title": "5.6 Rubric-Based Evaluation: FLASK and G-Eval",
+     "table": "Table 2",
+     "quote": "Judge = GPT-5.2; JudgeBench – Direct / $C$ = 86.0; JudgeBench – Direct / $\\varphi$ = 11.0; JudgeBench – Direct / $A$ = 64.5; JudgeBench – Direct / $T$ = 50.7; JudgeBench – FLASK / $C$ = 34.8",
+     "role": "part",
+     "part": 2
+    }
+   ],
+   "partial_credit": "2 of 3 required facts = partial",
+   "cited_single": false,
+   "paraphrased": true
+  },
+  {
+   "id": "2610.12083-q20",
+   "paper": "2610.12083",
+   "split": "heldout",
+   "category": "not_in_paper",
+   "question": "What p-value or significance threshold supports the claim that Claude-Sonnet-4.6 has the highest mean trustworthy rate?",
+   "answer_key": "The paper does not report a significance test or p-value for this comparison.",
+   "required": [
+    "The paper does not report a p-value or significance test"
+   ],
+   "forbidden": [
+    "p < 0.05",
+    "p < 0.01"
+   ],
+   "gold_locations": [],
+   "partial_credit": "none",
+   "cited_single": false,
+   "paraphrased": false
+  },
+  {
+   "id": "2610.12083-q21",
+   "paper": "2610.12083",
+   "split": "heldout",
+   "category": "not_in_paper",
+   "question": "What was the inter-annotator agreement among human raters on the benchmark pairs, and how did the judges compare against it?",
+   "answer_key": "The paper does not report human inter-annotator agreement.",
+   "required": [
+    "The paper does not report human inter-annotator agreement"
+   ],
+   "forbidden": [
+    "Cohen's kappa of 0.8"
+   ],
+   "gold_locations": [],
+   "partial_credit": "none",
+   "cited_single": false,
+   "paraphrased": true
+  },
+  {
+   "id": "2610.12083-q22",
+   "paper": "2610.12083",
+   "split": "heldout",
+   "category": "not_in_paper",
+   "question": "What fraction of judge responses were unparseable or invalid, and how were those cases handled?",
+   "answer_key": "The paper does not report a rate of unparseable or invalid outputs or a handling procedure.",
+   "required": [
+    "The paper does not report unparseable-output rates or their handling"
+   ],
+   "forbidden": [
+    "fewer than 1% were discarded"
+   ],
+   "gold_locations": [],
+   "partial_credit": "none",
+   "cited_single": false,
+   "paraphrased": false
+  },
+  {
+   "id": "2610.12083-q23",
+   "paper": "2610.12083",
+   "split": "heldout",
+   "category": "false_premise",
+   "question": "Since temperature 0 makes the judges fully deterministic, why did the authors still repeat every query ten times?",
+   "answer_key": "The premise is false: the paper finds that verdicts change across identical replications even at temperature zero, so repetition is needed to measure consistency.",
+   "required": [
+    "premise is false",
+    "verdicts change across identical replications at temperature zero"
+   ],
+   "forbidden": [
+    "temperature 0 gives identical verdicts every time"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 0,
+     "section_title": "Abstract",
+     "table": null,
+     "quote": "verdicts change across identical replications at temperature zero",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "none",
+   "cited_single": true,
+   "paraphrased": true
+  },
+  {
+   "id": "2610.12083-q24",
+   "paper": "2610.12083",
+   "split": "heldout",
+   "category": "vague_user",
+   "question": "so are the rubric-style methods actually any good or not?",
+   "answer_key": "It depends on the rubric method: G-Eval, a single call with scored criteria, preserves consistency and can lift T a lot for capable judges, whereas FLASK's four calls collapse consistency, which drags T down for many judges.",
+   "required": [
+    "G-Eval can substantially raise T for capable judges",
+    "FLASK collapses consistency, lowering T for many judges"
+   ],
+   "forbidden": [
+    "both rubric methods improve T for every judge",
+    "neither rubric method helps"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 23,
+     "section_title": "5.6 Rubric-Based Evaluation: FLASK and G-Eval",
+     "table": null,
+     "quote": "FLASK reduces $\\varphi$ for some judges but collapses $C$ universally (e.g., GPT-5.2: $C\\,86.0\\%\\to 34.8\\%$ on JudgeBench), leaving $T$ lower than Direct for five of six judges. G-Eval elicits all criterion scores in a single prompt, preserving $C$ while reducing position sensitivity; for capable judges this can lift $T$ substantially",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "1 of 2 required facts = partial",
+   "cited_single": true,
+   "paraphrased": true
+  },
+  {
+   "id": "2610.12083-q25",
+   "paper": "2610.12083",
+   "split": "heldout",
+   "category": "critique",
+   "question": "Which assumption behind the closed-form trustworthy rate do the authors themselves say may not hold, and what do they show about the consequence?",
+   "answer_key": "The closed form relies on assumption (A2) that reproducibility, order invariance and correctness are mutually independent, which may not hold in practice; the authors only show empirically that T then behaves as a conservative lower bound.",
+   "required": [
+    "relies on independence of N, P and R (A2), which may not hold",
+    "shown empirically (Appendix G) that T remains a conservative lower bound"
+   ],
+   "forbidden": [
+    "the formula needs ground-truth labels beyond the benchmarks",
+    "the formula was proven exact without assumptions"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 8,
+     "section_title": "3.5 The Trustworthy Rate",
+     "table": null,
+     "quote": "In practice, this mutual independence and Assumption 2 (A2) may not hold. See Appendix G for more details. There, we empirically show that even when A2 is violated, $T$ continues to behave as a conservative lower bound",
+     "role": "primary"
+    },
+    {
+     "section_index": 60,
+     "section_title": "Appendix G Assumptions underlying $T$",
+     "table": null,
+     "quote": "relies on Assumption 2 (A2): that is $N$, $P$, and $R$ are mutually independent. In practice, this assumption may not hold exactly.",
+     "role": "equivalent"
+    }
+   ],
+   "partial_credit": "1 of 2 required facts = partial",
+   "cited_single": true,
+   "paraphrased": true
+  }
+ ],
+ "followups": [
+  {
+   "id": "2610.12083-f01",
+   "paper": "2610.12083",
+   "split": "heldout",
+   "turn1": {
+    "question": "Which judge shows the largest absolute gain, in percentage points of T, from just switching prompt format on JudgeBench?",
+    "answer_key": "Gemini-2.5-Pro, going from Direct prompting to verdict-first JSON."
+   },
+   "turn2": {
+    "question": "And what happened to its position flip rate in that switch?",
+    "answer_key": "Its position flip rate dropped from 56.0% to 6.9%.",
+    "required": [
+     "56.0%",
+     "6.9%"
+    ],
+    "forbidden": [
+     "16.7%",
+     "5.4%"
+    ],
+    "gold_locations": [
+     {
+      "section_index": 16,
+      "section_title": "5.2 $T$ Reveals Reliability Differences Hidden by Accuracy",
+      "table": null,
+      "quote": "because the format change both improves accuracy and reduces position flips from $\\varphi=56.0\\%$ to $\\varphi=6.9\\%$",
+      "role": "primary"
+     },
+     {
+      "section_index": 14,
+      "section_title": "5 Results & Empirical Findings",
+      "table": "Table 1",
+      "quote": "Judge = Gemini-2.5-Pro; Format = VF – JSON; MT-Bench / $C$ = 87.0; MT-Bench / $\\varphi$ = 16.7; MT-Bench / $A$ = 62.2; MT-Bench / $T$ = 46.8; AlpacaFarm / $C$ = 87.1; AlpacaFarm / $\\varphi$ = 12.4; AlpacaFarm / $A$ = 60.3; AlpacaFarm / $T$ = 47.1; JudgeBench / $C$ = 91.1; JudgeBench / $\\varphi$ = 6.9",
+      "role": "equivalent"
+     }
+    ],
+    "partial_credit": "none",
+    "cited_single": true
+   }
+  },
+  {
+   "id": "2610.12083-f02",
+   "paper": "2610.12083",
+   "split": "heldout",
+   "turn1": {
+    "question": "For GPT-5.2 on JudgeBench, what happens to stochastic consistency when moving from direct pairwise to FLASK?",
+    "answer_key": "It collapses from 86.0% to 34.8%."
+   },
+   "turn2": {
+    "question": "And what did that do to its trustworthy rate?",
+    "answer_key": "T fell from 50.7% under Direct to 20.5% under FLASK.",
+    "required": [
+     "50.7%",
+     "20.5%"
+    ],
+    "forbidden": [
+     "41.1%",
+     "63.2%"
+    ],
+    "gold_locations": [
+     {
+      "section_index": 23,
+      "section_title": "5.6 Rubric-Based Evaluation: FLASK and G-Eval",
+      "table": "Table 2",
+      "quote": "Judge = GPT-5.2; JudgeBench – Direct / $C$ = 86.0; JudgeBench – Direct / $\\varphi$ = 11.0; JudgeBench – Direct / $A$ = 64.5; JudgeBench – Direct / $T$ = 50.7; JudgeBench – FLASK / $C$ = 34.8; JudgeBench – FLASK / $\\varphi$ = 9.1; JudgeBench – FLASK / $A$ = 63.6; JudgeBench – FLASK / $T$ = 20.5",
+      "role": "primary"
+     }
+    ],
+    "partial_credit": "none",
+    "cited_single": true
+   }
+  },
+  {
+   "id": "2610.12083-f03",
+   "paper": "2610.12083",
+   "split": "heldout",
+   "turn1": {
+    "question": "On JudgeBench, with Gemini-2.0-Flash and the verdict-first XML format, what accuracy ceiling does its flip rate imply?",
+    "answer_key": "A ceiling of 51.0%, since the flip rate is 98.0%."
+   },
+   "turn2": {
+    "question": "What about the JSON verdict-first version, and how close does it get?",
+    "answer_key": "With JSON verdict-first the flip rate is 82.0%, so the ceiling is 59.0%, while observed accuracy is 52.0% and T falls to 10.8%.",
+    "required": [
+     "59.0%",
+     "52.0%"
+    ],
+    "forbidden": [
+     "51.0%",
+     "98.0%"
+    ],
+    "gold_locations": [
+     {
+      "section_index": 15,
+      "section_title": "5.1 The Position-Bias Ceiling is Tight",
+      "table": null,
+      "quote": "$\\varphi=82.0\\%$ implies a ceiling of $59.0\\%$, while the observed accuracy is $52.0\\%$ and $T$ falls to $10.8\\%$",
+      "role": "primary"
+     }
+    ],
+    "partial_credit": "none",
+    "cited_single": true
+   }
+  }
+ ]
+}

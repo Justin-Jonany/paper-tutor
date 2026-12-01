@@ -1,0 +1,968 @@
+{
+ "schema_version": 1,
+ "paper": "2608.12875",
+ "split": "heldout",
+ "questions": [
+  {
+   "id": "2608.12875-q01",
+   "paper": "2608.12875",
+   "split": "heldout",
+   "category": "table_lookup",
+   "question": "On the main model-overview results table, what retrieval-category score does Kimi-K2.6 get?",
+   "answer_key": "Kimi-K2.6 scores 56.7 on the retrieval category (six tasks) in the main per-category table.",
+   "required": [
+    "56.7"
+   ],
+   "forbidden": [
+    "71.7 (its overall score)",
+    "55.4 (its clustering score)",
+    "56.0 (Octen-8B's retrieval score)"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 18,
+     "section_title": "4.2 Task-Category Analysis",
+     "table": "Table 1",
+     "quote": "Model = Kimi-K2.6; Params = –; Cls (8) = 84.5; Clust (9) = 55.4; STS (10) = 83.9; PairCls (4) = 78.0; Retr (6) = 56.7; Overall (37) = 71.7; Cost = $111",
+     "role": "primary"
+    },
+    {
+     "section_index": 40,
+     "section_title": "B.2 Full Per-Category Rankings",
+     "table": "Table 5",
+     "quote": "Rank = 20; Model = Kimi-K2.6; Type = LLM; Cls (8) = 84.5; Clust (9) = 55.4; STS (10) = 83.9; PairCls (4) = 78.0; Retr (6) = 56.7; Overall = 71.7",
+     "role": "equivalent"
+    },
+    {
+     "section_index": 42,
+     "section_title": "B.4 Full Per-Task Scores for All Models",
+     "table": "Table 11",
+     "quote": "Model = Kimi-K2.6; AILA = 13.2; FQuAD = 91.0; HC3Fin = 56.0; ConsumerQA = 80.0; PubHealth = 67.0; TwtHjerne = 33.0; Mean = 56.7",
+     "role": "equivalent"
+    }
+   ],
+   "partial_credit": "none",
+   "cited_single": true,
+   "paraphrased": false
+  },
+  {
+   "id": "2608.12875-q02",
+   "paper": "2608.12875",
+   "split": "heldout",
+   "category": "table_lookup",
+   "question": "If the embedding model is run on on-demand H100 rental rather than spot pricing, how many times more expensive is Gemini 3.1 Pro than the best embedding model?",
+   "answer_key": "Under on-demand H100 pricing ($3.99/hr) the cost ratio between Gemini 3.1 Pro and the embedding model is 893x.",
+   "required": [
+    "893x"
+   ],
+   "forbidden": [
+    "1,431x (the spot-price baseline)",
+    "338x (commercial embedding API)",
+    "2,424x (L4 GPU)",
+    "1,594x (A100 spot)"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 90,
+     "section_title": "H.3 Cost Sensitivity Analysis",
+     "table": "Table 19",
+     "quote": "Hardware / Pricing Scenario = H100 on-demand $3.99/hr; Emb. Cost = $0.173; LLM Cost = $154.14; Ratio = 893 $\\times$",
+     "role": "primary"
+    },
+    {
+     "section_index": 90,
+     "section_title": "H.3 Cost Sensitivity Analysis",
+     "table": null,
+     "quote": "H100 on-demand ($3.99/hr): higher price, 893$\\times$",
+     "role": "equivalent"
+    }
+   ],
+   "partial_credit": "none",
+   "cited_single": true,
+   "paraphrased": false
+  },
+  {
+   "id": "2608.12875-q03",
+   "paper": "2608.12875",
+   "split": "heldout",
+   "category": "table_lookup",
+   "question": "How many points did Gemini 3 Flash gain on PublicHealthQA retrieval when its reasoning effort was set to low?",
+   "answer_key": "Gemini 3 Flash improved by +17.0 points on PublicHealthQA, from 49.0 at default effort to 66.0 with reasoning_effort=low.",
+   "required": [
+    "+17.0",
+    "from 49.0 to 66.0"
+   ],
+   "forbidden": [
+    "+6.3 (AILAStatutes change)",
+    "+4.0 (FQuAD change)",
+    "a decrease in score"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 45,
+     "section_title": "C.1 Reduced-Thinking Ablation Details",
+     "table": "Table 14",
+     "quote": "Task / Retrieval = PublicHealthQA; Gemini 3 Flash / Retrieval = 49.0; Gemini 3 Flash (low) / Retrieval = 66.0; $\\Delta$ / Retrieval = +17.0; Think $\\downarrow$ / Retrieval = 94%; Best Emb. / Retrieval = 85.0",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "Only the +17.0 delta without the before/after scores = partial",
+   "cited_single": true,
+   "paraphrased": false
+  },
+  {
+   "id": "2608.12875-q04",
+   "paper": "2608.12875",
+   "split": "heldout",
+   "category": "table_lookup",
+   "question": "How well did the Flash classifier do on Banking77 when it was handed five demonstration examples in the prompt?",
+   "answer_key": "With five in-context examples, Flash reached only 0.165 accuracy on Banking77, down from 0.831 zero-shot.",
+   "required": [
+    "0.165"
+   ],
+   "forbidden": [
+    "0.831 (the zero-shot accuracy)",
+    "0.960 (best embedding)",
+    "-0.666 given as the accuracy rather than the change"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 45,
+     "section_title": "C.1 Reduced-Thinking Ablation Details",
+     "table": "Table 15",
+     "quote": "Task = Banking77; Classes = 77; Zero-shot = 0.831; 5-shot = 0.165; $\\Delta$ = $-$ 0.666; Best Emb. = 0.960",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "none",
+   "cited_single": true,
+   "paraphrased": true
+  },
+  {
+   "id": "2608.12875-q05",
+   "paper": "2608.12875",
+   "split": "heldout",
+   "category": "table_lookup",
+   "question": "What was Jina-v5-S's throughput in tokens per second on the single H100?",
+   "answer_key": "Jina-v5-S processed 91,658 tokens per second on one H100 at sequence length 512.",
+   "required": [
+    "91,658"
+   ],
+   "forbidden": [
+    "327,790 (Jina-v5-Nano)",
+    "46,080 (Qwen3-E-4B)",
+    "0.0075 (its cost per MTok)"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 89,
+     "section_title": "H.2 Embedding Throughput and Cost",
+     "table": "Table 18",
+     "quote": "Model = Jina-v5-S; Params = 596M; Tok/s = 91,658; $/MTok = 0.0075; Score = 74.4",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "none",
+   "cited_single": true,
+   "paraphrased": false
+  },
+  {
+   "id": "2608.12875-q06",
+   "paper": "2608.12875",
+   "split": "heldout",
+   "category": "single_fact",
+   "question": "How many tokens per second do the two open-weight LLMs sustain when served on one H100?",
+   "answer_key": "The two open-weight LLMs (Qwen3.6-27B and Qwen3.6-35B-A3B) sustain 5,400 to 5,900 tokens per second on a single H100.",
+   "required": [
+    "5,400–5,900 tokens/second"
+   ],
+   "forbidden": [
+    "14,700 tok/s (largest embedding model)",
+    "4.3M tok/s (smallest embedding model)"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 27,
+     "section_title": "4.5 Throughput Constraints",
+     "table": null,
+     "quote": "The two open-weight LLMs that fit on a single H100 (Qwen3.6-27B, Qwen3.6-35B-A3B) sustain 5,400–5,900 tokens/second",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "none",
+   "cited_single": true,
+   "paraphrased": false
+  },
+  {
+   "id": "2608.12875-q07",
+   "paper": "2608.12875",
+   "split": "heldout",
+   "category": "single_fact",
+   "question": "How much does it cost to put a reranker over a top-100 candidate list, compared with having the LLM read the whole corpus in the prompt?",
+   "answer_key": "Reranking a top-100 shortlist costs $10-30 per benchmark, versus $154 for reading the full corpus in context.",
+   "required": [
+    "$10–30 per benchmark",
+    "$154"
+   ],
+   "forbidden": [
+    "$0.11 per benchmark (the embedding cost)",
+    "$3.16 (cheapest LLM full pass)"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 23,
+     "section_title": "4.3 Retrieve-then-Rerank",
+     "table": null,
+     "quote": "Cost scales with shortlist size: reranking a top-100 shortlist costs $10–30 per benchmark, against $154 for reading the full corpus in context.",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "Only one of the two figures = partial",
+   "cited_single": true,
+   "paraphrased": false
+  },
+  {
+   "id": "2608.12875-q08",
+   "paper": "2608.12875",
+   "split": "heldout",
+   "category": "single_fact",
+   "question": "What fraction of the money spent running the language models is attributable to their thinking?",
+   "answer_key": "Reasoning tokens account for 28 to 81% of LLM inference cost across the reasoning models.",
+   "required": [
+    "28–81%"
+   ],
+   "forbidden": [
+    "a share above 81%",
+    "54-96% (the token reduction in the ablation)"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 25,
+     "section_title": "The thinking-token tax.",
+     "table": null,
+     "quote": "Reasoning tokens account for 28–81% of inference cost across the reasoning models.",
+     "role": "primary"
+    },
+    {
+     "section_index": 0,
+     "section_title": "Abstract",
+     "table": null,
+     "quote": "Reasoning tokens account for 28 to 81% of LLM inference cost;",
+     "role": "equivalent"
+    },
+    {
+     "section_index": 2,
+     "section_title": "1 Introduction",
+     "table": null,
+     "quote": "reasoning accounts for 28–81% of LLM inference cost",
+     "role": "equivalent"
+    },
+    {
+     "section_index": 88,
+     "section_title": "H.1 Detailed LLM Token Usage",
+     "table": null,
+     "quote": "Reasoning accounts for 28–81% of total inference cost across these models",
+     "role": "equivalent"
+    }
+   ],
+   "partial_credit": "none",
+   "cited_single": true,
+   "paraphrased": true
+  },
+  {
+   "id": "2608.12875-q09",
+   "paper": "2608.12875",
+   "split": "heldout",
+   "category": "single_fact",
+   "question": "On the pair-classification tasks, how is the similarity cutoff chosen for the embedding models?",
+   "answer_key": "The best threshold is picked post-hoc on the test set (the MTEB convention), via a threshold sweep over cosine similarity.",
+   "required": [
+    "best threshold chosen post-hoc on the test set"
+   ],
+   "forbidden": [
+    "threshold fixed in advance",
+    "threshold tuned on a held-out validation split",
+    "LLM-chosen threshold"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 12,
+     "section_title": "Pair Classification (4 tasks).",
+     "table": null,
+     "quote": "Embedding: Cosine similarity with threshold sweep (MTEB convention; best threshold chosen post-hoc on the test set)",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "none",
+   "cited_single": true,
+   "paraphrased": false
+  },
+  {
+   "id": "2608.12875-q10",
+   "paper": "2608.12875",
+   "split": "heldout",
+   "category": "method_why",
+   "question": "Why not simply run the standard MTEB(eng, v2) suite instead of building a smaller benchmark?",
+   "answer_key": "Generative evaluation is orders of magnitude more expensive, with a full pass costing hundreds of dollars per LLM, and corpus-in-context retrieval needs the whole corpus to fit in the prompt.",
+   "required": [
+    "generative evaluation is orders of magnitude more expensive (a full pass would cost hundreds of dollars per LLM)",
+    "corpus-in-context retrieval requires the corpus to fit in the prompt"
+   ],
+   "forbidden": [
+    "because MTEB(eng, v2) lacks classification tasks",
+    "because the full suite is too small"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 8,
+     "section_title": "Why these tasks.",
+     "table": null,
+     "quote": "We use subsets rather than MTEB(eng, v2) because generative evaluation is orders of magnitude more expensive: one pass over the full suite would cost hundreds of dollars per LLM, and corpus-in-context retrieval requires the corpus to fit in the prompt.",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "1 of 2 required facts = partial",
+   "cited_single": true,
+   "paraphrased": false
+  },
+  {
+   "id": "2608.12875-q11",
+   "paper": "2608.12875",
+   "split": "heldout",
+   "category": "method_why",
+   "question": "Why are embedding models given labelled-example kNN for classification while the LLMs only get a zero-shot prompt?",
+   "answer_key": "It mirrors a common deployment setting in which practitioners consider LLMs because labelled data are scarce.",
+   "required": [
+    "it reflects a common deployment setting where labelled data are scarce"
+   ],
+   "forbidden": [
+    "to hand the embedding models an unfair advantage on purpose",
+    "because LLMs cannot accept examples"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 8,
+     "section_title": "Why these tasks.",
+     "table": null,
+     "quote": "This comparison reflects a common deployment setting in which practitioners consider LLMs because labelled data are scarce.",
+     "role": "primary"
+    },
+    {
+     "section_index": 82,
+     "section_title": "(ii) Supervision asymmetry.",
+     "table": null,
+     "quote": "This setup reflects deployments with scarce labelled data",
+     "role": "equivalent"
+    }
+   ],
+   "partial_credit": "none",
+   "cited_single": true,
+   "paraphrased": false
+  },
+  {
+   "id": "2608.12875-q12",
+   "paper": "2608.12875",
+   "split": "heldout",
+   "category": "method_why",
+   "question": "Why is a reranker over a shortlist a cheaper way to bring LLM reasoning in than feeding the entire collection to the model?",
+   "answer_key": "Query-specific computation repeats for every query, and reranking scales with the shortlist size k while corpus-in-context processing scales with the whole corpus size N.",
+   "required": [
+    "query-specific computation repeats for each query",
+    "reranking cost scales with shortlist size k, whereas corpus-in-context cost scales with corpus size N"
+   ],
+   "forbidden": [
+    "because rerankers skip the LLM entirely",
+    "because embeddings are computed per query"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 30,
+     "section_title": "5 Discussion",
+     "table": null,
+     "quote": "Cost follows that ordering because query-specific computation repeats for each query: reranking scales with the shortlist $k$, and corpus-in-context processing scales with the corpus $N$.",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "1 of 2 required facts = partial",
+   "cited_single": true,
+   "paraphrased": true
+  },
+  {
+   "id": "2608.12875-q13",
+   "paper": "2608.12875",
+   "split": "heldout",
+   "category": "method_why",
+   "question": "Why were only two of the ten LLMs measured in the same-GPU throughput comparison?",
+   "answer_key": "Only the two open-weight models Qwen3.6-27B and Qwen3.6-35B-A3B fit on a single H100; Gemini is API-only and larger open models such as DeepSeek-R1 need multiple GPUs.",
+   "required": [
+    "only Qwen3.6-27B and Qwen3.6-35B-A3B fit on a single H100",
+    "Gemini is API-only and larger open models like DeepSeek-R1 need multiple GPUs"
+   ],
+   "forbidden": [
+    "API rate limits prevented testing the others",
+    "the other models were too cheap to matter"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 16,
+     "section_title": "3.4 Throughput Methodology",
+     "table": null,
+     "quote": "We serve the two open-weight LLMs that fit on a single H100 (Qwen3.6-27B dense, Qwen3.6-35B-A3B MoE) under vLLM, and run embedding models batched on the same GPU, measuring both in tokens per second (configuration in Appendix H.4). Gemini is API-only, and larger open models such as DeepSeek-R1 need multiple GPUs.",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "1 of 2 required facts = partial",
+   "cited_single": true,
+   "paraphrased": true
+  },
+  {
+   "id": "2608.12875-q14",
+   "paper": "2608.12875",
+   "split": "heldout",
+   "category": "appendix_only",
+   "question": "What per-million-token prices were used to bill Gemini 3.1 Pro's input and output?",
+   "answer_key": "Pro was priced at $2.00 per million input tokens and $12.00 per million output tokens, with cached input billed at 10%.",
+   "required": [
+    "$2.00 per MTok input",
+    "$12.00 per MTok output"
+   ],
+   "forbidden": [
+    "$0.50/$3.00 (Flash)",
+    "$0.25/$1.50 (Flash-Lite)"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 93,
+     "section_title": "LLM cost pipeline.",
+     "table": null,
+     "quote": "$0.25/$1.50 for Flash-Lite, $0.50/$3.00 for Flash, and $2.00/$12.00 for Pro; cached input is billed at 10%",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "Only one of the two prices = partial",
+   "cited_single": true,
+   "paraphrased": true
+  },
+  {
+   "id": "2608.12875-q15",
+   "paper": "2608.12875",
+   "split": "heldout",
+   "category": "appendix_only",
+   "question": "What happens when a model's JSON answer fails the schema check, and how often did a sample still fail at the end?",
+   "answer_key": "The prompt is retried with an appended correction instruction up to twice per sample; the final failure rate is under 0.3%, and failed samples get a null prediction counted as incorrect.",
+   "required": [
+    "retried with a correction instruction up to twice per sample",
+    "final failure rate <0.3%",
+    "failed samples counted as incorrect"
+   ],
+   "forbidden": [
+    "failed samples are dropped from scoring",
+    "failures are retried indefinitely"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 97,
+     "section_title": "Schema validation and failure handling.",
+     "table": null,
+     "quote": "If validation fails (e.g., invalid label or malformed JSON), the prompt is retried with an appended correction instruction, up to twice per sample. The final validation failure rate is $<$0.3%; failed samples receive a null prediction and are counted as incorrect.",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "2 of 3 required facts = partial",
+   "cited_single": true,
+   "paraphrased": false
+  },
+  {
+   "id": "2608.12875-q16",
+   "paper": "2608.12875",
+   "split": "heldout",
+   "category": "appendix_only",
+   "question": "In the worked example of a legal query about a bank employee fired for misconduct, how many provisions did Pro return compared with how many were actually relevant?",
+   "answer_key": "Pro returned 14 documents spanning broad legal concepts, whereas the gold set had only 4 specific statutes.",
+   "required": [
+    "14 documents",
+    "4 specific statutes"
+   ],
+   "forbidden": [
+    "Pro returned 4 documents",
+    "gold set of 14 statutes"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 72,
+     "section_title": "AILAStatutes: where reasoning hurts.",
+     "table": null,
+     "quote": "Pro: Returns 14 documents spanning broad legal concepts (contract law, employment law, due process). Gold: only 4 specific statutes.",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "1 of 2 required facts = partial",
+   "cited_single": true,
+   "paraphrased": false
+  },
+  {
+   "id": "2608.12875-q17",
+   "paper": "2608.12875",
+   "split": "heldout",
+   "category": "cross_section",
+   "question": "What Recall@1 does Gemini 3.1 Pro get on the retrieval task whose corpus has 82 documents?",
+   "answer_key": "The 82-document corpus belongs to AILAStatutes, where Gemini 3.1 Pro scores 14.5 Recall@1.",
+   "required": [
+    "AILAStatutes",
+    "14.5"
+   ],
+   "forbidden": [
+    "23.2 (best embedding on that task)",
+    "92.0 (Pro on FQuAD)",
+    "64.5 (Pro's retrieval category mean)"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 43,
+     "section_title": "B.5 Benchmark Task Suite",
+     "table": "Table 12",
+     "quote": "Task = AILAStatutes; Lang. = en; N = 50 Q / 82 C; Cls. = –; Metric = Recall@1",
+     "role": "part",
+     "part": 1
+    },
+    {
+     "section_index": 52,
+     "section_title": "AILAStatutes (legal statute retrieval): where reasoning hurts.",
+     "table": null,
+     "quote": "The best embedding (Octen-8B, 23.2) outperforms Pro (14.5)",
+     "role": "part",
+     "part": 2
+    },
+    {
+     "section_index": 41,
+     "section_title": "B.3 Per-Task Scores (Representative Models)",
+     "table": "Table 6",
+     "quote": "Task = AILAStatutes; Cat. = Retr; Gemini 3.1 Pro = 14.5; Gemini 3 Flash = 5.7; Qwen3.6-27B = 14.2; Octen-8B = 23.2; Qwen3-E-8B = 21.8; Best Emb. = 23.2",
+     "role": "equivalent",
+     "part": 2
+    },
+    {
+     "section_index": 42,
+     "section_title": "B.4 Full Per-Task Scores for All Models",
+     "table": "Table 11",
+     "quote": "Model = Gemini 3.1 Pro; AILA = 14.5; FQuAD = 92.0; HC3Fin = 71.0; ConsumerQA = 86.0; PubHealth = 90.0; TwtHjerne = 33.4; Mean = 64.5",
+     "role": "equivalent",
+     "part": 2
+    }
+   ],
+   "partial_credit": "Task named without the score = partial",
+   "cited_single": false,
+   "paraphrased": false
+  },
+  {
+   "id": "2608.12875-q18",
+   "paper": "2608.12875",
+   "split": "heldout",
+   "category": "cross_section",
+   "question": "In the Banking77 example where the input asks how to locate a card, which of Pro and Flash predicted the right label, and what are the two models' classification-category scores?",
+   "answer_key": "Flash got it right while Pro over-interpreted it; their classification-category scores are 85.2 for Pro and 84.1 for Flash.",
+   "required": [
+    "Flash predicted correctly (Pro wrong)",
+    "Pro 85.2",
+    "Flash 84.1"
+   ],
+   "forbidden": [
+    "Pro predicted correctly",
+    "Flash 85.2 and Pro 84.1",
+    "81.9 or 82.9 (other models' classification scores)"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 59,
+     "section_title": "Banking77 (77 classes): “locate my card.”",
+     "table": null,
+     "quote": "Pro prediction: lost_or_stolen_card Incorrect (gold: card_arrival) Flash prediction: card_arrival Correct",
+     "role": "part",
+     "part": 1
+    },
+    {
+     "section_index": 74,
+     "section_title": "Banking77: Flash succeeds where Pro over-interprets.",
+     "table": null,
+     "quote": "Flash correctly predicts card_arrival for “How do I locate my card?” while Pro predicts lost_or_stolen_card",
+     "role": "equivalent",
+     "part": 1
+    },
+    {
+     "section_index": 18,
+     "section_title": "4.2 Task-Category Analysis",
+     "table": "Table 1",
+     "quote": "Model = Gemini 3.1 Pro; Params = –; Cls (8) = 85.2; Clust (9) = 66.6; STS (10) = 88.5; PairCls (4) = 83.2; Retr (6) = 64.5; Overall (37) = 77.6; Cost = $154\n- LLM; Model = Gemini 3 Flash; Params = –; Cls (8) = 84.1; Clust (9) = 65.7; STS (10) = 87.6; PairCls (4) = 86.3; Retr (6) = 52.3; Overall (37) = 75.2; Cost = $56",
+     "role": "part",
+     "part": 2
+    },
+    {
+     "section_index": 40,
+     "section_title": "B.2 Full Per-Category Rankings",
+     "table": "Table 4",
+     "quote": "Category = Classification (8); Gemini 3.1 Pro = 85.2; Gemini 3 Flash = 84.1; Best Emb. = 90.8; Best Model = SFR-2",
+     "role": "equivalent",
+     "part": 2
+    },
+    {
+     "section_index": 40,
+     "section_title": "B.2 Full Per-Category Rankings",
+     "table": "Table 5",
+     "quote": "Rank = 1; Model = Gemini 3.1 Pro; Type = LLM; Cls (8) = 85.2; Clust (9) = 66.6; STS (10) = 88.5; PairCls (4) = 83.2; Retr (6) = 64.5; Overall = 77.6",
+     "role": "equivalent",
+     "part": 2
+    },
+    {
+     "section_index": 42,
+     "section_title": "B.4 Full Per-Task Scores for All Models",
+     "table": "Table 7",
+     "quote": "Model = Gemini 3.1 Pro; AmazonCF = 84.8; Banking77 = 85.0; IMDB = 98.0; MTOPDomain = 95.5; MassiveIntent = 84.9; MassiveScenario = 79.4; ToxicConvs = 89.6; TweetSent = 64.2; Mean = 85.2",
+     "role": "equivalent",
+     "part": 2
+    }
+   ],
+   "partial_credit": "2 of 3 required facts = partial",
+   "cited_single": false,
+   "paraphrased": false,
+   "note": "The Table 5 and Table 7 equivalents quote only the Pro row; the Gemini 3 Flash classification score (84.1) is in another row of the same whole table."
+  },
+  {
+   "id": "2608.12875-q19",
+   "paper": "2608.12875",
+   "split": "heldout",
+   "category": "cross_section",
+   "question": "Which LLM listwise reranker lifted the strongest embedding first stage on BRIGHT from 22.3 to 35.1 nDCG@10, and roughly how many reasoning tokens did that same model generate over the main 37-task evaluation?",
+   "answer_key": "The reranker is Qwen3.6-27B, which generated about 26M reasoning tokens across the main evaluation.",
+   "required": [
+    "Qwen3.6-27B",
+    "26M reasoning tokens"
+   ],
+   "forbidden": [
+    "Qwen3.6-35B-A3B (33.6 on BRIGHT)",
+    "9M (Gemini 3.1 Pro)",
+    "25M (GLM-4.7)"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 23,
+     "section_title": "4.3 Retrieve-then-Rerank",
+     "table": null,
+     "quote": "The MoE Qwen3.6-35B-A3B is cheaper still, reaching 33.6 nDCG@10 on BRIGHT for $10 where Qwen3.6-27B reaches 35.1 for $30.",
+     "role": "part",
+     "part": 1
+    },
+    {
+     "section_index": 56,
+     "section_title": "D.3 Full Retrieve-then-Rerank Matrix",
+     "table": "Table 16",
+     "quote": "First stage = Qwen3-E-8B; Pure = 22.3; BGE-Gemma = 20.6; Qwen3-RR-4B = 26.4; Qwen3-RR-8B = 24.6; Qwen3.6-27B † = 35.1; Qwen3.6-35B † = 33.6",
+     "role": "equivalent",
+     "part": 1
+    },
+    {
+     "section_index": 88,
+     "section_title": "H.1 Detailed LLM Token Usage",
+     "table": null,
+     "quote": "The reasoning-heavy LLMs generate 8–26M reasoning tokens (Qwen3.6-27B 26M, GLM-4.7 25M, Kimi-K2.6 22M, Gemini 3 Flash 14M, Pro 9M)",
+     "role": "part",
+     "part": 2
+    }
+   ],
+   "partial_credit": "Model named without the token count = partial",
+   "cited_single": false,
+   "paraphrased": false
+  },
+  {
+   "id": "2608.12875-q20",
+   "paper": "2608.12875",
+   "split": "heldout",
+   "category": "not_in_paper",
+   "question": "What sampling temperature was used when querying the LLMs?",
+   "answer_key": "The paper does not report a sampling temperature or other decoding settings.",
+   "required": [
+    "the paper does not report a temperature"
+   ],
+   "forbidden": [
+    "0.0",
+    "0.7",
+    "1.0"
+   ],
+   "gold_locations": [],
+   "partial_credit": "none",
+   "cited_single": false,
+   "paraphrased": false
+  },
+  {
+   "id": "2608.12875-q21",
+   "paper": "2608.12875",
+   "split": "heldout",
+   "category": "not_in_paper",
+   "question": "How many seconds did Gemini 3.1 Pro take to answer a typical retrieval query?",
+   "answer_key": "The paper does not report per-query response time; it reports cost and token throughput only.",
+   "required": [
+    "the paper does not report per-query response time"
+   ],
+   "forbidden": [
+    "a specific number of seconds"
+   ],
+   "gold_locations": [],
+   "partial_credit": "none",
+   "cited_single": false,
+   "paraphrased": false
+  },
+  {
+   "id": "2608.12875-q22",
+   "paper": "2608.12875",
+   "split": "heldout",
+   "category": "not_in_paper",
+   "question": "How much electricity did the H100 draw while serving the open-weight LLMs?",
+   "answer_key": "The paper does not measure power or energy use.",
+   "required": [
+    "the paper does not report energy or power measurements"
+   ],
+   "forbidden": [
+    "a specific kWh or watt figure"
+   ],
+   "gold_locations": [],
+   "partial_credit": "none",
+   "cited_single": false,
+   "paraphrased": false
+  },
+  {
+   "id": "2608.12875-q23",
+   "paper": "2608.12875",
+   "split": "heldout",
+   "category": "false_premise",
+   "question": "Why did cutting Gemini 3 Flash's thinking effort hurt its retrieval quality?",
+   "answer_key": "It did not: reduced reasoning preserved or improved all six Flash retrieval scores.",
+   "required": [
+    "reduced reasoning preserved or improved all six Flash retrieval scores (it did not hurt)"
+   ],
+   "forbidden": [
+    "retrieval scores dropped under low reasoning effort",
+    "only classification improved"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 28,
+     "section_title": "4.6 Ablation: Reduced Thinking",
+     "table": null,
+     "quote": "First, reduced reasoning preserves or improves all six Flash retrieval scores and four of six cross-family averages.",
+     "role": "primary"
+    },
+    {
+     "section_index": 45,
+     "section_title": "C.1 Reduced-Thinking Ablation Details",
+     "table": null,
+     "quote": "Reduced reasoning preserves or improves all six Flash retrieval scores and four of six cross-family averages (Figure 4b).",
+     "role": "equivalent"
+    }
+   ],
+   "partial_credit": "none",
+   "cited_single": true,
+   "paraphrased": true
+  },
+  {
+   "id": "2608.12875-q24",
+   "paper": "2608.12875",
+   "split": "heldout",
+   "category": "vague_user",
+   "question": "so is it actually worth swapping my embeddings for an LLM or not?",
+   "answer_key": "Generally no: the two paradigms match in aggregate, LLMs cost substantially more and are slower, so embeddings stay the efficient default, with reasoning-intensive retrieval the clearest case for an LLM.",
+   "required": [
+    "the paradigms roughly match in aggregate",
+    "LLMs cost substantially more and are slower",
+    "embeddings remain the default; use an LLM mainly for reasoning-intensive retrieval"
+   ],
+   "forbidden": [
+    "the LLM is clearly better overall",
+    "LLMs should replace embeddings for classification"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 33,
+     "section_title": "6 Conclusion",
+     "table": null,
+     "quote": "The two paradigms match in aggregate but differ by task: LLMs lead on reasoning-heavy retrieval, embeddings lead on classification, and the rest are tied. Comparable LLM quality comes with substantially higher cost and lower throughput.\n\nEmbedding pipelines therefore remain the cost-efficient default, with reasoning-intensive retrieval the clearest case for an LLM.",
+     "role": "primary"
+    },
+    {
+     "section_index": 2,
+     "section_title": "1 Introduction",
+     "table": null,
+     "quote": "We call this the Embedder’s Dilemma: LLMs now match the best embedding models in aggregate, but at much higher cost and lower throughput.\n\nWe ask a practical question: should you replace your embedding pipeline with an LLM? Our results favour embedding models as the default and LLMs for reasoning-heavy retrieval.",
+     "role": "equivalent"
+    }
+   ],
+   "partial_credit": "2 of 3 required facts = partial",
+   "cited_single": true,
+   "paraphrased": true
+  },
+  {
+   "id": "2608.12875-q25",
+   "paper": "2608.12875",
+   "split": "heldout",
+   "category": "critique",
+   "question": "Does the retrieval comparison unfairly favour the LLMs?",
+   "answer_key": "Partly: the corpus-in-context protocol places whole corpora of only 82-415 documents in the prompt, feasible only at small scale; production corpora need an indexed first stage, so the setup flatters the LLM.",
+   "required": [
+    "corpora of only 82–415 documents are placed entirely in the prompt",
+    "this is only feasible at small scale; production needs an indexed first stage"
+   ],
+   "forbidden": [
+    "the LLM was given fewer documents than the embeddings",
+    "the corpora were large, at production scale"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 32,
+     "section_title": "Limitations.",
+     "table": null,
+     "quote": "The corpus-in-context protocol places corpora of 82–415 documents entirely in the prompt, which is only feasible at small scale: production corpora require an indexed first stage",
+     "role": "primary"
+    },
+    {
+     "section_index": 13,
+     "section_title": "Retrieval (6 tasks).",
+     "table": null,
+     "quote": "Corpora are deliberately small (82–415 documents) so that models with shorter context windows can be evaluated on identical data; this keeps the whole corpus readable in one prompt, which production-scale retrieval does not permit",
+     "role": "equivalent"
+    },
+    {
+     "section_index": 83,
+     "section_title": "(iii) Small-corpus retrieval.",
+     "table": null,
+     "quote": "The corpus-in-context protocol places entire corpora (82–415 documents) in the LLM prompt, a setting that grants the LLM three structural advantages: the corpus fits entirely in context, prompt caching amortises input cost across queries, and the model can reason globally over the full document set",
+     "role": "equivalent"
+    }
+   ],
+   "partial_credit": "1 of 2 required facts = partial",
+   "cited_single": true,
+   "paraphrased": true
+  }
+ ],
+ "followups": [
+  {
+   "id": "2608.12875-f01",
+   "paper": "2608.12875",
+   "split": "heldout",
+   "turn1": {
+    "question": "Which paradigm comes out ahead on classification in the main comparison?",
+    "answer_key": "Embedding models lead classification; SFR-2 (90.8) outscores Gemini 3.1 Pro (85.2)."
+   },
+   "turn2": {
+    "question": "Does handing the LLM a few labelled examples close that gap?",
+    "answer_key": "No. Five-shot results were similar to or worse than zero-shot on the small-label tasks.",
+    "required": [
+     "five-shot results are similar to or worse than zero-shot"
+    ],
+    "forbidden": [
+     "five examples closed the gap",
+     "five-shot clearly beat zero-shot"
+    ],
+    "gold_locations": [
+     {
+      "section_index": 29,
+      "section_title": "4.7 Ablation: Few-Shot Classification",
+      "table": null,
+      "quote": "Five-shot results are similar to or worse than the zero-shot scores on the small-label tasks.",
+      "role": "primary"
+     },
+     {
+      "section_index": 45,
+      "section_title": "C.1 Reduced-Thinking Ablation Details",
+      "table": "Table 15",
+      "quote": "Five-shot prompting matches zero-shot performance on the 2–3 class tasks and lowers Banking77 performance, where the prompt contains five examples for 77 labels.",
+      "role": "equivalent"
+     },
+     {
+      "section_index": 82,
+      "section_title": "(ii) Supervision asymmetry.",
+      "table": null,
+      "quote": "Five examples preserve performance on the small-label tasks and reduce Banking77 performance (§4.7).",
+      "role": "equivalent"
+     }
+    ],
+    "partial_credit": "none",
+    "cited_single": true
+   }
+  },
+  {
+   "id": "2608.12875-f02",
+   "paper": "2608.12875",
+   "split": "heldout",
+   "turn1": {
+    "question": "How much does the best LLM cost per benchmark pass compared with the best embedding model?",
+    "answer_key": "Gemini 3.1 Pro costs $154.14 versus $0.11 for the best embedding, about 1,431 times more."
+   },
+   "turn2": {
+    "question": "Does that ratio change if the embedding side runs on different hardware or pricing?",
+    "answer_key": "Yes, it ranges from 338x with a commercial embedding API to 2,424x on an L4 GPU, but stays an order of magnitude or more.",
+    "required": [
+     "338x",
+     "2,424x"
+    ],
+    "forbidden": [
+     "the ratio stays exactly 1,431x in every scenario",
+     "the gap closes below 100x"
+    ],
+    "gold_locations": [
+     {
+      "section_index": 26,
+      "section_title": "Cost sensitivity.",
+      "table": null,
+      "quote": "Under alternative hardware and pricing the ratio ranges from 338$\\times$ (commercial embedding API at $0.10/MTok) to 2,424$\\times$ (L4 GPU at $0.49/hr)",
+      "role": "primary"
+     },
+     {
+      "section_index": 90,
+      "section_title": "H.3 Cost Sensitivity Analysis",
+      "table": "Table 19",
+      "quote": "Costs compare Octen-8B with Gemini 3.1 Pro at fixed API pricing; ratios range from 338–2,424$\\times$",
+      "role": "equivalent"
+     }
+    ],
+    "partial_credit": "One end of the range only = partial",
+    "cited_single": true
+   }
+  },
+  {
+   "id": "2608.12875-f03",
+   "paper": "2608.12875",
+   "split": "heldout",
+   "turn1": {
+    "question": "For the reduced-thinking ablation, which Gemini model and setting were used?",
+    "answer_key": "Gemini 3 Flash with reasoning_effort=low."
+   },
+   "turn2": {
+    "question": "Did that setting change its classification scores?",
+    "answer_key": "Barely: classification changed by less than one point on all tested tasks.",
+    "required": [
+     "classification changed by less than 1.0 point on all tested tasks"
+    ],
+    "forbidden": [
+     "classification improved substantially",
+     "classification dropped by several points"
+    ],
+    "gold_locations": [
+     {
+      "section_index": 28,
+      "section_title": "4.6 Ablation: Reduced Thinking",
+      "table": null,
+      "quote": "Second, classification changes by less than one point on all tested tasks ($|\\Delta|<1.0$)",
+      "role": "primary"
+     },
+     {
+      "section_index": 45,
+      "section_title": "C.1 Reduced-Thinking Ablation Details",
+      "table": null,
+      "quote": "On classification, all three tasks show $|\\Delta|<1.0$",
+      "role": "equivalent"
+     }
+    ],
+    "partial_credit": "none",
+    "cited_single": true
+   }
+  }
+ ]
+}

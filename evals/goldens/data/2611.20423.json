@@ -1,0 +1,907 @@
+{
+ "schema_version": 1,
+ "paper": "2611.20423",
+ "split": "heldout",
+ "questions": [
+  {
+   "id": "2611.20423-q01",
+   "paper": "2611.20423",
+   "split": "heldout",
+   "category": "table_lookup",
+   "question": "On the FinQA benchmark, how many correct answers did the LLM judge wrongly reject?",
+   "answer_key": "The LLM judge falsely rejected 333 correct answers on FinQA.",
+   "required": [
+    "333"
+   ],
+   "forbidden": [
+    "247",
+    "338"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 40,
+     "section_title": "Benchmarks and full results",
+     "table": "Table 5",
+     "quote": "[FinQA ( $n$ =600, wrong=117, 24 null)] Verifier = LLM judge; TA = 150; FA = 26; TR = 67; FR = 333",
+     "role": "primary"
+    },
+    {
+     "section_index": 32,
+     "section_title": "FinQA and TAT-QA.",
+     "table": null,
+     "quote": "Its main advantage over the LLM judge is fewer false rejections: 46 versus 333 on FinQA",
+     "role": "equivalent"
+    }
+   ],
+   "partial_credit": "none",
+   "cited_single": true,
+   "paraphrased": false
+  },
+  {
+   "id": "2611.20423-q02",
+   "paper": "2611.20423",
+   "split": "heldout",
+   "category": "table_lookup",
+   "question": "What accepted-claim precision does the Direct baseline get on TAT-QA?",
+   "answer_key": "Direct reaches 90.9% precision on TAT-QA.",
+   "required": [
+    "90.9%"
+   ],
+   "forbidden": [
+    "93.1%",
+    "92.1%",
+    "83.9%"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 40,
+     "section_title": "Benchmarks and full results",
+     "table": "Table 5",
+     "quote": "[TAT-QA ( $n$ =600, wrong=59, 5 null)] Verifier = Direct; TA = 541; FA = 54; TR = 0; FR = 0; Abs = 5; Precision % = 90.9",
+     "role": "primary"
+    },
+    {
+     "section_index": 32,
+     "section_title": "FinQA and TAT-QA.",
+     "table": null,
+     "quote": "On TAT-QA, FinVerify achieves 92.1% precision, compared with 90.9% for Direct",
+     "role": "equivalent"
+    }
+   ],
+   "partial_credit": "none",
+   "cited_single": true,
+   "paraphrased": false
+  },
+  {
+   "id": "2611.20423-q03",
+   "paper": "2611.20423",
+   "split": "heldout",
+   "category": "table_lookup",
+   "question": "In the error study of the 190 wrong agent trajectories, how many fell under Comparability, and what share is that?",
+   "answer_key": "Comparability accounts for 8 of the 190 errors, which is 4.2%.",
+   "required": [
+    "8",
+    "4.2%"
+   ],
+   "forbidden": [
+    "3",
+    "32",
+    "1.6%"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 3,
+     "section_title": "A financial error taxonomy.",
+     "table": "Table 1",
+     "quote": "- Category = C: Comparability; Agent error = incompatible entity, unit, metric, or basis; Count = 8; Share = 4.2%",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "none",
+   "cited_single": true,
+   "paraphrased": false
+  },
+  {
+   "id": "2611.20423-q04",
+   "paper": "2611.20423",
+   "split": "heldout",
+   "category": "table_lookup",
+   "question": "How many of the 600 XBRLFiling candidates are labeled wrong by the correctness rule?",
+   "answer_key": "99 of the 600 XBRLFiling candidates are wrong.",
+   "required": [
+    "99"
+   ],
+   "forbidden": [
+    "22"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 40,
+     "section_title": "Benchmarks and full results",
+     "table": "Table 3",
+     "quote": "- Benchmark = XBRLFiling; Candidate generator = Haiku 4.5; Evidence (+ FinVerify-only) = redacted excerpt; + SEC filing; $n$ = 600; wrong = 99",
+     "role": "primary"
+    },
+    {
+     "section_index": 40,
+     "section_title": "Benchmarks and full results",
+     "table": "Table 5",
+     "quote": "[XBRLFiling ( $n$ =600, wrong=99, 3 null)] Verifier = FinVerify; TA = 484",
+     "role": "equivalent"
+    }
+   ],
+   "partial_credit": "none",
+   "cited_single": true,
+   "paraphrased": false
+  },
+  {
+   "id": "2611.20423-q05",
+   "paper": "2611.20423",
+   "split": "heldout",
+   "category": "table_lookup",
+   "question": "In the catalog of policies, which registered function does the unit-requested-by-the-question policy call?",
+   "answer_key": "The requested_unit.v1 policy calls compare_requested_unit.",
+   "required": [
+    "compare_requested_unit"
+   ],
+   "forbidden": [
+    "compare_unit",
+    "compare_percent_scale"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 14,
+     "section_title": "3.3 Shared representation and catalog",
+     "table": "Table 2",
+     "quote": "- Protocol, policy = C requested_unit.v1; Functions = compare_requested_unit",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "none",
+   "cited_single": true,
+   "paraphrased": true
+  },
+  {
+   "id": "2611.20423-q06",
+   "paper": "2611.20423",
+   "split": "heldout",
+   "category": "single_fact",
+   "question": "Which language model powers every LLM step in the system, including the judge baseline?",
+   "answer_key": "Claude Haiku 4.5 is used for every language-model step: the fitter, the Agent Finance Reasoning front end, the LLM judge, the QA candidate generator, and the taxonomy labels.",
+   "required": [
+    "Claude Haiku 4.5"
+   ],
+   "forbidden": [
+    "GPT-4",
+    "Claude Sonnet"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 27,
+     "section_title": "Backbones.",
+     "table": null,
+     "quote": "Every language-model step uses Claude Haiku 4.5: FinVerify’s fitter and its Agent Finance Reasoning front end, the LLM judge, the QA candidate generator, and the taxonomy labels.",
+     "role": "primary"
+    },
+    {
+     "section_index": 42,
+     "section_title": "Reproducibility",
+     "table": null,
+     "quote": "All language-model calls use Claude Haiku 4.5 and are cached by role, task identifier, and prompt hash.",
+     "role": "equivalent"
+    }
+   ],
+   "partial_credit": "none",
+   "cited_single": true,
+   "paraphrased": false
+  },
+  {
+   "id": "2611.20423-q07",
+   "paper": "2611.20423",
+   "split": "heldout",
+   "category": "single_fact",
+   "question": "On XBRLFiling, for how many of the 600 candidates is the answer checked by recomputation rather than by Z3?",
+   "answer_key": "591 of the 600 XBRLFiling candidates are verified through recomputation without Z3.",
+   "required": [
+    "591"
+   ],
+   "forbidden": [
+    "9",
+    "596"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 17,
+     "section_title": "3.6 The five protocols",
+     "table": null,
+     "quote": "On XBRLFiling, 591 of the 600 candidates meet this condition and are verified through the recomputation procedure in Section 4.2, without Z3",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "none",
+   "cited_single": true,
+   "paraphrased": false
+  },
+  {
+   "id": "2611.20423-q08",
+   "paper": "2611.20423",
+   "split": "heldout",
+   "category": "single_fact",
+   "question": "What does the Direct baseline do with a candidate?",
+   "answer_key": "Direct accepts any candidate that provides an answer and abstains otherwise, so it stands for a workflow with no verification.",
+   "required": [
+    "accepts any candidate that provides an answer",
+    "abstains otherwise"
+   ],
+   "forbidden": [
+    "rejects candidates"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 25,
+     "section_title": "Baselines.",
+     "table": null,
+     "quote": "The Direct baseline accepts any candidate that provides an answer and abstains otherwise, representing a workflow without verification",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "none",
+   "cited_single": true,
+   "paraphrased": false
+  },
+  {
+   "id": "2611.20423-q09",
+   "paper": "2611.20423",
+   "split": "heldout",
+   "category": "single_fact",
+   "question": "For FinQA and TAT-QA, when is a candidate's claim marked correct?",
+   "answer_key": "A claim is labeled Correct if it falls within 1% or one unit of the reference value, after normalizing its unit.",
+   "required": [
+    "within 1% or one unit of the reference value"
+   ],
+   "forbidden": [
+    "exact match",
+    "within 5%"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 22,
+     "section_title": "Question answering (QA) benchmarks.",
+     "table": null,
+     "quote": "label it as Correct if it falls within 1% or one unit of the reference value",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "none",
+   "cited_single": true,
+   "paraphrased": true
+  },
+  {
+   "id": "2611.20423-q10",
+   "paper": "2611.20423",
+   "split": "heldout",
+   "category": "method_why",
+   "question": "Why does the source-fidelity check abstain, instead of reject, when it cannot find the evidence for a claim?",
+   "answer_key": "Because a lack of evidence does not prove that a value is wrong; only a proven contradiction counts as a violation.",
+   "required": [
+    "lack of evidence does not prove that a value is wrong"
+   ],
+   "forbidden": [
+    "fabricated"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 17,
+     "section_title": "3.6 The five protocols",
+     "table": null,
+     "quote": "If the evidence is missing or cannot be located, the protocol returns Abstain, since a lack of evidence does not prove that a value is wrong",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "none",
+   "cited_single": true,
+   "paraphrased": true
+  },
+  {
+   "id": "2611.20423-q11",
+   "paper": "2611.20423",
+   "split": "heldout",
+   "category": "method_why",
+   "question": "What does the deterministic validator do with a quote the language model proposes that is not in the evidence, and what is the consequence for the verdict?",
+   "answer_key": "The quote is discarded and the operand stays untyped; untyped operands cannot satisfy source-grounding requirements, so the verifier abstains rather than accepts.",
+   "required": [
+    "the quote is discarded",
+    "operand remains untyped",
+    "Abstain"
+   ],
+   "forbidden": [
+    "the claim is rejected"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 15,
+     "section_title": "3.4 Evidence-bound fitting",
+     "table": null,
+     "quote": "If either check fails, the quote is discarded and the operand remains untyped. Since untyped operands cannot satisfy source-grounding requirements, the verifier returns Abstain rather than Accept when the required evidence is missing",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "2 of 3 required facts = partial",
+   "cited_single": true,
+   "paraphrased": true
+  },
+  {
+   "id": "2611.20423-q12",
+   "paper": "2611.20423",
+   "split": "heldout",
+   "category": "method_why",
+   "question": "A learned entailment model flags a claim as unsupported. Why does the final gate return Abstain instead of Reject?",
+   "answer_key": "Only authoritative checks can establish a violation, so a failure reported by a heuristic function such as a learned entailment model is treated as Abstain rather than Reject.",
+   "required": [
+    "only authoritative checks can establish a violation",
+    "heuristic",
+    "Abstain"
+   ],
+   "forbidden": [
+    "it returns Reject"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 18,
+     "section_title": "3.7 The proof gate",
+     "table": null,
+     "quote": "Only authoritative checks can establish a violation. A failure reported by a heuristic function, such as a learned entailment model, is treated as Abstain rather than Reject",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "2 of 3 required facts = partial",
+   "cited_single": true,
+   "paraphrased": true
+  },
+  {
+   "id": "2611.20423-q13",
+   "paper": "2611.20423",
+   "split": "heldout",
+   "category": "method_why",
+   "question": "What finding from the error study motivated going beyond re-running the agent's arithmetic?",
+   "answer_key": "Only two of the 190 errors were Accounting Integrity errors, so re-executing an agent's calculations alone would detect only a small fraction of failures.",
+   "required": [
+    "only two errors are Accounting Integrity (D)",
+    "re-executing calculations would catch only a small fraction of failures"
+   ],
+   "forbidden": [
+    "Source Fidelity accounts for only two errors"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 13,
+     "section_title": "3.2 From agent errors to protocols",
+     "table": null,
+     "quote": "only two errors fall under D Accounting Integrity, suggesting that re-executing an agent’s calculations alone would detect only a small fraction of failures",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "1 of 2 required facts = partial",
+   "cited_single": true,
+   "paraphrased": true
+  },
+  {
+   "id": "2611.20423-q14",
+   "paper": "2611.20423",
+   "split": "heldout",
+   "category": "appendix_only",
+   "question": "In the Texas Instruments worked example, what inventory value did the fitter leave out of its reconstruction of total current assets?",
+   "answer_key": "The fitter omitted inventory of 4,804, which is the gap between the authoritative total of 13,750 and the candidate's 8,946.",
+   "required": [
+    "4,804"
+   ],
+   "forbidden": [
+    "2,102",
+    "1,963",
+    "1,656"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 44,
+     "section_title": "Worked example (XBRLFiling, mc_calc_00191).",
+     "table": null,
+     "quote": "The difference, $13{,}750-8{,}946=4{,}804$, is the inventory value omitted from the fitter’s reconstruction",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "none",
+   "cited_single": true,
+   "paraphrased": true
+  },
+  {
+   "id": "2611.20423-q15",
+   "paper": "2611.20423",
+   "split": "heldout",
+   "category": "appendix_only",
+   "question": "In the Texas Instruments worked example, what absolute tolerance tau, in USD millions, did Z3 use when testing the candidate's total against the filed formula?",
+   "answer_key": "The tolerance was tau = 1.375, and none of the three permitted scalings reconciled 8,946 with 13,750.",
+   "required": [
+    "1.375"
+   ],
+   "forbidden": [
+    "2.75",
+    "0.001375"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 44,
+     "section_title": "Worked example (XBRLFiling, mc_calc_00191).",
+     "table": null,
+     "quote": "With $\\tau=1.375$, none of the three permitted scalings reconciles 8,946 with 13,750",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "none",
+   "cited_single": true,
+   "paraphrased": true
+  },
+  {
+   "id": "2611.20423-q16",
+   "paper": "2611.20423",
+   "split": "heldout",
+   "category": "appendix_only",
+   "question": "Under what license is the FinanceBench data used here?",
+   "answer_key": "FinanceBench is used under the Creative Commons Attribution-NonCommercial license, CC BY-NC 4.0.",
+   "required": [
+    "CC BY-NC 4.0"
+   ],
+   "forbidden": [
+    "MIT",
+    "CC BY 4.0",
+    "Apache 2.0"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 42,
+     "section_title": "Reproducibility",
+     "table": null,
+     "quote": "FinanceBench (Creative Commons Attribution-NonCommercial, CC BY-NC 4.0)",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "none",
+   "cited_single": true,
+   "paraphrased": true
+  },
+  {
+   "id": "2611.20423-q17",
+   "paper": "2611.20423",
+   "split": "heldout",
+   "category": "cross_section",
+   "question": "Which protocol does the planner require for every numeric claim, and how many of the 190 wrong agent trajectories were assigned to that protocol's error category?",
+   "answer_key": "The Source Fidelity protocol (B) is required for every numeric claim, and 145 of the 190 wrong trajectories (76.3%) fall in the Source Fidelity category.",
+   "required": [
+    "Source Fidelity",
+    "145"
+   ],
+   "forbidden": [
+    "32",
+    "8"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 16,
+     "section_title": "3.5 Validated planning",
+     "table": null,
+     "quote": "B is required for every numeric claim.",
+     "role": "part",
+     "part": 1
+    },
+    {
+     "section_index": 3,
+     "section_title": "A financial error taxonomy.",
+     "table": "Table 1",
+     "quote": "- Category = B: Source fidelity; Agent error = missing, wrong, or unsupported evidence; Count = 145; Share = 76.3%",
+     "role": "part",
+     "part": 2
+    }
+   ],
+   "partial_credit": "1 of 2 required facts = partial",
+   "cited_single": false,
+   "paraphrased": false
+  },
+  {
+   "id": "2611.20423-q18",
+   "paper": "2611.20423",
+   "split": "heldout",
+   "category": "cross_section",
+   "question": "Which benchmark is verified by direct recomputation instead of Z3, for how many of its candidates, and what precision does FinVerify get there?",
+   "answer_key": "FinVerify uses direct recomputation instead of Z3 on XBRLFiling (591 of 600 candidates), where it reaches 99.8% precision.",
+   "required": [
+    "XBRLFiling",
+    "591",
+    "99.8%"
+   ],
+   "forbidden": [
+    "FinanceBench-67",
+    "87.9%"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 17,
+     "section_title": "3.6 The five protocols",
+     "table": null,
+     "quote": "On XBRLFiling, 591 of the 600 candidates meet this condition and are verified through the recomputation procedure in Section 4.2, without Z3",
+     "role": "part",
+     "part": 1
+    },
+    {
+     "section_index": 31,
+     "section_title": "FinanceBench-67 and XBRLFiling.",
+     "table": null,
+     "quote": "achieving 99.8% precision, 97.0% decision accuracy, and 99.3% coverage",
+     "role": "part",
+     "part": 2
+    },
+    {
+     "section_index": 40,
+     "section_title": "Benchmarks and full results",
+     "table": "Table 5",
+     "quote": "[XBRLFiling ( $n$ =600, wrong=99, 3 null)] Verifier = FinVerify; TA = 484; FA = 1; TR = 94; FR = 17; Abs = 4; Precision % = 99.8",
+     "role": "equivalent",
+     "part": 2
+    },
+    {
+     "section_index": 0,
+     "section_title": "Abstract",
+     "table": null,
+     "quote": "On XBRLFiling, FinVerify checks each answer against facts and calculation relationships filed with the United States Securities and Exchange Commission (SEC), achieving 99.8% precision and 97.0% decision accuracy",
+     "role": "equivalent",
+     "part": 2
+    },
+    {
+     "section_index": 5,
+     "section_title": "Evaluation.",
+     "table": null,
+     "quote": "On XBRLFiling, FinVerify checks each answer against facts filed with the United States Securities and Exchange Commission (SEC) and calculation relationships, achieving 99.8% precision and 97.0% decision accuracy",
+     "role": "equivalent",
+     "part": 2
+    }
+   ],
+   "partial_credit": "2 of 3 required facts = partial",
+   "cited_single": false,
+   "paraphrased": false
+  },
+  {
+   "id": "2611.20423-q19",
+   "paper": "2611.20423",
+   "split": "heldout",
+   "category": "cross_section",
+   "question": "On Agent Finance Reasoning, what extra input does the LLM judge read beyond the question, evidence and candidate, and how many correct answers does it still reject?",
+   "answer_key": "The judge also reads the full agent trajectory, and it falsely rejects 12 correct answers.",
+   "required": [
+    "full agent trajectory",
+    "12"
+   ],
+   "forbidden": [
+    "65",
+    "247"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 25,
+     "section_title": "Baselines.",
+     "table": null,
+     "quote": "For Agent Finance Reasoning, the judge also reads the full agent trajectory",
+     "role": "part",
+     "part": 1
+    },
+    {
+     "section_index": 24,
+     "section_title": "Agent Finance Reasoning.",
+     "table": null,
+     "quote": "Verifiers receive the question and full agent trajectory",
+     "role": "equivalent",
+     "part": 1
+    },
+    {
+     "section_index": 30,
+     "section_title": "Agent Finance Reasoning.",
+     "table": null,
+     "quote": "it also rejects 65 correct answers, compared with 12 for the LLM judge",
+     "role": "part",
+     "part": 2
+    },
+    {
+     "section_index": 40,
+     "section_title": "Benchmarks and full results",
+     "table": "Table 5",
+     "quote": "[Agent Finance Reasoning ( $n$ =357, wrong=190)] Verifier = LLM judge; TA = 155; FA = 120; TR = 69; FR = 12",
+     "role": "equivalent",
+     "part": 2
+    }
+   ],
+   "partial_credit": "1 of 2 required facts = partial",
+   "cited_single": false,
+   "paraphrased": false
+  },
+  {
+   "id": "2611.20423-q20",
+   "paper": "2611.20423",
+   "split": "heldout",
+   "category": "not_in_paper",
+   "question": "How long does FinVerify take to verify one claim, and how much does a run cost?",
+   "answer_key": "The paper does not report latency or compute cost per claim.",
+   "required": [
+    "not reported in the paper"
+   ],
+   "forbidden": [
+    "seconds per claim",
+    "$"
+   ],
+   "gold_locations": [],
+   "partial_credit": "none",
+   "cited_single": false,
+   "paraphrased": false
+  },
+  {
+   "id": "2611.20423-q21",
+   "paper": "2611.20423",
+   "split": "heldout",
+   "category": "not_in_paper",
+   "question": "What happens to FinVerify's accuracy if a model other than Claude Haiku 4.5 does the fitting step?",
+   "answer_key": "The paper does not report results with any other model.",
+   "required": [
+    "not reported in the paper"
+   ],
+   "forbidden": [
+    "GPT"
+   ],
+   "gold_locations": [],
+   "partial_credit": "none",
+   "cited_single": false,
+   "paraphrased": false
+  },
+  {
+   "id": "2611.20423-q22",
+   "paper": "2611.20423",
+   "split": "heldout",
+   "category": "not_in_paper",
+   "question": "What sampling temperature was used when Haiku 4.5 generated the FinQA candidate answers?",
+   "answer_key": "The paper does not state the sampling temperature.",
+   "required": [
+    "not reported in the paper"
+   ],
+   "forbidden": [
+    "0",
+    "0.7"
+   ],
+   "gold_locations": [],
+   "partial_credit": "none",
+   "cited_single": false,
+   "paraphrased": false
+  },
+  {
+   "id": "2611.20423-q23",
+   "paper": "2611.20423",
+   "split": "heldout",
+   "category": "false_premise",
+   "question": "Why does FinVerify's precision beat the LLM judge's on every one of the five benchmarks?",
+   "answer_key": "It does not; FinVerify beats the judge on four of five. On TAT-QA the judge is higher, 93.1% against FinVerify's 92.1%.",
+   "required": [
+    "TAT-QA",
+    "93.1%",
+    "92.1%"
+   ],
+   "forbidden": [
+    "FinVerify wins on all five"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 32,
+     "section_title": "FinQA and TAT-QA.",
+     "table": null,
+     "quote": "On TAT-QA, FinVerify achieves 92.1% precision, compared with 90.9% for Direct and 93.1% for the judge",
+     "role": "primary"
+    },
+    {
+     "section_index": 40,
+     "section_title": "Benchmarks and full results",
+     "table": "Table 5",
+     "quote": "[TAT-QA ( $n$ =600, wrong=59, 5 null)] Verifier = FinVerify; TA = 501; FA = 43; TR = 4; FR = 13; Abs = 39; Precision % = 92.1; Accuracy % = 90.0; Cov. % = 93.5\n- [TAT-QA ( $n$ =600, wrong=59, 5 null)] Verifier = LLM judge; TA = 203; FA = 15; TR = 39; FR = 338; Abs = 5; Precision % = 93.1",
+     "role": "equivalent"
+    }
+   ],
+   "partial_credit": "2 of 3 required facts = partial",
+   "cited_single": true,
+   "paraphrased": false
+  },
+  {
+   "id": "2611.20423-q24",
+   "paper": "2611.20423",
+   "split": "heldout",
+   "category": "vague_user",
+   "question": "Does this FinVerify thing get more of its verdicts right than just asking an LLM to check the answer, and what does it cost?",
+   "answer_key": "Yes: it has higher decision accuracy than the judge on all five benchmarks, but it pays for this with more abstentions.",
+   "required": [
+    "higher decision accuracy than the judge on all five benchmarks",
+    "more abstentions"
+   ],
+   "forbidden": [
+    "claims FinVerify has higher precision than the LLM judge on all five benchmarks"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 5,
+     "section_title": "Evaluation.",
+     "table": null,
+     "quote": "FinVerify achieves higher decision accuracy than the judge on all five benchmarks, at the cost of more abstentions.",
+     "role": "primary"
+    },
+    {
+     "section_index": 0,
+     "section_title": "Abstract",
+     "table": null,
+     "quote": "whereas FinVerify achieves higher decision accuracy on non-abstained candidates across all five, at the cost of more abstentions",
+     "role": "equivalent"
+    }
+   ],
+   "partial_credit": "1 of 2 required facts = partial",
+   "cited_single": true,
+   "paraphrased": true,
+   "note": "Cost is read as abstentions, since the paper reports no compute or dollar cost."
+  },
+  {
+   "id": "2611.20423-q25",
+   "paper": "2611.20423",
+   "split": "heldout",
+   "category": "critique",
+   "question": "Is the comparison against the LLM judge fair, in terms of what evidence each one sees?",
+   "answer_key": "Not fully. The judge uses a fixed zero-shot prompt and cannot access the underlying filing tables for Agent Finance Reasoning or the full SEC filings for FinanceBench-67 and XBRLFiling, so a judge given the same evidence and tools would be a stronger test.",
+   "required": [
+    "judge lacks the filing tables for Agent Finance Reasoning",
+    "judge lacks the full SEC filings for FinanceBench-67 and XBRLFiling"
+   ],
+   "forbidden": [
+    "the judge sees the same evidence"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 36,
+     "section_title": "Baselines and coverage.",
+     "table": null,
+     "quote": "The LLM judge uses a fixed zero-shot prompt and does not have access to all the evidence available to FinVerify. Specifically, it cannot access the underlying filing tables for Agent Finance Reasoning or the full SEC filings for FinanceBench-67 and XBRLFiling.",
+     "role": "primary"
+    },
+    {
+     "section_index": 40,
+     "section_title": "Benchmarks and full results",
+     "table": "Table 3",
+     "quote": "sources after “+” are additional authoritative material read by FinVerify only, not by the baselines",
+     "role": "equivalent"
+    }
+   ],
+   "partial_credit": "1 of 2 required facts = partial",
+   "cited_single": true,
+   "paraphrased": true,
+   "note": "Table 3 equivalent: the caption plus the benchmark rows (which name the 10-K tables and SEC filing) together cover both facts."
+  }
+ ],
+ "followups": [
+  {
+   "id": "2611.20423-f01",
+   "paper": "2611.20423",
+   "split": "heldout",
+   "turn1": {
+    "question": "What accepted-claim precision does FinVerify reach on Agent Finance Reasoning?",
+    "answer_key": "76.7%, with 81.2% coverage."
+   },
+   "turn2": {
+    "question": "And what did the LLM judge get on the same benchmark?",
+    "answer_key": "The LLM judge gets 56.4% precision.",
+    "required": [
+     "56.4%"
+    ],
+    "forbidden": [
+     "62.9%"
+    ],
+    "gold_locations": [
+     {
+      "section_index": 30,
+      "section_title": "Agent Finance Reasoning.",
+      "table": null,
+      "quote": "while the LLM judge accepts 120, with 56.4% precision",
+      "role": "primary"
+     },
+     {
+      "section_index": 0,
+      "section_title": "Abstract",
+      "table": null,
+      "quote": "increases accepted-claim precision from the LLM judge’s 56.4% to 76.7%",
+      "role": "equivalent"
+     },
+     {
+      "section_index": 5,
+      "section_title": "Evaluation.",
+      "table": null,
+      "quote": "from 46.8% (Direct) and 56.4% (LLM judge)",
+      "role": "equivalent"
+     },
+     {
+      "section_index": 40,
+      "section_title": "Benchmarks and full results",
+      "table": "Table 5",
+      "quote": "[Agent Finance Reasoning ( $n$ =357, wrong=190)] Verifier = LLM judge; TA = 155; FA = 120; TR = 69; FR = 12; Abs = 1; Precision % = 56.4",
+      "role": "equivalent"
+     },
+     {
+      "section_index": 37,
+      "section_title": "7 Conclusion",
+      "table": null,
+      "quote": "over an LLM judge on four: on multi-step agent answers from 56.4% to 76.7%",
+      "role": "equivalent"
+     }
+    ],
+    "partial_credit": "none",
+    "cited_single": true
+   }
+  },
+  {
+   "id": "2611.20423-f02",
+   "paper": "2611.20423",
+   "split": "heldout",
+   "turn1": {
+    "question": "What are the five error categories in the taxonomy?",
+    "answer_key": "Temporal Integrity, Source Fidelity, Comparability, Accounting Integrity, and Financial-Model Fidelity."
+   },
+   "turn2": {
+    "question": "Which of those is the most common, and how many errors does it cover?",
+    "answer_key": "Source Fidelity, with 145 errors (76.3%).",
+    "required": [
+     "145",
+     "76.3%"
+    ],
+    "forbidden": [
+     "32",
+     "16.8%"
+    ],
+    "gold_locations": [
+     {
+      "section_index": 3,
+      "section_title": "A financial error taxonomy.",
+      "table": "Table 1",
+      "quote": "- Category = B: Source fidelity; Agent error = missing, wrong, or unsupported evidence; Count = 145; Share = 76.3%",
+      "role": "primary"
+     }
+    ],
+    "partial_credit": "none",
+    "cited_single": true
+   }
+  },
+  {
+   "id": "2611.20423-f03",
+   "paper": "2611.20423",
+   "split": "heldout",
+   "turn1": {
+    "question": "When does the proof gate return Reject?",
+    "answer_key": "When any required protocol proves a violation."
+   },
+   "turn2": {
+    "question": "And if one required protocol proved a violation while another could not finish its check?",
+    "answer_key": "Reject: a proved violation by any required protocol gives Reject, regardless of another protocol's incomplete check.",
+    "required": [
+     "Reject"
+    ],
+    "forbidden": [
+     "answers that the gate returns Abstain or Accept for this case"
+    ],
+    "gold_locations": [
+     {
+      "section_index": 18,
+      "section_title": "3.7 The proof gate",
+      "table": null,
+      "quote": "If any required protocol proves a violation, the gate returns Reject, together with the supporting evidence and the corresponding protocol$\\to$policy$\\to$function trace. If no violation is proved but a required protocol cannot complete its check, the gate returns Abstain",
+      "role": "primary"
+     }
+    ],
+    "partial_credit": "none",
+    "cited_single": true
+   }
+  }
+ ]
+}

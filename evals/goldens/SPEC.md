@@ -72,6 +72,9 @@ ids `f01`..`f03`. Turn 2 is a real follow-up ("why?", "what about the other one?
 - vague_user: phrased like a real, loose user ("how good is it?", "is the new thing worth it"), still with one defensible answer given the paper.
 - critique: keyed on a concrete weakness checkable in the paper (a missing baseline, one seed, a limitation the authors admit); `required` states that weakness.
 - Vary topics across the 25. Do not write questions answerable from general knowledge; the answer must need this paper.
+- Citations are graded per whole section or table: a table listed with one representative row counts as the whole table. Use `note` when more than the quoted row is needed.
+- A cross_section item must not be answerable from any single section or table. Judge this by the paper's logical structure, not by where a table landed in extraction.
+- `forbidden` entries are concrete and must not be able to trip a correct answer (no entry that a correct answer could contain).
 - Do not quote section or table numbers in questions unless a user would naturally do so.
 - Do not copy the quote's wording into a paraphrased question; change the nouns and verbs.
 - Warnings you will see: a required number also appears in sections you did not list (add them as `equivalent` or make the question more specific; for cross_section this is checked per part; bare years and digits inside model names like GPT-5.5 are ignored); appendix_only numbers appear in main text; `paraphrased` true despite high word overlap; near-duplicate questions.
