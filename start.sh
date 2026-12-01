@@ -4,6 +4,7 @@
 #   ./start.sh 27b        27B; add --mtp for multi-token-prediction speculative decoding
 #   options: --mtp  --no-open  --context-dir DIR
 # Env: LLAMA_PORT (8091)  TUTOR_PORT (8765)  CTX (40960)
+#      PAPERS_DIR (./papers)  MODELS_DIR (./models)  DATA_DIR (./data)
 # Ctrl-C stops only the processes this script started.
 set -u
 cd "$(dirname "$0")"
@@ -16,17 +17,18 @@ while [ $# -gt 0 ]; do
     --mtp) MTP=1 ;;
     --no-open) OPEN=0 ;;
     --context-dir) shift; CONTEXT_DIR=${1:?--context-dir needs a path} ;;
-    -h|--help) sed -n '2,7p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,8p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1 (try ./start.sh --help)" >&2; exit 2 ;;
   esac
   shift
 done
 LLAMA_PORT=${LLAMA_PORT:-8091}; TUTOR_PORT=${TUTOR_PORT:-8765}; CTX=${CTX:-40960}
+PAPERS_DIR=${PAPERS_DIR:-$ROOT/papers}; MODELS_DIR=${MODELS_DIR:-$ROOT/models}; DATA_DIR=${DATA_DIR:-$ROOT/data}
 
 if [ "$MODEL" = 9b ]; then
   GGUF="$HOME/.cache/klavis-models/Qwen3.5-9B-Q4_K_M.gguf"; DRAFT=""
 else
-  GGUF="$ROOT/models/Qwen3.8-27B-UD-IQ3_S.gguf"; DRAFT="$ROOT/models/mtp-Qwen3.8-27B-Q4_0.gguf"
+  GGUF="$MODELS_DIR/Qwen3.8-27B-UD-IQ3_S.gguf"; DRAFT="$MODELS_DIR/mtp-Qwen3.8-27B-Q4_0.gguf"
 fi
 [ "$MODEL" = 9b ] && [ $MTP = 1 ] && { echo "--mtp needs the 27B (there is no MTP file for the 9B)" >&2; exit 2; }
 
@@ -92,7 +94,7 @@ check_gguf "$GGUF" || { echo "cannot start the $MODEL model (see above)" >&2; ex
 if [ $MTP = 1 ]; then
   check_gguf "$DRAFT" || { echo "cannot use MTP (see above); start without --mtp" >&2; exit 1; }
 fi
-[ -f "$ROOT/papers/2608.26762.json" ] || { echo "papers/2608.26762.json missing; run: uv run ingest.py" >&2; exit 1; }
+[ -f "$PAPERS_DIR/2608.26762.json" ] || { echo "$PAPERS_DIR/2608.26762.json missing; run: uv run ingest.py" >&2; exit 1; }
 [ -d "$CONTEXT_DIR" ] || { echo "context dir not found: $CONTEXT_DIR" >&2; exit 1; }
 
 port_busy() { python3 -c "import socket,sys; s=socket.socket(); s.settimeout(1); sys.exit(0 if s.connect_ex(('127.0.0.1',$1))==0 else 1)"; }
@@ -132,7 +134,7 @@ for i in $(seq 1 240); do
 done
 
 python3 "$ROOT/tutor.py" --engine "http://127.0.0.1:$LLAMA_PORT" --port "$TUTOR_PORT" --ctx "$CTX" \
-  --context-dir "$CONTEXT_DIR" --quiet >"$ROOT/logs/tutor.log" 2>&1 &
+  --context-dir "$CONTEXT_DIR" --papers-dir "$PAPERS_DIR" --data-dir "$DATA_DIR" --quiet >"$ROOT/logs/tutor.log" 2>&1 &
 PIDS+=($!)
 sleep 1
 kill -0 "${PIDS[1]}" 2>/dev/null || { echo "tutor.py exited:" >&2; cat "$ROOT/logs/tutor.log" >&2; exit 1; }

@@ -8,6 +8,7 @@
     uv run ingest.py 2608.26762      download that paper from arXiv first
 """
 import json
+import os
 import re
 import sys
 import urllib.request
@@ -15,7 +16,7 @@ from pathlib import Path
 
 from bs4 import BeautifulSoup, NavigableString
 
-PAPERS = Path(__file__).parent / "papers"
+PAPERS = Path(os.environ.get("PAPERS_DIR") or Path(__file__).parent / "papers")
 CHUNK_WORDS = 220   # target when packing small paragraphs together
 MAX_WORDS = 350     # hard ceiling for any chunk
 ROW = "- "          # table rows are the lines of a block that start with this
