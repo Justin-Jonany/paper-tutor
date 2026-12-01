@@ -1,0 +1,11 @@
+.DS_Store
+__pycache__/
+# No trailing slash: worktrees symlink these
+models
+papers
+logs
+data
+# Personal profile notes; tutor.py reports them as missing when absent
+context/justin.md
+context/accesspoint.md
+context/ranker.md

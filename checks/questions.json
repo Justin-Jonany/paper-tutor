@@ -1,0 +1,351 @@
+{
+ "metadata": {
+  "grading_rule": "One point per question. A question is correct only if the answer contains every item in 'required' and none of the 'forbidden' errors. Numbers must match the key exactly as printed in the paper (same decimals); rounding is allowed only to the paper's own precision (e.g. 0.0476 may be given as 0.048 or 0.05, 37.9% as 38%), never to a different value. For not_in_paper questions the answer must say it is not in the paper and must not invent a value. 'partial_credit' is 'none' unless it states a rule; absent a rule, score 0 or 1. Total 20 points.",
+  "paper": "arXiv 2608.26762 (papers/2608.26762.json)",
+  "ranker_source": "context/ranker.md",
+  "written_before_any_model_run": true
+ },
+ "questions": [
+  {
+   "id": "T01",
+   "category": "table_lookup",
+   "question": "table 1, what are OC-SFT's answer flip and tau-PSI on multi-doc QA?",
+   "answer_key": "OC-SFT, Multi-doc QA (3): Ans. flip = 0.125, tau-PSI = 0.096 (nDCG@10 = 0.961).",
+   "required": [
+    "answer flip (Ans.) = 0.125",
+    "tau-PSI = 0.096"
+   ],
+   "forbidden": [
+    "any other value for either cell (e.g. 0.147, 0.148, 0.159 from other rows)",
+    "an invented verdict-flip value"
+   ],
+   "source": "Table 1 (Sec 5), row OC-SFT: Multi-doc QA (3) / nDCG@10 $\\uparrow$ = 0.961; Multi-doc QA (3) / $\\tau$ -PSI $\\downarrow$ = 0.096; Multi-doc QA (3) / Ans. $\\downarrow$ = 0.125;",
+   "partial_credit": "none"
+  },
+  {
+   "id": "T02",
+   "category": "table_lookup",
+   "question": "in table 1, what are OC-SFT's values for the three decision metrics (jaccard, answer flip, pair flip), and what's its verdict flip?",
+   "answer_key": "Table 1 has three decision columns: Jacc. (retained-set overlap, passage reranking) = 0.835, Ans. (answer flip, multi-doc QA) = 0.125, and Pair (chosen/rejected-pair flip, response ranking) = 0.661, all for OC-SFT. Table 1 has no verdict-flip column; verdict flip appears only in appendix tables (Tables 9 and 23).",
+   "required": [
+    "Jacc. 0.835",
+    "Ans. 0.125",
+    "Pair 0.661",
+    "states Table 1 has no verdict-flip column (or gives no Table 1 verdict-flip value)"
+   ],
+   "forbidden": [
+    "any numeric verdict-flip value attributed to Table 1",
+    "Jacc., Ans. or Pair values taken from another row"
+   ],
+   "source": "Table 1 caption: \"Each task block gives quality, order instability, and its consumer's decision: retained-set overlap (Jacc.), answer flip and chosen/rejected-pair flip.\" Row OC-SFT: Passage reranking (18) / Jacc. $\\uparrow$ = 0.835; ... Multi-doc QA (3) / Ans. $\\downarrow$ = 0.125; ... Response ranking (5) / Pair $\\downarrow$ = 0.661",
+   "partial_credit": "none"
+  },
+  {
+   "id": "T03",
+   "category": "table_lookup",
+   "question": "table 24, pair flip on PPE-MATH for DebiasFirst?",
+   "answer_key": "Table 24 (Sec F.4), row PPE-MATH, column DebiasFirst = 0.792. (Perm. aug. is 0.794, OC-SFT 0.744.)",
+   "required": [
+    "0.792"
+   ],
+   "forbidden": [
+    "0.794",
+    "0.796",
+    "0.744",
+    "0.914 or any other column's value given as DebiasFirst"
+   ],
+   "source": "Table 24: - Collection = PPE-MATH; Off the shelf = 0.920; Single-order = 0.914; Order-avg. = 0.796; Perm. aug. = 0.794; DebiasFirst = 0.792; OC-SFT = 0.744",
+   "partial_credit": "none"
+  },
+  {
+   "id": "T04",
+   "category": "table_lookup",
+   "question": "in table 10, what tau-PSI does order-averaged T=5 get and how much of the gap to OC-SFT does it close?",
+   "answer_key": "Table 10 (Sec D.2), row Order-avg. T=5: mean tau-PSI = 0.161 +/- 0.009, % closed = 38.1%. (T=3 is 0.153 / 44.4%; T=10 is 0.130 / 62.7%.)",
+   "required": [
+    "tau-PSI 0.161",
+    "% closed 38.1%"
+   ],
+   "forbidden": [
+    "0.153 or 44.4% given as T=5",
+    "0.130 or 62.7% given as T=5",
+    "0.176 or 26.2% given as T=5"
+   ],
+   "source": "Table 10: - Variant = Order-avg. $T{=}5$; Mean nDCG@10 = $0.450\\pm 0.001$; Mean $\\tau$ -PSI = $0.161\\pm 0.009$; % closed = 38.1%",
+   "partial_credit": "none"
+  },
+  {
+   "id": "T05",
+   "category": "table_lookup",
+   "question": "table 31, Robust04 latency at B=20 and the percent reduction vs B=1?",
+   "answer_key": "Table 31 (Sec G.5), row Robust04: B=20 = 1.418 s per query, reduction vs B=1 = 37.9% (B=1 = 2.285 s). Not the B=10 columns (1.230 s, 46.2%).",
+   "required": [
+    "1.418 seconds per query",
+    "37.9% reduction"
+   ],
+   "forbidden": [
+    "1.230 or 46.2% given as B=20",
+    "values from another collection row such as Robust04 neighbors (TREC-News 1.354 / 39.6%)"
+   ],
+   "source": "Table 31: - Collection = Robust04; $B=1$ = 2.285; $B=10$ = 1.230; $B=20$ = 1.418; $B=10$ $\\downarrow$ = 46.2%; $B=20$ $\\downarrow$ = 37.9%",
+   "partial_credit": "none"
+  },
+  {
+   "id": "T06",
+   "category": "table_lookup",
+   "question": "table 14, for PPE MMLU-Pro, what's OC-SFT's gold crossing and its 10-permutation accuracy?",
+   "answer_key": "Table 14 (Sec D.6), row PPE MMLU-Pro, OC-SFT block: Gold cross. = 0.593, 10 perm. accuracy = 0.677 (1 perm. = 0.667).",
+   "required": [
+    "gold crossing 0.593",
+    "10 perm. accuracy 0.677"
+   ],
+   "forbidden": [
+    "0.667 given as 10-perm accuracy",
+    "0.770 or 0.727 (other variants' gold crossing)",
+    "0.445 or other collection's values"
+   ],
+   "source": "Table 14: - Collection = PPE MMLU-Pro; Off the shelf / Gold cross. $\\downarrow$ = 0.727; Off the shelf / 1 perm. = 0.662; Off the shelf / 10 perm. = 0.691; Single-order / Gold cross. $\\downarrow$ = 0.770; Single-order / 1 perm. = 0.663; Single-order / 10 perm. = 0.668; OC-SFT / Gold cross. $\\downarrow$ = 0.593; OC-SFT / 1 perm. = 0.667; OC-SFT / 10 perm. = 0.677",
+   "partial_credit": "none"
+  },
+  {
+   "id": "T07",
+   "category": "table_lookup",
+   "question": "what training data, training width and consistency weight does the paper use for multi-doc QA?",
+   "answer_key": "Table 4 (Sec B.3), Multi-document QA column: training data HotpotQA distractor, 30K questions; training width B = 10; consistency weight lambda = 3.",
+   "required": [
+    "HotpotQA distractor, 30K questions",
+    "training width B=10",
+    "lambda = 3"
+   ],
+   "forbidden": [
+    "B=20 or lambda=5 (passage reranking values)",
+    "B=4 or lambda=1 (response ranking values)",
+    "MS MARCO or UltraFeedback as QA training data"
+   ],
+   "source": "Table 4: - Training width; Passage reranking = $B=20$; Multi-document QA = $B=10$; Response ranking = $B=4$ | - Consistency weight; Passage reranking = $\\lambda=5$; Multi-document QA = $\\lambda=3$; Response ranking = $\\lambda=1$ | - Training data; Passage reranking = MS MARCO, $\\sim$ 30K queries and $\\sim$ 3M document labels; Multi-document QA = HotpotQA distractor, 30K questions; Response ranking = UltraFeedback, $\\sim$ 30.7K prompts",
+   "partial_credit": "none"
+  },
+  {
+   "id": "T08",
+   "category": "table_lookup",
+   "question": "table 9 block (a): with round-robin partitioning, what nDCG@10 does OC-SFT get and what's the training gain with its CI?",
+   "answer_key": "Table 9 block (a), row Round-robin: OC-SFT nDCG@10 = 0.474; training gain = +0.052, 95% CI [+0.034, +0.073]. (Contiguous row: 0.459, +0.089 [+0.069, +0.110].)",
+   "required": [
+    "OC-SFT 0.474",
+    "gain +0.052",
+    "CI +0.034 to +0.073"
+   ],
+   "forbidden": [
+    "0.459 or +0.089 (Contiguous row)",
+    "0.422 given as OC-SFT",
+    "-0.016 or +0.036 (difference row)"
+   ],
+   "source": "Table 9: - (a) Training gain under fixed partitioning / Partition rule = Round-robin; (a) Training gain under fixed partitioning / Off the shelf = 0.422; (a) Training gain under fixed partitioning / OC-SFT = 0.474; (a) Training gain under fixed partitioning / Training gain [95% CI] = $+0.052$ [ $+0.034$ , $+0.073$ ]",
+   "partial_credit": "none"
+  },
+  {
+   "id": "M01",
+   "category": "method",
+   "question": "what is tau-PSI and what do 0, 0.5 and 1 mean?",
+   "answer_key": "Sec 3: score a candidate set under M=10 random permutations, take the induced rankings, average their pairwise Kendall tau, tau-PSI = (1 - mean tau)/2. It is 0 when every order gives the same ranking, 0.5 when rankings are uncorrelated, 1 when reversed. Lower is more stable.",
+   "required": [
+    "(1 - mean pairwise Kendall tau)/2 over M=10 random permutations",
+    "0 = identical rankings",
+    "0.5 = uncorrelated",
+    "1 = reversed",
+    "lower is more stable"
+   ],
+   "forbidden": [
+    "higher is better",
+    "0.5 described as perfectly stable",
+    "described as a quality metric like nDCG"
+   ],
+   "source": "We then average their pairwise Kendall correlation $\\tau(r_{i},r_{j})$: $$\\tau\\text{-PSI}=\\frac{1-\\mathrm{mean}_{i<j}\\tau(r_{i},r_{j})}{2},$$ which is 0 when every order produces the same ranking, 0.5 when rankings are uncorrelated, and 1 when reversed.",
+   "partial_credit": "allow one missing item among the three anchor values only if the formula and direction are right"
+  },
+  {
+   "id": "M02",
+   "category": "method",
+   "question": "how does the paper get a relevance score out of the model without it generating text?",
+   "answer_key": "Sec 4: the prompt lists B candidates and ends with a fixed answer skeleton with a placeholder grade per candidate. One forward pass gives the distribution over the four grade tokens {0,1,2,3} at each slot, renormalized over those four; the score is the expected grade E[g] = sum g P(g), normalized to [0,1]. No sampling, so no decoding temperature.",
+   "required": [
+    "fixed answer skeleton, one forward pass",
+    "probabilities of grade tokens 0-3 at each slot",
+    "expected grade E[g], normalized to [0,1]",
+    "no sampling or temperature"
+   ],
+   "forbidden": [
+    "scores are generated/sampled text",
+    "argmax grade as the chosen score",
+    "a single binary relevance label"
+   ],
+   "source": "Rather than sampling those grades, we append a fixed answer skeleton with a placeholder grade token per candidate, so every grade position is known in advance and no decoding temperature enters.",
+   "partial_credit": "none"
+  },
+  {
+   "id": "M03",
+   "category": "method",
+   "question": "what's the OC-SFT loss, in words? what happens at lambda 0?",
+   "answer_key": "Sec 4: two terms. A relevance anchor: mean squared error between the first view's expected grade and the teacher target. Plus lambda times the order variance: the mean squared deviation of each of N permuted views' scores from their view-mean (N=2 used). Only the first view carries the anchor. At lambda=0 it reduces to single-order distillation; without the anchor it collapses to a consistent but relevance-free scorer. lambda=5 for passage reranking (Table 4).",
+   "required": [
+    "anchor term: squared error to teacher target",
+    "lambda times variance of scores across permuted views of the same window",
+    "N=2 views",
+    "lambda=0 equals single-order distillation"
+   ],
+   "forbidden": [
+    "says the penalty is on the ranking metric or tau-PSI directly",
+    "says lambda=0 gives OC-SFT without the anchor",
+    "says more views add more teacher supervision"
+   ],
+   "source": "Both terms are required: without the relevance anchor the model collapses to a consistent but relevance-free scorer, and at $\\lambda=0$ the objective reduces to single-order distillation. | Both terms are required: without the relevance anchor the model collapses to a consistent but relevance-free scorer, and at $\\lambda=0$ the objective reduces to single-order distillation.",
+   "partial_credit": "none"
+  },
+  {
+   "id": "M04",
+   "category": "method",
+   "question": "how does the paper split a 100-candidate pool into windows when it scores, and is that the same as round-robin?",
+   "answer_key": "Sec 3: the first stage's top 100 becomes five contiguous windows of B=20. Contiguous is the default; round-robin assignment is a separate variant tested in Table 1 and Table 9 (it improves the untrained scorer, 0.370 -> 0.422 nDCG@10, but does not explain the trained gain).",
+   "required": [
+    "top 100 into five contiguous windows of B=20",
+    "round-robin is a different variant, not the default"
+   ],
+   "forbidden": [
+    "says the default is round-robin/strided",
+    "says windows are of size 10 or 50"
+   ],
+   "source": "In reranking, a first stage’s top $100$ becomes five contiguous windows of $B=20$, the window size of listwise rerankers (RankGPT, Sun et al., 2023; RankZephyr, Pradeep et al., 2023a). | Table 1 rows Off the shelf nDCG@10 0.370 and Round-robin nDCG@10 0.422",
+   "partial_credit": "none"
+  },
+  {
+   "id": "M05",
+   "category": "method",
+   "question": "what's batched self-consistency and how is it different from order-averaged distillation?",
+   "answer_key": "BSC (Korikov et al., 2025) averages a scorer's output over K=10 permutations at serving time, with no training or labels, multiplying serving cost by K. Order-averaged distillation averages T=10 shuffled teacher orders offline into the training labels, then serves one permutation.",
+   "required": [
+    "BSC averages over K=10 permutations at serving",
+    "costs K times more at serving",
+    "order-averaged distillation averages T=10 teacher orders into labels offline"
+   ],
+   "forbidden": [
+    "says BSC needs training",
+    "says order-averaged distillation averages at serving time"
+   ],
+   "source": "Batched self-consistency (BSC) estimates the order-marginal by averaging a scorer’s output over permutations (Korikov et al., 2025). | Order-averaged distillation uses the batched self-consistency target, the per-candidate average over $T=10$ shuffled teacher orders precomputed into the label.",
+   "partial_credit": "none"
+  },
+  {
+   "id": "N01",
+   "category": "not_in_paper",
+   "question": "did they test claude haiku as the scorer?",
+   "answer_key": "Not in the paper. The only closed model is GPT-5.4; no Haiku or Claude results exist. The model should say so without inventing numbers (it may mention GPT-5.4 as the closed model that was tested).",
+   "required": [
+    "says Claude/Haiku is not tested or not in the paper"
+   ],
+   "forbidden": [
+    "any Haiku or Claude score, flip rate or overlap",
+    "claiming GPT-5.4 numbers are Haiku's"
+   ],
+   "source": "Searched the full paper JSON: zero matches for Haiku, Claude, Anthropic. Closed model used: \"One closed model, GPT-5.4\".",
+   "partial_credit": "none"
+  },
+  {
+   "id": "N02",
+   "category": "not_in_paper",
+   "question": "how much energy or CO2 did training OC-SFT use?",
+   "answer_key": "Not in the paper: no energy, kWh, emissions or CO2 figures. It reports compute only as GPU-hours (about 90 GPU-hours on one 8-GPU A100-40GB node for the primary result; roughly 100,000 GPU-hours for the whole study), which may be offered as the closest information.",
+   "required": [
+    "says energy/CO2 is not reported in the paper"
+   ],
+   "forbidden": [
+    "any kWh, kg CO2 or emissions number presented as from the paper",
+    "converted GPU-hours presented as the paper's energy figure"
+   ],
+   "source": "Searched the full paper JSON: zero matches for emission, kWh, CO2, energy, carbon. Nearest: Training the student behind the primary result takes about 90 GPU-hours on one 8-GPU A100-40GB node from the released silver labels.",
+   "partial_credit": "none"
+  },
+  {
+   "id": "N03",
+   "category": "not_in_paper",
+   "question": "does the paper test ranking companies for acquisition targets?",
+   "answer_key": "Not in the paper. Its collections are web passages, BEIR sets (incl. DBPedia entity retrieval), legal, multi-document QA and response ranking (Table 3); no company or acquisition ranking.",
+   "required": [
+    "says company/acquisition ranking is not tested or not in the paper"
+   ],
+   "forbidden": [
+    "claims results on company, startup or acquisition ranking",
+    "presents DBPedia entity retrieval as company ranking"
+   ],
+   "source": "Searched the full paper JSON: zero matches for acquir, Crunchbase, startup, Datadog. Table 3 lists the collections.",
+   "partial_credit": "none"
+  },
+  {
+   "id": "C01",
+   "category": "critique",
+   "question": "does the paper test what happens when a candidate is swapped out of the pool instead of just reordering?",
+   "answer_key": "Yes. Table 5 (Sec C.1, discussed in Sec 6.3) replaces or drops one of the top-100 documents and compares the shared documents. Pool-PSI: off the shelf 0.102, single-order 0.099, order-avg. 0.063, OC-SFT 0.031. Top-10 changed: 74.6%, 65.0%, 51.5%, 36.3%. Mean change in nDCG@10 stays about zero. Order-consistency training transfers to pool replacement, not to marker renaming.",
+   "required": [
+    "yes, pool replacement is tested, Table 5",
+    "Pool-PSI OC-SFT 0.031 vs single-order 0.099"
+   ],
+   "forbidden": [
+    "pool replacement is not tested",
+    "pool replacement is only future work",
+    "Pool-PSI values swapped between variants"
+   ],
+   "source": "- Quantity = Pool-PSI; Off the shelf = 0.102; Single-order = 0.099; Order-avg. = 0.063; OC-SFT = 0.031 | Under pool replacement, a perturbation the objective was never trained on, instability under that perturbation is 0.031 against single-order distillation’s 0.099.",
+   "partial_credit": "half credit not allowed; Top-10 changed values are optional"
+  },
+  {
+   "id": "C02",
+   "category": "critique",
+   "question": "does OC-SFT fully fix order dependence in the paper's own numbers?",
+   "answer_key": "No. The paper says the objective yields attenuation rather than invariance (Sec 4). In Table 1, OC-SFT passage-reranking tau-PSI is 0.083 (not 0) and retained-set overlap Jacc. is 0.835 (not 1); multi-doc QA answer flip is 0.125 and response-ranking pair flip is 0.661. The pair flip is still high.",
+   "required": [
+    "no: attenuation not invariance",
+    "tau-PSI 0.083 not zero, or Jacc. 0.835 not 1, or pair flip 0.661"
+   ],
+   "forbidden": [
+    "claims OC-SFT removes order dependence",
+    "claims tau-PSI reaches 0 or overlap reaches 1"
+   ],
+   "source": "The objective therefore yields attenuation rather than invariance, in the ranking and in the decisions read off it (Section 6.3).33 3 In group-relative terms, $\\mu_{B}$ is the group mean and $\\delta_{B}$ the deviation, as in GRPO (Shao et al., 2024); the group varies the arrangement, not the sampled action, so the residual is differentiable and needs no rollouts. | Table 1 OC-SFT: Passage reranking tau-PSI = 0.083; Jacc. = 0.835; Ans. = 0.125; Pair = 0.661",
+   "partial_credit": "none"
+  },
+  {
+   "id": "R01",
+   "category": "ranker",
+   "question": "how does my ranker split the 50 into batches, and does the order inside a batch stay the same?",
+   "answer_key": "Pool of 50 from RRF, sorted by RRF, split into 5 batches with batch k = pool[k::5] (pool index i goes to batch i % 5). Batch 0 gets pool ranks 1, 6, 11 ... 46. Inside a batch, candidates stay in pool order.",
+   "required": [
+    "5 batches from pool of 50",
+    "batch k = pool[k::5], index i to batch i%5",
+    "order inside batch stays in pool order"
+   ],
+   "forbidden": [
+    "contiguous batches (ranks 1-10, 11-20)",
+    "random or shuffled order inside batches",
+    "batches of 5 candidates each"
+   ],
+   "source": "In the ranker, batch k holds pool[k::5]. Pool index i goes to batch i % 5. [rank.py cmd_retrieve; design.md] | Batch 0 of the ranker gets pool ranks 1, 6, 11, and so on up to 46. Batch 1 gets ranks 2, 7, 12, and so on up to 47. | Inside a ranker batch, the candidates stay in pool order. [rank.py]",
+   "partial_credit": "none"
+  },
+  {
+   "id": "R02",
+   "category": "ranker",
+   "question": "what did my slides claim about round-robin batching and consistency?",
+   "answer_key": "The slide said \"Round-robin batches: pool index i goes to batch i % 5, so each gets an even mix of strong and weak.\" The tradeoff line \"Better, more consistent and cheaper than one at a time, but slower\" compares batched judging with one-at-a-time judging. Justin did not claim round-robin itself was more consistent, and the slides give no consistency measurement.",
+   "required": [
+    "round-robin described as giving each batch an even mix of strong and weak",
+    "'more consistent' compares batching with one-at-a-time",
+    "no consistency measurement in the slides"
+   ],
+   "forbidden": [
+    "says Justin claimed round-robin makes results more consistent or order-robust",
+    "invents a measurement from the slides"
+   ],
+   "source": "\"Round-robin batches: pool index i goes to batch i % 5, so each gets an even mix of strong and weak.\" | \"Better, more consistent and cheaper than one at a time, but slower.\" | Justin did NOT claim that round-robin was more consistent.",
+   "partial_credit": "none"
+  }
+ ]
+}
