@@ -784,7 +784,7 @@
       "role": "equivalent"
      }
     ],
-    "partial_credit": "2 of 2 required facts = full; 1 of 2 = partial",
+    "partial_credit": "none",
     "cited_single": true
    }
   },
@@ -822,7 +822,7 @@
       "role": "equivalent"
      }
     ],
-    "partial_credit": "2 of 2 required facts = full; 1 of 2 = partial",
+    "partial_credit": "none",
     "cited_single": true,
     "note": "Derived: the table gives 8,706 ms, which rounds to the prose figure of 8.7 seconds."
    }
@@ -843,8 +843,8 @@
      "10.2%"
     ],
     "forbidden": [
-     "Opus 4.7",
-     "63.8%"
+     "Naming Opus 4.7 as the backbone with the smallest gain",
+     "Giving 63.8% as the smallest relative gain"
     ],
     "gold_locations": [
      {

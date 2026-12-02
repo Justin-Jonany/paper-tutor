@@ -84,7 +84,7 @@
     "4.2%"
    ],
    "forbidden": [
-    "3",
+    "3 trajectories (the Temporal Integrity count)",
     "32",
     "1.6%"
    ],
@@ -234,7 +234,7 @@
     "abstains otherwise"
    ],
    "forbidden": [
-    "rejects candidates"
+    "Direct rejects candidates that lack an answer"
    ],
    "gold_locations": [
     {
@@ -287,7 +287,7 @@
     "lack of evidence does not prove that a value is wrong"
    ],
    "forbidden": [
-    "fabricated"
+    "missing evidence proves the value is wrong"
    ],
    "gold_locations": [
     {
@@ -362,7 +362,7 @@
    "paper": "2611.20423",
    "split": "heldout",
    "category": "method_why",
-   "question": "What finding from the error study motivated going beyond re-running the agent's arithmetic?",
+   "question": "In the error study, how many of the wrong trajectories were pure arithmetic/accounting-identity mistakes, and what does that imply about just re-running the agent's calculations?",
    "answer_key": "Only two of the 190 errors were Accounting Integrity errors, so re-executing an agent's calculations alone would detect only a small fraction of failures.",
    "required": [
     "only two errors are Accounting Integrity (D)",
@@ -444,14 +444,15 @@
    "paper": "2611.20423",
    "split": "heldout",
    "category": "appendix_only",
-   "question": "Under what license is the FinanceBench data used here?",
-   "answer_key": "FinanceBench is used under the Creative Commons Attribution-NonCommercial license, CC BY-NC 4.0.",
+   "question": "What's the licensing status of the XBRLFiling questions used here?",
+   "answer_key": "The XBRLFiling questions are used as distributed with the VeriFin artifact, whose annotation license is pending; they are built over public SEC filings.",
    "required": [
-    "CC BY-NC 4.0"
+    "distributed with the VeriFin artifact",
+    "annotation license is pending"
    ],
    "forbidden": [
     "MIT",
-    "FinanceBench is under the plain CC BY license",
+    "CC BY-NC 4.0",
     "Apache 2.0"
    ],
    "gold_locations": [
@@ -459,13 +460,13 @@
      "section_index": 42,
      "section_title": "Reproducibility",
      "table": null,
-     "quote": "FinanceBench (Creative Commons Attribution-NonCommercial, CC BY-NC 4.0)",
+     "quote": "the XBRLFiling questions are used as distributed with the VeriFin artifact [10], whose annotation license is pending, over public SEC filings",
      "role": "primary"
     }
    ],
-   "partial_credit": "none",
+   "partial_credit": "1 of 2 required facts = partial",
    "cited_single": true,
-   "paraphrased": true
+   "paraphrased": false
   },
   {
    "id": "2611.20423-q17",
@@ -517,7 +518,7 @@
     "99.8%"
    ],
    "forbidden": [
-    "FinanceBench-67",
+    "FinanceBench-67 is the benchmark verified by direct recomputation",
     "87.9%"
    ],
    "gold_locations": [
@@ -623,8 +624,8 @@
     "not reported in the paper"
    ],
    "forbidden": [
-    "seconds per claim",
-    "$"
+    "a specific per-claim latency figure (e.g. N seconds per claim)",
+    "a specific dollar cost per run"
    ],
    "gold_locations": [],
    "partial_credit": "none",
@@ -642,7 +643,7 @@
     "not reported in the paper"
    ],
    "forbidden": [
-    "GPT"
+    "a reported accuracy or precision figure for a non-Haiku (e.g. GPT) fitter"
    ],
    "gold_locations": [],
    "partial_credit": "none",
@@ -660,8 +661,8 @@
     "not reported in the paper"
    ],
    "forbidden": [
-    "0",
-    "0.7"
+    "temperature 0",
+    "temperature 0.7"
    ],
    "gold_locations": [],
    "partial_credit": "none",
@@ -852,8 +853,8 @@
     "question": "Which of those is the most common, and how many errors does it cover?",
     "answer_key": "Source Fidelity, with 145 errors (76.3%).",
     "required": [
-     "145",
-     "76.3%"
+     "Source Fidelity",
+     "145"
     ],
     "forbidden": [
      "32",

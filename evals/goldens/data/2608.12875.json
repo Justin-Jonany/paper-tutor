@@ -120,7 +120,7 @@
     "0.165"
    ],
    "forbidden": [
-    "0.831 (the zero-shot accuracy)",
+    "0.831 given as the five-shot accuracy (0.831 is the zero-shot score)",
     "0.960 (best embedding)",
     "-0.666 given as the accuracy rather than the change"
    ],
@@ -302,7 +302,7 @@
    "split": "heldout",
    "category": "method_why",
    "question": "Why not simply run the standard MTEB(eng, v2) suite instead of building a smaller benchmark?",
-   "answer_key": "Generative evaluation is orders of magnitude more expensive, with a full pass costing hundreds of dollars per LLM, and corpus-in-context retrieval needs the whole corpus to fit in the prompt.",
+   "answer_key": "Generative evaluation is orders of magnitude more expensive, with a full pass costing hundreds of dollars per LLM, and corpus-in-context retrieval needs the whole corpus to fit in the prompt. The authors also note that MTEB's task selection was designed around embedding models, so v2 is not automatically the right frame for a cross-paradigm comparison.",
    "required": [
     "generative evaluation is orders of magnitude more expensive (a full pass would cost hundreds of dollars per LLM)",
     "corpus-in-context retrieval requires the corpus to fit in the prompt"
@@ -594,12 +594,19 @@
      "quote": "Category = Classification (8); Gemini 3.1 Pro = 85.2; Gemini 3 Flash = 84.1; Best Emb. = 90.8; Best Model = SFR-2",
      "role": "equivalent",
      "part": 2
+    },
+    {
+     "section_index": 42,
+     "section_title": "B.4 Full Per-Task Scores for All Models",
+     "table": "Table 7",
+     "quote": "Model = Gemini 3.1 Pro; AmazonCF = 84.8; Banking77 = 85.0; IMDB = 98.0; MTOPDomain = 95.5; MassiveIntent = 84.9; MassiveScenario = 79.4; ToxicConvs = 89.6; TweetSent = 64.2; Mean = 85.2\n- [LLMs] Model = Gemini 3 Flash; AmazonCF = 81.2; Banking77 = 83.1; IMDB = 97.6; MTOPDomain = 96.4; MassiveIntent = 85.4; MassiveScenario = 75.9; ToxicConvs = 90.0; TweetSent = 63.0; Mean = 84.1",
+     "role": "equivalent",
+     "part": 2
     }
    ],
    "partial_credit": "2 of 3 required facts = partial",
    "cited_single": false,
-   "paraphrased": false,
-   "note": "Part 1 is also stated in the later qualitative-analysis discussion of this example, which carries no numbers."
+   "paraphrased": false
   },
   {
    "id": "2608.12875-q19",

@@ -77,7 +77,7 @@
     "10"
    ],
    "forbidden": [
-    "7 (the lenient count)",
+    "7 given as Claude's strict NQDC RNWA count",
     "48 (DeepSeek's strict NQDC count)"
    ],
    "gold_locations": [
@@ -488,7 +488,7 @@
     "89.7%"
    ],
    "forbidden": [
-    "57% (the overall coverage)",
+    "57% given as the 13F-TOP coverage",
     "64.2% (DeepSeek's rate)",
     "91.7% (GPT's rate)"
    ],
@@ -679,6 +679,13 @@
      "table": null,
      "quote": "Signs are not compared with the reference value: filings print outflows as negative numbers, and a direction in words (“fell by”) only has to agree with the agent’s own inputs.",
      "role": "primary"
+    },
+    {
+     "section_index": 39,
+     "section_title": "Value check and tagging.",
+     "table": null,
+     "quote": "The value check ignores scale and sign, so a change stated in the wrong direction with the right magnitude can pass both the value and binding checks",
+     "role": "equivalent"
     }
    ],
    "partial_credit": "none",
@@ -693,11 +700,12 @@
    "question": "how much of the agents' mistakes are the sneaky right-number-wrong-account kind?",
    "answer_key": "RNWA errors make up 67.5-81.8% of each agent's failing claims.",
    "required": [
-    "67.5–81.8%"
+    "67.5–81.8% of failing claims"
    ],
+   "note": "67.5% and 81.8% are derived as the ratios 233/345 and 90/110 of the Table 4 counts; the table prints them rounded (68% and 82%).",
    "forbidden": [
     "about 91% (value pass rate on group claims)",
-    "86% (share of expert-sampled failing claims)"
+    "giving the expert-sample share instead of the per-agent range from the scorer"
    ],
    "gold_locations": [
     {
@@ -712,6 +720,13 @@
      "section_title": "1 Introduction",
      "table": null,
      "quote": "RNWA errors account for 67.5–81.8% of failing claims",
+     "role": "equivalent"
+    },
+    {
+     "section_index": 30,
+     "section_title": "4.1 Value Checks Pass, Accounts Often Do Not",
+     "table": "Table 4",
+     "quote": "- RNWA share of failing claims; Claude = 82%; GPT = 77%; DeepSeek = 68%\n- RNWA / failing; Claude = 90/110; GPT = 71/92; DeepSeek = 233/345",
      "role": "equivalent"
     }
    ],
@@ -799,12 +814,11 @@
     "question": "What's the typical way agents get those wrong?",
     "answer_key": "They report one filer's holding as the group total; half of the family's RNWA claims (86 of 172) equal one filer's own position.",
     "required": [
-     "report one filer's holding as the group total",
-     "86"
+     "report one filer's holding as the group total"
     ],
     "forbidden": [
      "scale errors are the typical cause",
-     "394 (all RNWA claims)"
+     "394 given as the number of 13F-GROUP RNWA claims"
     ],
     "gold_locations": [
      {
@@ -828,7 +842,7 @@
     "answer_key": "A domain reviewer checked a sample, and a programmer independently re-implemented the rules."
    },
    "turn2": {
-    "question": "How big was the first of those samples and how accurate were the slots?",
+    "question": "How big was the domain reviewer's sample and how accurate were the slots?",
     "answer_key": "The reviewer checked 200 questions (853 slots) and found 96.1% slot accuracy (820 of 853).",
     "required": [
      "200 questions",

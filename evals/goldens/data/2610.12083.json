@@ -158,9 +158,9 @@
     "Gemini-2.5-Pro"
    ],
    "forbidden": [
-    "Claude-Sonnet-4.6",
-    "Llama-3.3-70B",
-    "GPT-4o"
+    "Claude-Sonnet-4.6 is a reasoning model",
+    "Llama-3.3-70B is a reasoning model",
+    "GPT-4o is a reasoning model"
    ],
    "gold_locations": [
     {
@@ -528,7 +528,7 @@
      "part": 2
     }
    ],
-   "partial_credit": "1 of 2 required facts = partial",
+   "partial_credit": "2 of 3 required facts = partial",
    "cited_single": false,
    "paraphrased": false,
    "note": "Derived: ceiling = 1 - 2.0/200 = 99.0%; gap = 99.0 - 67.9 = 31.1 points."
@@ -541,6 +541,7 @@
    "question": "Which benchmark with objective labels draws its ground truth from which three sources, and how many examples was the 100-pair subset sampled from?",
    "answer_key": "JudgeBench takes labels from MMLU-Pro, LiveCodeBench and LiveBench, and its 100 pairs were stratified from 620 examples.",
    "required": [
+    "JudgeBench",
     "MMLU-Pro, LiveCodeBench and LiveBench",
     "620 examples"
    ],
@@ -566,7 +567,7 @@
      "part": 2
     }
    ],
-   "partial_credit": "1 of 2 required facts = partial",
+   "partial_credit": "2 of 3 required facts = partial",
    "cited_single": false,
    "paraphrased": true
   },
@@ -602,6 +603,14 @@
      "table": "Table 2",
      "quote": "Judge = GPT-5.2; JudgeBench – Direct / $C$ = 86.0; JudgeBench – Direct / $\\varphi$ = 11.0; JudgeBench – Direct / $A$ = 64.5; JudgeBench – Direct / $T$ = 50.7; JudgeBench – FLASK / $C$ = 34.8",
      "role": "part",
+     "part": 2
+    },
+    {
+     "section_index": 23,
+     "section_title": "5.6 Rubric-Based Evaluation: FLASK and G-Eval",
+     "table": null,
+     "quote": "86.0\\%\\to 34.8\\%$ on JudgeBench)",
+     "role": "equivalent",
      "part": 2
     }
    ],
@@ -843,8 +852,8 @@
      "52.0%"
     ],
     "forbidden": [
-     "51.0%",
-     "98.0%"
+     "a ceiling of 18.0% (using 1 − φ)",
+     "observed accuracy equals the ceiling for the JSON version"
     ],
     "gold_locations": [
      {
