@@ -17,11 +17,16 @@ def watched(page):
     return problems
 
 
-def test_page_loads_and_shows_the_engine_and_papers(page, tutor_server, watched):
+def open_ready(page, tutor_server):
+    """Open the page and wait until init() has filled the paper list: the select is empty until /api/papers answers."""
     page.goto(tutor_server.base)
-    expect(page).to_have_title("Paper tutor")
-    expect(page.locator("#engine")).to_contain_text("ok, context")
     expect(page.locator("#paper option")).to_have_count(3)
+    expect(page.locator("#engine")).to_contain_text("ok, context")
+
+
+def test_page_loads_and_shows_the_engine_and_papers(page, tutor_server, watched):
+    open_ready(page, tutor_server)
+    expect(page).to_have_title("Paper tutor")
     expect(page.locator("#send")).to_be_enabled()
     expect(page.locator("#stop")).to_be_disabled()
     assert watched == []
@@ -32,7 +37,7 @@ def test_ask_a_question_and_see_the_streamed_answer_and_tool_log(page, tutor_ser
         call("search", query="scaled sum"),
         say("The estimate uses a **scaled sum** (Sec 3.2) with $q^2$ in the numerator. "
             "It reaches 2.7% error, not 99.9%.", chunk_words=2, delay=0.02))
-    page.goto(tutor_server.base)
+    open_ready(page, tutor_server)
     page.fill("#q", "Why a scaled sum?")
     page.press("#q", "Enter")
 
@@ -58,9 +63,25 @@ def test_ask_a_question_and_see_the_streamed_answer_and_tool_log(page, tutor_ser
 
 def test_an_engine_error_is_shown_not_swallowed(page, tutor_server, engine, watched):
     engine.script(Turn(status=500, body="model crashed"))
-    page.goto(tutor_server.base)
+    open_ready(page, tutor_server)
     page.fill("#q", "hello")
     page.press("#q", "Enter")
     expect(page.locator(".msg.err")).to_contain_text("HTTP 500")
     expect(page.locator("#send")).to_be_enabled()
     assert watched == []   # the engine's 500 reaches the page as an error event, not as a browser-level failure
+
+
+@pytest.mark.xfail(strict=True, reason="app.js fills the paper select only after /api/papers answers, but the form is "
+                   "usable at once; a question sent before that goes out with paper '' and fails with \"unknown paper ''\".")
+def test_a_question_sent_before_the_paper_list_loads_is_not_an_error(page, tutor_server, engine):
+    held = []
+    page.route("**/api/papers", lambda route: held.append(route))   # hold the answer until after the question is sent
+    page.goto(tutor_server.base)
+    page.fill("#q", "too early?")
+    page.press("#q", "Enter")
+    expect(page.locator(".msg.user")).to_have_count(1)
+    expect(page.locator("#send")).to_be_enabled()   # the turn has ended, with an answer or an error
+    try:
+        assert page.locator(".msg.err").count() == 0
+    finally:
+        held[0].continue_()
