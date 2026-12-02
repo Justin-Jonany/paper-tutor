@@ -32,7 +32,7 @@ Split: dev for 2611.32917 and 2610.34887; heldout for 2608.12875, 2610.12083, 26
 | `partial_credit` | `"none"` or a rule, e.g. `"2 of 3 required facts = partial"` |
 | `cited_single` | true iff ONE section or table fully answers it (i.e. there is a `primary` location) |
 | `paraphrased` | true if the question shares few content words with the gold quote. At least 6 of 25, spread over at least 3 categories |
-| `note` | optional. Required when a `required` number is derived (a difference, sum, rounding) rather than printed: say how it is derived |
+| `note` | optional. Needed when a `required` number is derived (a difference, sum, rounding) rather than printed. At least 15 characters and it must say how, using one of: derived, computed, difference, sum, ratio, rounded, implied. Anything shorter or vaguer does not excuse the number |
 
 ### Categories and counts
 
@@ -79,6 +79,21 @@ ids `f01`..`f03`. Turn 2 is a real follow-up ("why?", "what about the other one?
 - Do not copy the quote's wording into a paraphrased question; change the nouns and verbs.
 - Warnings you will see: a required number also appears in sections you did not list (add them as `equivalent` or make the question more specific; for cross_section this is checked per part; bare years and digits inside model names like GPT-5.5 are ignored); appendix_only numbers appear in main text; `paraphrased` true despite high word overlap; near-duplicate questions.
 
+## Warnings added by review (fix or be sure they are fine)
+
+- An `equivalent` must hold the required numbers it replaces: none of them is an error (a derivation `note` downgrades it), only some is a warning. A `part` quote with none of them is a warning.
+- table_lookup: when the required number sits in a row with 3+ other numbers, the warning names the matching column. Check that the question pins that column.
+- A `forbidden` entry that contains all numbers of a required fact is a warning: a correct answer could trip it. Phrase forbidden items so they differ from the correct number.
+- A hyphen or dash with spaces on both sides, one after `%`, `+/-` and `±` are never read as a minus sign; `\$-\$5.6`, `-5.6` and a minus/en dash glued to the digits are.
+
+## Section grouping (how "different top-level sections" is decided)
+
+Numbered headings key on their first integer (`3.2` -> 3, `1.` -> 1), `Appendix B`/`B.1` on the letter. Unnumbered headings inherit the preceding section. These names start their own group when they carry no trailing period: Abstract, Acknowledgments, Limitations, Conclusion, References, Ethics, Reproducibility (and "... Statement"), Appendix Contents, Related Work, Broader Impact. The switch from main text to appendix also starts a new group. Source headings are sometimes missing in `paper.json`, so a section can inherit the wrong parent; when a cross_section pair is borderline, pick parts that are unmistakably different sections.
+
+## Freezing
+
+`python3 -I freeze.py` writes `data/MANIFEST.sha256` (sha256 of every file in `data/`); it refuses to overwrite an existing manifest without `--force`. `python3 -I freeze.py --check` fails on any edited, new (any extension) or missing file, any directory or symlink in `data/`, and unless all five papers' `<id>.json` are present. Changing a frozen golden means a deliberate `--force` re-freeze, logged in the commit message.
+
 ## Checked by code (see validate.py)
 
-Schema and types, ids, split, counts, title/index match, exact quotes and lengths, table caption and row belong to the labelled table, roles, appendix flags, cross_section parts in distinct top-level sections, not_in_paper empty, paraphrased minimum, every required number in a gold quote. Not checkable by code, so you own it: unambiguity, absence of appendix_only answers from the main text, plausibility of not_in_paper.
+Schema and types, ids, split, counts, title/index match, exact quotes and lengths, table caption and row belong to the labelled table, roles, appendix flags, cross_section parts in distinct top-level sections, not_in_paper empty, paraphrased minimum, every required number in a gold quote. Not checkable by code, so you own it: unambiguity, absence of appendix_only answers from the main text, plausibility of not_in_paper, and every non-numeric required fact (only people check that those are supported by the quotes), and same figure in other units or words.

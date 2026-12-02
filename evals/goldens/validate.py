@@ -103,20 +103,29 @@ def top_level_keys(sections):
 
 # ------------------------------------------------------------------ numbers
 
+# A sign must touch the digits and must not follow a word char, '.', '%' or a closing
+# bracket ("75%-5", "(a)-3", "GPT-5.4" and "10-20" are not negatives). Thousands
+# groups must be exactly 3 digits and end the digit run: "1,2345" and "12,5" are
+# split into separate numbers, never merged.
 _NUM_RE = re.compile(
-    r"(?<![\w.])(?P<sign>[-+](?=\.?\d))?"
-    r"(?P<num>\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?|\.\d+)")
+    r"(?P<sign>(?<![\w.%)\]])[-+](?=\.?\d))?"
+    r"(?<![\w.])(?P<num>\d{1,3}(?:,\d{3})+(?!\d)(?:\.\d+)?|\d+(?:\.\d+)?|\.\d+)")
 
 
 def normalize_math(s):
     s = s.replace("\u2212", "-").replace("\u2010", "-").replace("\u2011", "-")
     s = re.sub(r"\\(?:text|textbf|textit|textrm|mathrm|mathbf|mathit)\{([^{}]*)\}", r"\1", s)
     s = s.replace("\\%", "%").replace("\\$", "$").replace("{,}", ",")
-    s = s.replace("\\,", "").replace("\;", " ").replace("\\ ", " ").replace("\\times", " x ")
+    s = s.replace("\\,", "").replace("\\;", " ").replace("\\ ", " ").replace("\\times", " x ")
+    # explicit LaTeX signs "$-$ 5.6" and "$+$8.5" are signs wherever they sit
+    s = re.sub(r"\$\s*([-+])\s*\$\s*(?=\.?\d)", r" \1", s)
+    # plus-minus is not a sign of either kind
+    s = s.replace("\u00b1", " pm ").replace("+/-", " pm ").replace("+-", " pm ").replace("\\pm", " pm ")
     s = s.replace("$", "")
     s = re.sub(r"[{}]", "", s)
-    # "$-$ 5.6" / "- 5.6" after a space or bracket is a sign, not a hyphen
-    s = re.sub(r"(?<![\w.)])([-+])\s+(?=\.?\d)", r"\1", s)
+    # an en dash glued to digits after a space/bracket/start is a minus (same rule as '-'); in
+    # "67.5\u201381.8" it follows a digit and stays a range separator
+    s = re.sub(r"(?<![\w.%)\]])\u2013(?=\.?\d)", "-", s)
     return s
 
 
@@ -393,7 +402,14 @@ def check_common(r, where, q, paper, category, followup=False):
     if n < 1 or n > 4:
         r.err(where, "answer_key must be 1-4 sentences (counted %d)" % n)
     required = check_str_list(r, where, "required", q["required"])
-    check_str_list(r, where, "forbidden", q["forbidden"])
+    forbidden = check_str_list(r, where, "forbidden", q["forbidden"])
+    for fb in forbidden:
+        fn = extract_numbers(fb)
+        for fact in required:
+            rn = extract_numbers(fact)
+            if rn and rn <= fn:
+                r.warn(where, "forbidden entry %r contains all numbers of required fact %r; "
+                       "a correct answer could trip it" % (fb[:60], fact[:60]))
     pc = q["partial_credit"].strip()
     if not pc:
         r.err(where, "partial_credit must be 'none' or a rule")
@@ -460,6 +476,37 @@ def check_parts(r, where, locs, raw):
             r.err(where, "equivalent in section %d names part %d, which no 'part' item has" % (l["index"], l["part"]))
 
 
+_NOTE_WORDS = re.compile(r"derived|computed|difference|sum|ratio|rounded|implied", re.I)
+
+
+def note_ok(note):
+    """A note only excuses a derived number if it is substantial and mentions how it was derived."""
+    return len(note.strip()) >= 15 and bool(_NOTE_WORDS.search(note))
+
+
+def check_table_row(r, where, required, locs):
+    """table_lookup: the required number should identify one cell of a crowded row."""
+    req = set()
+    for fact in required:
+        req |= extract_numbers(fact)
+    for l in locs:
+        if l["role"] != "primary" or l["table"] is None:
+            continue
+        qn = extract_numbers(l["quote"])
+        for n in sorted(req & qn):
+            cols = []
+            for seg in l["quote"].split(";"):
+                if " = " in seg:
+                    col, _, v = seg.partition(" = ")
+                    if n in extract_numbers(v):
+                        cols.append(col.strip(" -"))
+            others = len(re.findall(r"\d+(?:[.,]\d+)*", normalize_math(l["quote"]))) - 1
+            if others >= 3:
+                r.warn(where, "required number %s sits in a row with %d other numbers; matched column(s): %s; "
+                       "confirm this is the intended cell and that the question names the column"
+                       % (n, others, cols or "unknown (row is not in 'Col = v' form)"))
+
+
 def check_numbers(r, where, required, locs, note, category):
     if category == "not_in_paper":
         return
@@ -470,11 +517,53 @@ def check_numbers(r, where, required, locs, note, category):
         for n in sorted(extract_numbers(fact)):
             if n in quote_nums:
                 continue
-            if note:
+            if note_ok(note):
                 r.warn(where, "required number %s not in any gold quote; accepted as derived because of note" % n)
             else:
-                r.err(where, "required number %s (in %r) is not in any gold quote; "
-                      "quote its source or, if derived, explain in 'note'" % (n, fact))
+                r.err(where, "required number %s (in %r) is not in any gold quote; quote its source or, if "
+                      "derived, add a 'note' (15+ chars) saying how: derived/computed/difference/sum/ratio/"
+                      "rounded/implied" % (n, fact))
+    check_equivalents(r, where, required, locs, note, category)
+
+
+def check_equivalents(r, where, required, locs, note, category):
+    """An equivalent (or part) quote must hold the numbers it is supposed to replace."""
+    req = set()
+    for fact in required:
+        req |= extract_numbers(fact)
+    if not req:
+        for l in locs:
+            if l["role"] in ("equivalent", "part") and category != "not_in_paper":
+                r.warn(where, "%s in sections[%d]: required has no numbers, so code cannot check that "
+                       "this quote supports the answer; a human must" % (l["role"], l["index"]))
+        return
+    for l in locs:
+        if l["role"] not in ("equivalent", "part"):
+            continue
+        qn = extract_numbers(l["quote"])
+        if category == "cross_section":
+            # numbers owed by this location's part: those in the part's own role=part quote
+            owed = req & set().union(*[extract_numbers(x["quote"]) for x in locs
+                                       if x["role"] == "part" and x["part"] == l["part"]]) or req
+        else:
+            prim = [x for x in locs if x["role"] == "primary"]
+            owed = (req & extract_numbers(prim[0]["quote"])) if prim else set()
+            owed = owed or req
+        hit = owed & qn
+        if hit == owed:
+            continue
+        what = "%s in sections[%d]" % (l["role"], l["index"])
+        if not hit:
+            msg = "%s holds none of the required numbers %s" % (what, sorted(owed))
+            if l["role"] == "part":
+                r.warn(where, msg + " (a part may carry a non-numeric fact; confirm)")
+            elif note_ok(note):
+                r.warn(where, msg + "; accepted because of note")
+            else:
+                r.err(where, msg + "; an equivalent must fully cover the answer (or add a derivation note)")
+        elif l["role"] == "equivalent":
+            r.warn(where, "%s holds only some of the required numbers (missing %s); "
+                   "an equivalent must fully cover its answer" % (what, sorted(owed - hit)))
 
 
 # --------------------------------------------------------------- the checker
@@ -531,6 +620,8 @@ def validate(paper_d, g):
         note = (q.get("note") or "").strip() if isinstance(q.get("note"), str) else ""
         check_numbers(r, where, required, locs, note, cat)
         check_category_rules(r, where, cat, locs, paper)
+        if cat == "table_lookup":
+            check_table_row(r, where, required, locs)
         if q["paraphrased"]:
             para_cats.append(cat)
             qw = content_words(q["question"])
@@ -582,7 +673,10 @@ def validate(paper_d, g):
             cat = "followup"
             locs, required = check_followup(r, w2, t2, paper)
             note = (t2.get("note") or "").strip() if isinstance(t2.get("note"), str) else ""
+            cat = "cross_section" if any(l["role"] == "part" for l in locs) else "followup"
             check_numbers(r, w2, required, locs, note, cat)
+            wcat = cat
+            warn_collisions(r, w2, required, locs, paper, wcat)
             pool.append((w2, t2["question"]))
             if ok1 and t1["question"].strip().lower() == t2["question"].strip().lower():
                 r.err(w2, "turn2 question identical to turn1")

@@ -298,6 +298,72 @@ def run_mutations():
              lambda g: cat_q(g, "not_in_paper").update(question="Variant encoder reached points suite held-out?"), "double-check the answer is really absent", kind="warn")
 
 
+def run_review_tests():
+    import warnings
+    with open(os.path.join(HERE, "validate.py"), encoding="utf-8") as fh:
+        src = fh.read()
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        try:
+            compile(src, "validate.py", "exec")
+            ok = True
+        except Exception as e:  # DeprecationWarning/SyntaxWarning for bad escapes
+            ok = False
+            print(e)
+    check("validate.py compiles with warnings as errors (no invalid escapes)", ok)
+
+    q = lambda g, i=0: g["questions"][i]
+    # 1. equivalents and parts
+    mutation("equivalent holds none of the required numbers",
+             lambda g: q(g, 5)["gold_locations"].append(loc(PAPER, 3, "Implementation notes follow.", "equivalent")),
+             "holds none of the required numbers")
+    mutation("equivalent without numbers excused by note",
+             lambda g: (q(g, 5)["gold_locations"].append(loc(PAPER, 3, "Implementation notes follow.", "equivalent")),
+                        q(g, 5).update(note="Derived: the equivalent restates it in words.")),
+             "accepted because of note", kind="warn")
+    mutation("equivalent with weak note still errors",
+             lambda g: (q(g, 5)["gold_locations"].append(loc(PAPER, 3, "Implementation notes follow.", "equivalent")),
+                        q(g, 5).update(note="see paper")),
+             "holds none of the required numbers")
+    mutation("equivalent holds only some numbers",
+             lambda g: q(g, 5).update(required=["%s points" % val(5), "%s points" % val(6)],
+                                      gold_locations=[loc(PAPER, 1, fact(5) + "\n\n" + fact(6)),
+                                                      loc(PAPER, 3, fact(5), "equivalent")]),
+             "holds only some of the required numbers", kind="warn",
+             paper_fn=lambda p: p["sections"][3].update(text=p["sections"][3]["text"] + " " + fact(5)))
+    mutation("cross_section equivalent for the wrong part",
+             lambda g: cat_q(g, "cross_section")["gold_locations"].append(
+                 loc(PAPER, 3, "Implementation notes follow.", "equivalent", part=1)),
+             "holds none of the required numbers")
+    # 2. crowded table row
+    row = "Model = %s; Score = %s; Latency = %s; P = 1.5; R = 2.5" % (BIRDS[0], val(0), lat(0))
+
+    def crowd(p):
+        t = p["sections"][4]["text"]
+        old = "- Model = %s; Score = %s; Latency = %s" % (BIRDS[0], val(0), lat(0))
+        assert old in t
+        p["sections"][4]["text"] = t.replace(old, "- " + row)
+    mutation("table row with several other numbers",
+             lambda g: g["questions"][0]["gold_locations"][0].update(quote=row),
+             "matched column(s): ['Score']", kind="warn", paper_fn=crowd)
+    # 3. forbidden contains the required number
+    mutation("forbidden contains all required numbers",
+             lambda g: q(g, 0).update(forbidden=["It reached %s points exactly." % val(0)]),
+             "could trip it", kind="warn")
+    # 5. notes
+    mutation("note too short", lambda g: q(g, 0).update(required=["99.9 points"], note="derived"), "required number 99.9")
+    mutation("note without derivation word", lambda g: q(g, 0).update(required=["99.9 points"], note="this number looks right to me"), "required number 99.9")
+    mutation("note derived, long enough", lambda g: q(g, 0).update(required=["99.9 points"], note="Computed as the difference of two cells."),
+             "accepted as derived", kind="warn")
+    # 6. follow-up collisions
+    mutation("followup turn2 collision warning", lambda g: None, "also contain all required numbers", kind="warn",
+             paper_fn=lambda p: p["sections"][3].update(text=p["sections"][3]["text"] + " Again " + fact(10)))
+    check("followup collision warning is attributed to turn2",
+          any("f01.turn2" in w and "also contain" in w
+              for w in V.validate(_with(lambda p: p["sections"][3].update(
+                  text=p["sections"][3]["text"] + " " + fact(10))), GOOD)[1]))
+
+
 def run_equivalent_tests():
     def dup_paper(p):  # the part-2 fact is also stated in section 3
         p["sections"][3]["text"] += " " + fact(16)
@@ -346,6 +412,14 @@ def run_number_tests():
         ("cost $154 vs. $0.11", {"154", "0.11"}),
         ("\\text{0.25}", {"0.25"}),
         ("up .5 pts", {"0.5"}),
+        ("5 - 3 = 2", {"5", "3", "2"}),
+        ("accuracy 75%-5", {"75", "5"}),
+        ("score +/-2 and \u00b13", {"2", "3"}),
+        ("gap \u20135.6 points", {"-5.6"}),
+        ("range 67.5\u201381.8", {"67.5", "81.8"}),
+        ("took 1,2345 and 12,5", {"1", "2345", "12", "5"}),
+        ("gain ($-$5.6)", {"-5.6"}),
+        ("a \u2212 b = 3", {"3"}),
     ]
     for text, want in cases:
         check("numbers %-28r" % text, f(text) == want, "got %s want %s" % (sorted(f(text)), sorted(want)))
@@ -353,35 +427,53 @@ def run_number_tests():
 
 
 def run_freeze_tests():
-    with tempfile.TemporaryDirectory() as d:
-        for n in ("a.json", "b.json"):
+    ids = sorted(V.SPLITS)
+
+    def fill(d, names):
+        for n in names:
             with open(os.path.join(d, n), "w") as fh:
                 fh.write('{"n": "%s"}' % n)
+    with tempfile.TemporaryDirectory() as d:
+        fill(d, [i + ".json" for i in ids])
         check("freeze: writes manifest", FZ.main(["--dir", d]) == 0)
+        check("freeze: refuses to overwrite manifest", FZ.main(["--dir", d]) == 2)
+        check("freeze: --force re-freezes", FZ.main(["--dir", d, "--force"]) == 0)
         check("freeze: --check passes unchanged", FZ.main(["--dir", d, "--check"]) == 0)
-        with open(os.path.join(d, "a.json"), "a") as fh:
+        with open(os.path.join(d, ids[0] + ".json"), "a") as fh:
             fh.write(" ")
         check("freeze: --check catches edit", FZ.main(["--dir", d, "--check"]) == 1)
-        FZ.main(["--dir", d])
-        with open(os.path.join(d, "c.json"), "w") as fh:
-            fh.write("{}")
-        check("freeze: --check catches new file", FZ.main(["--dir", d, "--check"]) == 1)
-        os.remove(os.path.join(d, "c.json"))
-        os.remove(os.path.join(d, "b.json"))
+        FZ.main(["--dir", d, "--force"])
+        fill(d, ["notes.txt"])
+        check("freeze: --check catches uncovered non-json file", FZ.main(["--dir", d, "--check"]) == 1)
+        os.remove(os.path.join(d, "notes.txt"))
+        os.mkdir(os.path.join(d, "sub"))
+        check("freeze: --check rejects a directory", FZ.main(["--dir", d, "--check"]) == 1)
+        os.rmdir(os.path.join(d, "sub"))
+        os.remove(os.path.join(d, ids[1] + ".json"))
         check("freeze: --check catches deletion", FZ.main(["--dir", d, "--check"]) == 1)
+    with tempfile.TemporaryDirectory() as d:
+        fill(d, [i + ".json" for i in ids[:4]])
+        FZ.main(["--dir", d])
+        check("freeze: --check requires all 5 papers", FZ.main(["--dir", d, "--check"]) == 1)
+
+
+def dump(obj, path):
+    with open(path, "w") as fh:
+        json.dump(obj, fh)
 
 
 def run_cli_test():
     with tempfile.TemporaryDirectory() as d:
         pp, gp = os.path.join(d, "paper.json"), os.path.join(d, "g.json")
-        json.dump(PAPER, open(pp, "w"))
-        json.dump(GOOD, open(gp, "w"))
+        dump(PAPER, pp)
+        dump(GOOD, gp)
         check("cli: valid file exits 0", V.main(["--paper", pp, gp]) == 0)
         bad = copy.deepcopy(GOOD)
         bad["schema_version"] = 7
-        json.dump(bad, open(gp, "w"))
+        dump(bad, gp)
         check("cli: invalid file exits 1", V.main(["--paper", pp, gp]) == 1)
-        open(gp, "w").write("{not json")
+        with open(gp, "w") as fh:
+            fh.write("{not json")
         check("cli: unparsable goldens exits 1", V.main(["--paper", pp, gp]) == 1)
 
 
@@ -397,7 +489,8 @@ def run_real_papers():
             print("skip %s: missing" % pid)
             continue
         try:
-            d = json.load(open(path, encoding="utf-8"))
+            with open(path, encoding="utf-8") as fh:
+                d = json.load(fh)
             p = V.load_paper(d)
             ok = len(p.keys) == len(p.sections)
         except Exception as e:  # report, don't crash the run
@@ -420,6 +513,7 @@ if __name__ == "__main__":
     run_number_tests()
     run_mutations()
     run_equivalent_tests()
+    run_review_tests()
     run_freeze_tests()
     run_cli_test()
     run_real_papers()
