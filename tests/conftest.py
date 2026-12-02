@@ -177,7 +177,8 @@ def big_papers_dir(tmp_path_factory):
     paper = json.loads((FIX / "synth" / f"{PAPER_ID}.json").read_text())
     sents = [f"Sentence number {i} records mussel count {i * 7 + 3} at reach {i % 9}." for i in range(400)]
     rows = [f"- Station = S{i:03d}; Error (%) = {i % 10}.{(i * 3) % 10}; Effort (days) = {i + 1}.0" for i in range(250)]
-    table = "Table 7: Per-station errors on the invented long run.\n" + "\n".join(rows)
+    table = ("Table 7: Per-station errors on the invented long run.\n" + "\n".join(rows)
+             + "\nNote: errors are means of five seeds.")
     # An appendix, so it stays out of the fixed prompt and is reachable only through the tools.
     paper["sections"].append({"title": "Appendix C Long digression", "text": " ".join(sents) + "\n\n" + table,
                               "appendix": True})

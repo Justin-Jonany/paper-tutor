@@ -16,11 +16,12 @@ def test_search_finds_the_section_that_says_it(app):
     assert "Appendix B Extra results" in out.split("\n")[0]
 
 
-def test_search_returns_at_most_four_hits_with_locations(app):
-    out = app.tool_search({"query": "Quadrat"}, "main")
-    heads = re.findall(r"^\[(?:paper|notes)[^\]]*\]$", out, re.M)
-    assert 1 <= len(heads) <= 4
-    assert all("score" in h for h in heads)
+def test_search_returns_exactly_min_four_and_matches(app):
+    many = app.tool_search({"query": "Quadrat"}, "main")   # far more than four chunks mention it
+    heads = re.findall(r"^\[(?:paper|notes)[^\]]*\]$", many, re.M)
+    assert len(heads) == 4 and all("score" in h for h in heads)
+    assert len(re.findall(r"^\[(?:paper|notes)", app.tool_search({"query": "Snorkel"}, "main"), re.M)) == 1
+    assert len(re.findall(r"^\[(?:paper|notes)", app.tool_search({"query": "Snorkel flood"}, "main"), re.M)) == 2
 
 
 def test_search_scopes(app):
@@ -127,9 +128,18 @@ def test_get_table_pagination_repeats_caption_and_loses_no_row(big_app, engine):
     for part in range(1, total + 1):
         out = big_app.tool_get_table({"number": "7", "part": part}, "main")
         assert out.splitlines()[1].startswith("Table 7: Per-station errors")   # caption on every part
+        assert "Note: errors are means of five seeds." in out                  # and the footnote
         assert engine.count(out) <= 500
         rows += re.findall(r"^- Station = (S\d+);", out, re.M)
     assert rows == [f"S{i:03d}" for i in range(250)]
+
+
+def test_part_below_one_is_part_one(big_app):
+    big_app.CFG["tool_cap"] = 600
+    first = big_app.tool_read_section({"section": "Appendix C"}, "main")
+    for bad_part in (0, -3, "abc", None):
+        assert big_app.tool_read_section({"section": "Appendix C", "part": bad_part}, "main") == first
+        assert big_app.tool_get_table({"number": "7", "part": bad_part}, "main") == big_app.tool_get_table({"number": "7"}, "main")
 
 
 def test_unknown_tool_and_tool_exceptions_reach_the_model_as_text(app):

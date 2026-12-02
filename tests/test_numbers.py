@@ -44,3 +44,9 @@ def test_list_markers_and_latex_noise_are_not_claims():
 def test_sources_are_joined_across_tool_results_and_user_text():
     assert bad("7.7 and 2.7", ["tool result: 7.7", "the user typed 2.7"]) == []
     assert bad("7.7", []) == ["7.7"]
+
+
+def test_unicode_minus_counts_as_negative_on_both_sides():
+    assert bad("fell by \u22122.7") == ["\u22122.7"]            # only +2.7 is in the sources
+    assert bad("fell by -4.5", ["it dropped by \u22124.5"]) == []   # a unicode minus in the source is a negative
+    assert bad("fell by \u22124.5", ["it rose by 4.5"]) == ["\u22124.5"]

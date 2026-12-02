@@ -91,6 +91,13 @@ def test_the_page_can_send_earlier_tool_results_as_extra_sources(tutor_server, e
     assert done["unverified"] == []
 
 
+def test_extra_sources_keep_the_last_30(tutor_server, engine):
+    extra = ["early note 111.5", "second note 333.5"] + [f"filler {i}" for i in range(28)] + ["late note 222.5"]
+    engine.script(say("Numbers 111.5, 333.5 and 222.5."))
+    done = tutor_server.chat({**ask("x"), "extra_sources": extra})[1][-1]
+    assert done["unverified"] == ["111.5"]   # 31 sent, 30 kept: only the oldest fell off
+
+
 # ---- bad requests -----------------------------------------------------------
 @pytest.mark.parametrize("raw", [b"{not json", b"", b"\xff\xfe", b"{'a': 1}"])
 def test_bad_json_is_a_400_and_never_reaches_the_engine(tutor_server, engine, raw):
@@ -132,7 +139,7 @@ def test_a_foreign_host_header_is_refused(tutor_server, engine, host):
     assert tutor_server.get("/api/papers", headers={"Host": host})[0] == 403
     assert tutor_server.get("/", headers={"Host": host})[0] == 403
     status, _ = tutor_server.chat(ask("x"), headers={"Host": host})
-    assert status in (403, 404)
+    assert status == 404   # today's value (do_POST checks the host and the path together); 403 would say more, so a change should be noticed
     assert engine.chat_requests() == []
 
 
@@ -190,8 +197,8 @@ def test_engine_still_loading_is_an_error_event(tutor_server, engine):
     assert "HTTP 503" in tutor_server.chat(ask("x"))[1][-1]["message"]
 
 
-def test_engine_reset_mid_answer_is_an_error_event(tutor_server, engine):
-    engine.script(say("The answer starts here and then " * 5, die_after=6, die_mode="reset"))
+def test_engine_cut_off_inside_an_event_is_an_error_event(tutor_server, engine):
+    engine.script(say("The answer starts here and then " * 5, die_after=6, die_mode="torn"))
     events = tutor_server.chat(ask("x"))[1]
     assert tokens(events).startswith("The answer starts")
     assert events[-1]["type"] == "error" and not ev(events, "done")

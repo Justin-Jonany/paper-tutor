@@ -7,14 +7,12 @@ exactly, so token budgets can be reasoned about without a real model.
 """
 import json
 import re
-import socket
-import struct
 import threading
 import time
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-PIECE = re.compile(r"\s*\w+|\s*[^\w\s]|\s+")
+PIECE = re.compile(r"\s*\w{1,6}|\s*[^\w\s]|\s+")   # long words take several tokens, as with a real vocabulary
 
 
 @dataclass
@@ -27,7 +25,7 @@ class Turn:
     delay: float = 0.0                               # seconds before every delta
     first_delay: float = 0.0                         # seconds before the first byte
     die_after: int = None                            # stop sending after this many deltas
-    die_mode: str = "eof"                            # "eof": close politely; "reset": TCP reset
+    die_mode: str = "eof"                            # "eof": close after a whole event; "torn": close in the middle of one
     status: int = 200                                # anything else sends an error body instead
     body: str = ""                                   # error body text for status != 200
     raw: bytes = None                                # send these bytes as the whole stream instead
@@ -118,7 +116,7 @@ class FakeEngine:
 
     def prompt_tokens(self, body):
         """What a real engine would count for the request, with a little template overhead per message."""
-        n = 0
+        n = self.count(json.dumps(body["tools"])) if body.get("tools") else 0   # llama-server renders tools into the prompt
         for m in body.get("messages", []):
             n += self.count(m.get("content") or "") + 8
             for tc in m.get("tool_calls") or []:
@@ -217,8 +215,9 @@ class _Handler(BaseHTTPRequestHandler):
             self.wfile.write(b"data: [DONE]\n\n")
             self.wfile.flush()
         except _Die:
-            if turn.die_mode == "reset":   # SO_LINGER 0 turns close() into an RST
-                self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+            if turn.die_mode == "torn":   # a half-written event can never be mistaken for a clean end of stream
+                self.wfile.write(b'data: {"choices": [{"index": 0, "delta": {"content": "The ans')
+                self.wfile.flush()
             self.close_connection = True
         except (BrokenPipeError, ConnectionResetError):
             e.disconnects += 1   # the tutor closed its side: that is how Stop cancels generation

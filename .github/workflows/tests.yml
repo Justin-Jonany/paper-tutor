@@ -2,6 +2,7 @@ name: tests
 
 on:
   push:
+    branches: [main]
   pull_request:
 
 permissions:
@@ -22,6 +23,11 @@ jobs:
       - uses: astral-sh/setup-uv@v5
         with:
           enable-cache: true
+          python-version: "3.13"   # what the suite is developed on; the app itself needs >=3.10
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('uv.lock') }}
       # The suite needs no models, papers/ or personal notes: it runs on tests/fixtures and a fake engine.
       - run: uv sync --locked
       - run: uv run playwright install --with-deps chromium
