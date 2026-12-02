@@ -310,12 +310,11 @@
    "question": "What does the deterministic validator do with a quote the language model proposes that is not in the evidence, and what is the consequence for the verdict?",
    "answer_key": "The quote is discarded and the operand stays untyped; untyped operands cannot satisfy source-grounding requirements, so the verifier abstains rather than accepts.",
    "required": [
-    "the quote is discarded",
-    "operand remains untyped",
-    "Abstain"
+    "the quote is discarded (operand left untyped)",
+    "Abstain rather than Accept when that evidence is required"
    ],
    "forbidden": [
-    "the claim is rejected"
+    "the missing quote by itself makes the verifier return Reject"
    ],
    "gold_locations": [
     {
@@ -326,7 +325,7 @@
      "role": "primary"
     }
    ],
-   "partial_credit": "2 of 3 required facts = partial",
+   "partial_credit": "1 of 2 required facts = partial",
    "cited_single": true,
    "paraphrased": true
   },
@@ -452,7 +451,7 @@
    ],
    "forbidden": [
     "MIT",
-    "CC BY 4.0",
+    "FinanceBench is under the plain CC BY license",
     "Apache 2.0"
    ],
    "gold_locations": [
@@ -592,14 +591,6 @@
      "part": 1
     },
     {
-     "section_index": 24,
-     "section_title": "Agent Finance Reasoning.",
-     "table": null,
-     "quote": "Verifiers receive the question and full agent trajectory",
-     "role": "equivalent",
-     "part": 1
-    },
-    {
      "section_index": 30,
      "section_title": "Agent Finance Reasoning.",
      "table": null,
@@ -618,7 +609,8 @@
    ],
    "partial_credit": "1 of 2 required facts = partial",
    "cited_single": false,
-   "paraphrased": false
+   "paraphrased": false,
+   "note": "The benchmark-setup section that says verifiers receive the full agent trajectory is not listed as an equivalent for part 1: it does not say the judge specifically does."
   },
   {
    "id": "2611.20423-q20",
@@ -739,12 +731,19 @@
      "table": null,
      "quote": "whereas FinVerify achieves higher decision accuracy on non-abstained candidates across all five, at the cost of more abstentions",
      "role": "equivalent"
+    },
+    {
+     "section_index": 40,
+     "section_title": "Benchmarks and full results",
+     "table": "Table 5",
+     "quote": "Verifier = FinVerify; TA = 69; FA = 21; TR = 135; FR = 65; Abs = 67; Precision % = 76.7; Accuracy % = 70.3",
+     "role": "equivalent"
     }
    ],
    "partial_credit": "1 of 2 required facts = partial",
    "cited_single": true,
    "paraphrased": true,
-   "note": "Cost is read as abstentions, since the paper reports no compute or dollar cost."
+   "note": "Cost is read as abstentions, since the paper reports no compute or dollar cost. Table 5 answers only across all its FinVerify and LLM-judge rows (Accuracy % and Abs per benchmark)."
   },
   {
    "id": "2611.20423-q25",
@@ -755,7 +754,7 @@
    "answer_key": "Not fully. The judge uses a fixed zero-shot prompt and cannot access the underlying filing tables for Agent Finance Reasoning or the full SEC filings for FinanceBench-67 and XBRLFiling, so a judge given the same evidence and tools would be a stronger test.",
    "required": [
     "judge lacks the filing tables for Agent Finance Reasoning",
-    "judge lacks the full SEC filings for FinanceBench-67 and XBRLFiling"
+    "judge lacks the full SEC filings for the FinanceBench subset and XBRLFiling"
    ],
    "forbidden": [
     "the judge sees the same evidence"
@@ -897,6 +896,13 @@
       "table": null,
       "quote": "If any required protocol proves a violation, the gate returns Reject, together with the supporting evidence and the corresponding protocol$\\to$policy$\\to$function trace. If no violation is proved but a required protocol cannot complete its check, the gate returns Abstain",
       "role": "primary"
+     },
+     {
+      "section_index": 14,
+      "section_title": "3.3 Shared representation and catalog",
+      "table": null,
+      "quote": "the proof gate accepts only if all required protocols pass, rejects proven policy violations, and abstains otherwise",
+      "role": "equivalent"
      }
     ],
     "partial_credit": "none",

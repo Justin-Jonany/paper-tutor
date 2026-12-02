@@ -89,8 +89,7 @@
    "question": "How many points did Gemini 3 Flash gain on PublicHealthQA retrieval when its reasoning effort was set to low?",
    "answer_key": "Gemini 3 Flash improved by +17.0 points on PublicHealthQA, from 49.0 at default effort to 66.0 with reasoning_effort=low.",
    "required": [
-    "+17.0",
-    "from 49.0 to 66.0"
+    "+17.0"
    ],
    "forbidden": [
     "+6.3 (AILAStatutes change)",
@@ -106,7 +105,7 @@
      "role": "primary"
     }
    ],
-   "partial_credit": "Only the +17.0 delta without the before/after scores = partial",
+   "partial_credit": "none",
    "cited_single": true,
    "paraphrased": false
   },
@@ -484,8 +483,8 @@
     "4 specific statutes"
    ],
    "forbidden": [
-    "Pro returned 4 documents",
-    "gold set of 14 statutes"
+    "Pro returned fewer documents than the gold set",
+    "gold set larger than Pro's output"
    ],
    "gold_locations": [
     {
@@ -568,7 +567,7 @@
    ],
    "forbidden": [
     "Pro predicted correctly",
-    "Flash 85.2 and Pro 84.1",
+    "the two classification scores swapped between Pro and Flash",
     "81.9 or 82.9 (other models' classification scores)"
    ],
    "gold_locations": [
@@ -578,14 +577,6 @@
      "table": null,
      "quote": "Pro prediction: lost_or_stolen_card Incorrect (gold: card_arrival) Flash prediction: card_arrival Correct",
      "role": "part",
-     "part": 1
-    },
-    {
-     "section_index": 74,
-     "section_title": "Banking77: Flash succeeds where Pro over-interprets.",
-     "table": null,
-     "quote": "Flash correctly predicts card_arrival for “How do I locate my card?” while Pro predicts lost_or_stolen_card",
-     "role": "equivalent",
      "part": 1
     },
     {
@@ -603,28 +594,12 @@
      "quote": "Category = Classification (8); Gemini 3.1 Pro = 85.2; Gemini 3 Flash = 84.1; Best Emb. = 90.8; Best Model = SFR-2",
      "role": "equivalent",
      "part": 2
-    },
-    {
-     "section_index": 40,
-     "section_title": "B.2 Full Per-Category Rankings",
-     "table": "Table 5",
-     "quote": "Rank = 1; Model = Gemini 3.1 Pro; Type = LLM; Cls (8) = 85.2; Clust (9) = 66.6; STS (10) = 88.5; PairCls (4) = 83.2; Retr (6) = 64.5; Overall = 77.6",
-     "role": "equivalent",
-     "part": 2
-    },
-    {
-     "section_index": 42,
-     "section_title": "B.4 Full Per-Task Scores for All Models",
-     "table": "Table 7",
-     "quote": "Model = Gemini 3.1 Pro; AmazonCF = 84.8; Banking77 = 85.0; IMDB = 98.0; MTOPDomain = 95.5; MassiveIntent = 84.9; MassiveScenario = 79.4; ToxicConvs = 89.6; TweetSent = 64.2; Mean = 85.2",
-     "role": "equivalent",
-     "part": 2
     }
    ],
    "partial_credit": "2 of 3 required facts = partial",
    "cited_single": false,
    "paraphrased": false,
-   "note": "The Table 5 and Table 7 equivalents quote only the Pro row; the Gemini 3 Flash classification score (84.1) is in another row of the same whole table."
+   "note": "Part 1 is also stated in the later qualitative-analysis discussion of this example, which carries no numbers."
   },
   {
    "id": "2608.12875-q19",
@@ -807,7 +782,7 @@
    "answer_key": "Partly: the corpus-in-context protocol places whole corpora of only 82-415 documents in the prompt, feasible only at small scale; production corpora need an indexed first stage, so the setup flatters the LLM.",
    "required": [
     "corpora of only 82–415 documents are placed entirely in the prompt",
-    "this is only feasible at small scale; production needs an indexed first stage"
+    "this is only feasible at small scale; production-scale corpora cannot be placed in the prompt (an indexed first stage is needed)"
    ],
    "forbidden": [
     "the LLM was given fewer documents than the embeddings",
@@ -836,7 +811,7 @@
      "role": "equivalent"
     }
    ],
-   "partial_credit": "1 of 2 required facts = partial",
+   "partial_credit": "1 of 2 required facts = partial; mentioning the indexed first stage is not needed for full credit",
    "cited_single": true,
    "paraphrased": true
   }

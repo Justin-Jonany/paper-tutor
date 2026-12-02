@@ -346,7 +346,7 @@
    "question": "Why weren't all six judges used in the higher-temperature runs?",
    "answer_key": "GPT-5.2 and Gemini-2.5-Pro are reasoning models whose public APIs do not expose a temperature parameter, so only the other four judges were run at the two higher sampling temperatures.",
    "required": [
-    "GPT-5.2 and Gemini-2.5-Pro were not run at the higher temperatures",
+    "the two reasoning models were excluded (naming them is optional)",
     "their public APIs do not expose a temperature parameter"
    ],
    "forbidden": [
@@ -360,6 +360,13 @@
      "table": null,
      "quote": "GPT-5.2 and Gemini-2.5-Pro are excluded because their public APIs do not expose a temperature parameter",
      "role": "primary"
+    },
+    {
+     "section_index": 13,
+     "section_title": "4.3 Prompt Formats",
+     "table": null,
+     "quote": "reasoning models excluded as public API does not support the temperature parameter",
+     "role": "equivalent"
     }
    ],
    "partial_credit": "1 of 2 required facts = partial",
@@ -486,7 +493,8 @@
    "question": "On MT-Bench at temperature 0, how large is the capability gap for Claude-Sonnet-4.6 with the chain-of-thought XML prompt, and what ceiling is it measured against?",
    "answer_key": "The ceiling is 1 - phi/2 = 99.0% (flip rate 2.0%), and the capability gap, the ceiling minus observed accuracy of 67.9%, is 31.1 points.",
    "required": [
-    "ceiling 99.0%",
+    "ceiling is 1 − φ/2, i.e. 99.0%",
+    "flip rate 2.0% and accuracy 67.9%",
     "capability gap 31.1 points"
    ],
    "forbidden": [
@@ -577,7 +585,7 @@
    "forbidden": [
     "average of scores",
     "weighted sum",
-    "34.8% under Direct"
+    "consistency rises under FLASK"
    ],
    "gold_locations": [
     {

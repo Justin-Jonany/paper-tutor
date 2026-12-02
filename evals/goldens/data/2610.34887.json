@@ -593,14 +593,6 @@
      "part": 1
     },
     {
-     "section_index": 43,
-     "section_title": "Runs and statistics.",
-     "table": null,
-     "quote": "Wilson intervals ignore clustering within questions",
-     "role": "equivalent",
-     "part": 1
-    },
-    {
      "section_index": 72,
      "section_title": "Appendix H Additional Results",
      "table": null,
@@ -704,8 +696,8 @@
     "67.5–81.8%"
    ],
    "forbidden": [
-    "67.5-81.8% of all claims",
-    "about 91%"
+    "about 91% (value pass rate on group claims)",
+    "86% (share of expert-sampled failing claims)"
    ],
    "gold_locations": [
     {

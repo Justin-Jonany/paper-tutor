@@ -304,7 +304,7 @@
      "section_index": 7,
      "section_title": "3.2.1. RQ1: Retrieval Effectiveness",
      "table": null,
-     "quote": "a passage starting at the earliest occurrence of a non-stopword sub-query term (Overlap), capturing evidence deeper in documents",
+     "quote": "using either the leading tokens (Lead) or a passage starting at the earliest occurrence of a non-stopword sub-query term (Overlap), capturing evidence deeper in documents",
      "role": "equivalent"
     }
    ],
@@ -823,7 +823,8 @@
      }
     ],
     "partial_credit": "2 of 2 required facts = full; 1 of 2 = partial",
-    "cited_single": true
+    "cited_single": true,
+    "note": "Derived: the table gives 8,706 ms, which rounds to the prose figure of 8.7 seconds."
    }
   },
   {
