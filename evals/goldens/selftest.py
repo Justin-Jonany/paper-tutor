@@ -365,8 +365,8 @@ def run_review_tests():
 
 
 def run_equivalent_tests():
-    def dup_paper(p):  # the part-2 fact is also stated in section 3
-        p["sections"][3]["text"] += " " + fact(16)
+    def dup_paper(p):  # the part-2 fact is also stated in section 6, a third top-level section
+        p["sections"][6]["text"] += " " + fact(16)
     g = copy.deepcopy(GOOD)
     q = cat_q(g, "cross_section")
     errs, warns = V.validate(_with(dup_paper), g)
@@ -374,14 +374,14 @@ def run_equivalent_tests():
           any("of part 2" in w for w in warns) and not errs, str((errs, warns)))
     for q in g["questions"]:
         if q["category"] == "cross_section":
-            q["gold_locations"].append(loc(PAPER, 3, fact(16), "equivalent", part=2))
+            q["gold_locations"].append(loc(PAPER, 6, fact(16), "equivalent", part=2))
     errs, warns = V.validate(_with(dup_paper), g)
     check("cross_section: listed equivalent is valid and silences warning", not errs and not warns, str((errs, warns)))
     # follow-up turn2 may use the parts scheme, with an equivalent
     g = copy.deepcopy(GOOD)
     g["followups"][0]["turn2"].update(
         gold_locations=[loc(PAPER, 2, fact(10), "part", part=1), loc(PAPER, 4, fact(16), "part", part=2),
-                        loc(PAPER, 3, fact(16), "equivalent", part=2)],
+                        loc(PAPER, 6, fact(16), "equivalent", part=2)],
         cited_single=False, required=["%s points" % val(10), "%s points" % val(16)])
     errs, _ = V.validate(_with(dup_paper), g)
     check("followup turn2: parts scheme with equivalent is valid", not errs, str(errs))
@@ -431,8 +431,22 @@ def run_equivalent_tests():
     c = V.collision_numbers
     check("collision: bare year ignored", c("published in 2024") == set())
     check("collision: year with decimals kept", c("2024.5 points") == {"2024.5"})
-    check("collision: model-name digits ignored", c("GPT-5.5 was best") == set() and c("Qwen3 was best") == set())
-    check("collision: other numbers kept next to a model name", c("GPT-5.5 scored 73.2%") == {"73.2"})
+    check("collision: model-name digits ignored", c("Sensor-5.5 was best") == set() and c("Zeta3 was best") == set())
+    check("collision: other numbers kept next to a model name", c("Sensor-5.5 scored 61.4%") == {"61.4"})
+    # an equivalent can make one top-level section cover every part
+    def with_equiv(sec, extra_text=None):
+        g = copy.deepcopy(GOOD)
+        cat_q(g, "cross_section")["gold_locations"].append(loc(PAPER, sec, fact(15), "equivalent", part=1))
+        p = _with(lambda p: p["sections"][sec].update(text=p["sections"][sec]["text"] + " " + fact(15)))
+        return V.validate(p, g)
+    one_section = "covers every part"
+    errs, warns = with_equiv(4)  # same top-level section as part 2 (section 4)
+    check("cross_section: equivalent in a part's section -> one section answers it",
+          any(one_section in e for e in errs), str((errs, warns)))
+    errs, warns = with_equiv(6)  # a third section
+    check("cross_section: equivalent in a third section is fine", not any(one_section in e for e in errs), str(errs))
+    errs, _ = V.validate(PAPER, GOOD)
+    check("cross_section: baseline has 0 errors", not errs, str(errs))
 
 
 def _with(fn):
@@ -444,24 +458,24 @@ def _with(fn):
 def run_number_tests():
     f = V.extract_numbers
     cases = [
-        ("1,431 $\\times$ more", {"1431"}),
-        ("Delta = $-$ 5.6", {"-5.6"}),
-        ("drop of −5.6 points", {"-5.6"}),
-        ("($+$8.5)", {"8.5"}),
-        ("$73.2\\%$ to $81.0\\%$", {"73.2", "81.0"}),
-        ("67.5–81.8%", {"67.5", "81.8"}),
-        ("GPT-5.4 Mini", {"5.4"}),
+        ("2,718 $\\times$ more", {"2718"}),
+        ("Delta = $-$ 4.2", {"-4.2"}),
+        ("drop of −4.2 points", {"-4.2"}),
+        ("($+$3.7)", {"3.7"}),
+        ("$61.4\\%$ to $88.3\\%$", {"61.4", "88.3"}),
+        ("12.5–47.3%", {"12.5", "47.3"}),
+        ("RX-200 Mini", {"200"}),
         ("10-20 items", {"10", "20"}),
-        ("cost $154 vs. $0.11", {"154", "0.11"}),
+        ("cost $263 vs. $0.07", {"263", "0.07"}),
         ("\\text{0.25}", {"0.25"}),
         ("up .5 pts", {"0.5"}),
         ("5 - 3 = 2", {"5", "3", "2"}),
         ("accuracy 75%-5", {"75", "5"}),
         ("score +/-2 and \u00b13", {"2", "3"}),
-        ("gap \u20135.6 points", {"-5.6"}),
-        ("range 67.5\u201381.8", {"67.5", "81.8"}),
+        ("gap \u20134.2 points", {"-4.2"}),
+        ("range 12.5\u201347.3", {"12.5", "47.3"}),
         ("took 1,2345 and 12,5", {"1", "2345", "12", "5"}),
-        ("gain ($-$5.6)", {"-5.6"}),
+        ("gain ($-$4.2)", {"-4.2"}),
         ("a \u2212 b = 3", {"3"}),
     ]
     for text, want in cases:
@@ -498,6 +512,17 @@ def run_freeze_tests():
         fill(d, [i + ".json" for i in ids[:4]])
         FZ.main(["--dir", d])
         check("freeze: --check requires all 5 papers", FZ.main(["--dir", d, "--check"]) == 1)
+    with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as outside:
+        fill(d, [i + ".json" for i in ids])
+        target = os.path.join(outside, "target.txt")
+        os.symlink(target, os.path.join(d, FZ.MANIFEST))
+        check("freeze: write refuses a symlinked manifest", FZ.main(["--dir", d, "--force"]) == 1)
+        check("freeze: symlink target not created by write", not os.path.exists(target))
+        with open(target, "w") as fh:
+            fh.write("untouched")
+        check("freeze: --check refuses a symlinked manifest", FZ.main(["--dir", d, "--check"]) == 1)
+        check("freeze: write over existing symlink target leaves it unchanged",
+              FZ.main(["--dir", d, "--force"]) == 1 and open(target).read() == "untouched")
 
 
 def dump(obj, path):
