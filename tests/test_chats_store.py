@@ -66,6 +66,24 @@ def test_a_corrupt_file_is_moved_aside_and_a_fresh_one_started(tmp_path, damage)
     s.close()
 
 
+def test_a_locked_healthy_file_is_not_moved_aside(tmp_path, monkeypatch):
+    chats.ChatStore(tmp_path).close()
+    path = tmp_path / "chats.db"
+    inode = path.stat().st_ino
+    holder = sqlite3.connect(str(path), isolation_level=None)
+    holder.execute("PRAGMA locking_mode=EXCLUSIVE")
+    holder.execute("BEGIN EXCLUSIVE")
+    holder.execute("CREATE TABLE IF NOT EXISTS held (x)")
+    monkeypatch.setattr(chats, "BUSY_TIMEOUT", 0.2)
+    try:
+        with pytest.raises(chats.Unusable):
+            chats.ChatStore(tmp_path)
+    finally:
+        holder.close()
+    assert not list(tmp_path.glob("chats.db.corrupt-*"))
+    assert path.stat().st_ino == inode
+
+
 def test_two_corrupt_files_in_one_second_do_not_overwrite_each_other(tmp_path):
     for n in range(2):
         (tmp_path / "chats.db").write_bytes(b"junk %d" % n * 100)
