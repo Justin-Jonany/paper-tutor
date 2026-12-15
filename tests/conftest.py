@@ -1,5 +1,5 @@
-"""Shared fixtures. Nothing here touches the real papers/, models or the
-personal profile files: every test runs on tests/fixtures and a fake engine."""
+"""Shared fixtures. Nothing here touches the real papers/, models or notes:
+every test runs on tests/fixtures and a fake engine."""
 import http.client
 import json
 import shutil
