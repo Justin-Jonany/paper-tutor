@@ -6,7 +6,7 @@ import time
 
 import pytest
 
-from conftest import ask, ev
+from conftest import PAPER_ID, ask, ev
 from fake_engine import Turn, say
 
 
@@ -38,12 +38,15 @@ def test_page_and_assets_are_served(tutor_server):
     assert tutor_server.get("/nope.html")[0] == 404
 
 
-def test_papers_endpoint_reports_what_exists(tutor_server):
+def test_papers_endpoint_lists_the_library(tutor_server):
     status, body = tutor_server.get("/api/papers")
-    papers = {p["key"]: p for p in json.loads(body)}
-    assert status == 200 and set(papers) == {"main", "soars", "numtrace"}
-    assert papers["main"]["paper_json"] is True and papers["soars"]["paper_json"] is False
-    files = {f["name"]: f["status"] for f in papers["main"]["files"]}
+    papers = {p["id"]: p for p in json.loads(body)}
+    assert status == 200 and set(papers) == {PAPER_ID}
+    p = papers[PAPER_ID]
+    assert p["state"] == "ready" and p["title"] == "Quadrat: Estimating Mussel Density With Few Plots"
+    assert p["pages"] == 4 and p["low_quality"] is False and p["flagged_pages"] == 0 and p["error"] is None
+    assert p["source"] == "upload" and p["added"] and "progress" in p
+    files = {f["name"]: f["status"] for f in p["files"]}
     assert files["system.md"] == "ok" and files["profile.md"] == "missing" and files["main/map.md"] == "ok"
 
 
@@ -113,15 +116,18 @@ def test_bad_json_is_a_400_and_never_reaches_the_engine(tutor_server, engine, ra
 @pytest.mark.parametrize("payload, message", [
     ([], "bad request"),
     ("hello", "bad request"),
-    ({"paper": "main"}, "bad request"),
-    ({"paper": "main", "messages": "hi"}, "bad request"),
-    ({"paper": "main", "messages": [{"role": "user", "content": 5}]}, "every message needs a text"),
-    ({"paper": "main", "messages": [None]}, "every message needs a text"),
+    ({"paper": PAPER_ID}, "bad request"),
+    ({"paper": PAPER_ID, "messages": "hi"}, "bad request"),
+    ({"messages": [{"role": "user", "content": "x"}]}, "bad request"),
+    ({"paper": 5, "messages": [{"role": "user", "content": "x"}]}, "bad request"),
+    ({"paper": PAPER_ID, "messages": [{"role": "user", "content": 5}]}, "every message needs a text"),
+    ({"paper": PAPER_ID, "messages": [None]}, "every message needs a text"),
     ({"paper": "nope", "messages": [{"role": "user", "content": "x"}]}, "unknown paper"),
-    ({"paper": "main", "messages": []}, "last message must be from the user"),
-    ({"paper": "main", "messages": [{"role": "user", "content": "x"}, {"role": "assistant", "content": "y"}]},
+    ({"paper": "main", "messages": [{"role": "user", "content": "x"}]}, "unknown paper"),   # the old key is gone
+    ({"paper": "../tutor", "messages": [{"role": "user", "content": "x"}]}, "unknown paper"),
+    ({"paper": PAPER_ID, "messages": []}, "last message must be from the user"),
+    ({"paper": PAPER_ID, "messages": [{"role": "user", "content": "x"}, {"role": "assistant", "content": "y"}]},
      "last message must be from the user"),
-    ({"paper": "soars", "messages": [{"role": "user", "content": "x"}]}, "paper JSON missing"),
 ])
 def test_bad_chat_payloads_are_reported_as_an_error_event(tutor_server, engine, payload, message):
     status, events = tutor_server.chat(payload)
@@ -159,9 +165,19 @@ def test_a_foreign_origin_cannot_post_a_chat(tutor_server, engine, origin):
     assert engine.chat_requests() == []
 
 
-@pytest.mark.parametrize("origin", ["http://localhost:8765", "http://127.0.0.1:3000"])
-def test_a_local_origin_may_post_a_chat(tutor_server, origin):
+@pytest.mark.parametrize("host", ["localhost", "127.0.0.1"])
+def test_the_servers_own_origin_may_post_a_chat(tutor_server, host):
+    origin = f"http://{host}:{tutor_server.port}"
     assert tutor_server.chat(ask("x"), headers={"Origin": origin})[1][-1]["type"] == "done"
+
+
+@pytest.mark.parametrize("origin", ["http://localhost:8765", "http://127.0.0.1:3000", "http://localhost", "http://127.0.0.1"])
+def test_another_local_origin_cannot_post_a_chat(tutor_server, engine, origin):
+    # a page served by another program on this machine is as foreign as any website (8765 is not this test server's port)
+    assert tutor_server.port != 8765
+    status, body = tutor_server.chat(ask("x"), headers={"Origin": origin})
+    assert status == 403 and body == {"error": "bad origin"}
+    assert engine.chat_requests() == []
 
 
 # ---- path traversal ---------------------------------------------------------

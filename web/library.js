@@ -1,0 +1,191 @@
+// The library panel: the list of papers with their state, adding (PDF files, arXiv ids) and deleting.
+// Everything that came from a file name, a title or a server message goes in as text, never as markup.
+import { $, h } from "./util.js";
+
+const UPLOADS_AT_ONCE = 3;
+const POLL_MS = 1500;
+const ARXIV_URL = /^https?:\/\/(?:www\.|export\.)?arxiv\.org\/(?:abs|pdf|html)\/(.+?)\/?$/i;
+
+// "arXiv:2401.00001v2", "https://arxiv.org/abs/2401.00001", "2401.00001.pdf" -> the bare id; duplicates dropped.
+export function arxivIds(text) {
+  const out = [];
+  for (let t of String(text).split(/[\s,;]+/)) {
+    t = t.replace(/[?#].*$/, "");
+    const m = ARXIV_URL.exec(t);
+    if (m) t = m[1];
+    t = t.replace(/^arxiv:/i, "").replace(/\.pdf$/i, "");
+    if (t && !out.includes(t)) out.push(t);
+  }
+  return out;
+}
+
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+
+export function createLibrary({ onOpen, onPapers, onRemoved }) {
+  let papers = [], shown = "", selected = null, confirming = null, timer = 0, refreshTimer = 0, loaded = false;
+
+  // ---- the list --------------------------------------------------------------
+  async function refresh() {
+    clearTimeout(timer);
+    let list;
+    try {
+      const r = await fetch("/api/papers");
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      list = await r.json();
+    } catch (e) {
+      $("libnote").textContent = "Could not reach the server: " + e.message;
+      timer = setTimeout(refresh, 3000);
+      return papers;
+    }
+    papers = list;
+    loaded = true;
+    draw();
+    onPapers(papers);
+    if (papers.some((p) => p.state === "queued" || p.state === "parsing")) timer = setTimeout(refresh, POLL_MS);
+    return papers;
+  }
+  const soon = () => { clearTimeout(refreshTimer); refreshTimer = setTimeout(refresh, 150); };
+
+  function row(p) {
+    const stateText = { queued: "Queued", parsing: "Reading the PDF", ready: "Ready", failed: "Could not be read" }[p.state] || p.state;
+    const info = h("span", { class: "pmeta" }, h("span", { class: "pstate", text: stateText }));
+    if (p.state === "ready" && p.pages) info.append(h("span", { text: " · " + plural(p.pages, "page", "pages") }));
+    const open = h("button", { type: "button", class: "open", onclick: () => select(p.id, true) },
+      h("span", { class: "ptitle", text: p.title || p.id }), info);
+    if (p.state === "parsing" && p.progress && p.progress.total) {
+      const { done, total } = p.progress;
+      open.append(h("span", { class: "bar" }, h("i", { style: `width:${Math.min(100, (done / total) * 100).toFixed(1)}%` })),
+        h("span", { class: "pprog", text: `${done} of ${plural(total, "page", "pages")}` }));
+    }
+    if (p.state === "failed") open.append(h("span", { class: "perr", text: p.error || "Unknown error" }));
+    if (p.low_quality) open.append(h("span", { class: "badge", text: "low-quality text" }));
+    if (p.flagged_pages > 0) open.append(h("span", { class: "pnote", text: `${plural(p.flagged_pages, "page needs", "pages need")} a better parser` }));
+    const li = h("li", { class: "paper", "data-id": p.id, "data-state": p.state, ...(p.id === selected ? { "aria-current": "true" } : {}) }, open);
+    if (confirming === p.id) {
+      li.append(h("div", { class: "confirm", role: "alertdialog", "aria-label": "Confirm delete" },
+        h("span", { text: "Delete this paper and its files from the library?" }),
+        h("button", { type: "button", class: "danger", text: "Delete", onclick: () => remove(p) }),
+        h("button", { type: "button", text: "Cancel", onclick: () => { confirming = null; draw(); } })));
+    } else {
+      li.append(h("button", { type: "button", class: "del", title: "Delete from the library", "aria-label": "Delete " + (p.title || p.id),
+        onclick: () => { confirming = p.id; draw(); } }, "×"));
+    }
+    return li;
+  }
+
+  function draw(force) {
+    // Before the unchanged-list return: a poll that succeeds must also clear "Could not reach the server".
+    $("libnote").textContent = loaded && !papers.length ? "No papers yet. Drop PDF files here or add arXiv ids." : "";
+    const sig = JSON.stringify([papers, selected, confirming]);
+    if (sig === shown && !force) return;
+    shown = sig;
+    const list = $("papers");
+    const keep = document.activeElement?.closest?.("#papers li")?.dataset.id;
+    list.replaceChildren(...papers.map(row));
+    if (keep) list.querySelector(`li[data-id="${CSS.escape(keep)}"] button`)?.focus();
+  }
+
+  function select(id, userAction) {
+    selected = id;
+    draw();
+    if (userAction) onOpen(papers.find((p) => p.id === id));
+  }
+
+  async function remove(p) {
+    confirming = null;
+    try {
+      const r = await fetch("/api/papers/" + encodeURIComponent(p.id), { method: "DELETE" });
+      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || "HTTP " + r.status);
+      if (selected === p.id) selected = null;
+      onRemoved(p.id);
+    } catch (e) {
+      line(`${p.title || p.id}: could not delete: ${e.message}`, "err");
+    }
+    await refresh();
+  }
+
+  // ---- result lines: one per file or id -------------------------------------------
+  function line(text, kind) {
+    const li = h("li", { class: kind, text });
+    $("results").append(li);
+    $("clear-results").hidden = false;
+    return (t, k) => { li.textContent = t; li.className = k; };
+  }
+  $("clear-results").addEventListener("click", () => { $("results").replaceChildren(); $("clear-results").hidden = true; });
+
+  async function upload(file) {
+    const set = line(`${file.name}: uploading...`, "info");
+    try {
+      const r = await fetch("/api/papers?name=" + encodeURIComponent(file.name), {
+        method: "POST", headers: { "Content-Type": "application/pdf" }, body: file });
+      const body = await r.json().catch(() => ({}));
+      if (r.status === 201) set(`${file.name}: added`, "ok");
+      else if (r.status === 200) set(`${file.name}: already in the library`, "info");
+      else set(`${file.name}: ${body.error || "HTTP " + r.status}`, "err");
+    } catch (e) {
+      set(`${file.name}: could not be sent (${e.message})`, "err");
+    }
+    soon();
+  }
+
+  async function addFiles(files) {
+    const queue = [...files];
+    const worker = async () => { while (queue.length) await upload(queue.shift()); };
+    await Promise.all(Array.from({ length: Math.min(UPLOADS_AT_ONCE, queue.length) }, worker));
+    await refresh();
+  }
+
+  async function addArxiv(text) {
+    const ids = arxivIds(text);
+    if (!ids.length) return false;
+    const todo = [];
+    for (const id of ids) {
+      if (papers.some((p) => p.id === id)) line(`${id}: already in the library`, "info");
+      else todo.push(id);
+    }
+    for (let i = 0; i < todo.length; i += 20) {   // the server takes at most 20 ids per request
+      const batch = todo.slice(i, i + 20);
+      const sets = new Map(batch.map((id) => [id, line(`${id}: downloading...`, "info")]));
+      try {
+        const r = await fetch("/api/papers/arxiv", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ids: batch }) });
+        const body = await r.json().catch(() => ({}));
+        if (!r.ok || !Array.isArray(body.results)) throw new Error(body.error || "HTTP " + r.status);
+        for (const res of body.results) {
+          const set = sets.get(res.id);
+          if (!set) continue;
+          sets.delete(res.id);
+          if (res.error) set(`${res.id}: ${res.error}`, "err");
+          else if (res.added?.duplicate) set(`${res.id}: already in the library`, "info");
+          else set(`${res.id}: added`, "ok");
+        }
+        for (const [id, set] of sets) set(`${id}: no answer from the server`, "err");
+      } catch (e) {
+        for (const [id, set] of sets) set(`${id}: ${e.message}`, "err");
+      }
+    }
+    await refresh();
+    return true;
+  }
+
+  // ---- wiring ---------------------------------------------------------------------
+  const lib = $("library");
+  const hasFiles = (e) => [...(e.dataTransfer?.types || [])].includes("Files");
+  let depth = 0;
+  lib.addEventListener("dragenter", (e) => { if (hasFiles(e)) { e.preventDefault(); depth++; lib.classList.add("dragging"); } });
+  lib.addEventListener("dragover", (e) => { if (hasFiles(e)) e.preventDefault(); });
+  lib.addEventListener("dragleave", () => { if (--depth <= 0) { depth = 0; lib.classList.remove("dragging"); } });
+  lib.addEventListener("drop", (e) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    depth = 0; lib.classList.remove("dragging");
+    addFiles(e.dataTransfer.files);
+  });
+  $("pick").addEventListener("click", () => $("file").click());
+  $("file").addEventListener("change", () => { const f = [...$("file").files]; $("file").value = ""; addFiles(f); });
+  $("arxiv-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (await addArxiv($("arxiv-ids").value)) $("arxiv-ids").value = "";
+  });
+
+  return { refresh, select, get papers() { return papers; }, get loaded() { return loaded; } };
+}

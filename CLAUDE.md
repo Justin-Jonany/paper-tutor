@@ -1,18 +1,20 @@
 # paper-tutor project map
 
-paper-tutor is a local, offline research-paper reader: a PDF viewer beside a chat, several local models served by `llama-server` (llama.cpp), and cited answers checked against the paper. Personal project, private repo. Status: Phase 0: test foundation (#1), goldens (#2) and this cleanup are open PRs; nothing else of the new plan is built.
+paper-tutor is a local, offline research-paper reader: a PDF viewer beside a chat, several local models served by `llama-server` (llama.cpp), and cited answers checked against the paper. Personal project, private repo. Status: Phase 0: test foundation (#1), goldens (#2) and this cleanup are open PRs. The reader work is on the `reader` branch: the PDF parser (`pdfparse.py`), the paper library (`library.py`) and its server endpoints, and the web side: the PDF viewer, the library panel and the three-area layout.
 
 ## Where code lives
 
-- `tutor.py` (~950 lines, Python standard library only): the HTTP server and everything behind it: settings (`CFG`, the notes lists `ALWAYS` and `PAPERS`), engine access, the fixed prompt and its token budget (`build_fixed`), the BM25 search index, the tools (`search`, `read_section`, `get_table`), the number check, the chat turn (`chat_turn`) and the request handler.
-- `ingest.py`: converts arXiv HTML (`papers/<id>.html`) into `papers/<id>.json` for `tutor.py`; downloads the HTML first when given an id.
-- `start.sh`: starts `llama-server` on a Qwen model plus `tutor.py` and opens the browser.
-- `web/`: the single page (`index.html`, `app.js`); `web/vendor/` is third-party code.
+- `tutor.py` (~1100 lines): the HTTP server and everything behind it: settings (`CFG`, the notes: `ALWAYS` and the per-paper `NOTES`, empty), engine access, the fixed prompt and its token budget (`build_fixed`), the BM25 search index, the tools (`search`, `read_section`, `get_table`), the number check, the chat turn (`chat_turn`), the library endpoints (`/api/papers...`) and the request handler. Its papers are the `ready` ones in the library, addressed by id.
+- `library.py`: the paper library, one package per paper in `<DATA_DIR>/library/<id>/` (`paper.pdf`, `meta.json`, `blocks.json`, `figures/`); adds PDFs and arXiv ids, parses them one at a time on a worker thread (each in a child process running `pdfparse.py`, with a time limit and an owner lock on `<library>/.lock`), and turns `blocks.json` into the sections and chunks `tutor.py` reads (`load_paper`). CLI: `uv run python library.py add papers/*.pdf`, `uv run python library.py list`.
+- `pdfparse.py`: the fast parser (PyMuPDF, rules only): a PDF into `blocks.json` plus figure and table crops. `evals/parse_quality.py` measures it against the arXiv-HTML reference.
+- `ingest.py`: converts arXiv HTML (`papers/<id>.html`) into `papers/<id>.json`; a developer tool for the parse-quality reference, no longer read by the app.
+- `start.sh`: starts `llama-server` on a Qwen model plus `tutor.py` (through `uv`, so PyMuPDF is there) and opens the browser.
+- `web/`: the single page, plain HTML, CSS and ES modules with no build step. `index.html` (layout and the strict Content-Security-Policy), `style.css`, and modules by area: `app.js` (wiring), `layout.js` (three areas, dividers, collapse), `library.js` (the paper list, adding, deleting), `viewer.js` (PDF.js viewer), `chat.js` (rendering, streaming, one conversation per paper) with `composer.js` (the typing box), `util.js`. Text from papers, titles, file names and the model is only ever inserted as text or through the sanitiser.
+- `web/vendor/`: third-party code. `web/vendor/pdfjs/` is PDF.js (`pdfjs-dist`), loaded from the page's own origin with no network; `web/vendor/pdfjs/README.md` records the version, tarball URL, integrity hash and how to update it (download, check the hash, copy the same files, run `tests/test_e2e_viewer.py`).
 - `context/system.md`: the shared tutor instructions, always loaded.
-- `checks/questions.json`: a held-out question set. Do not use it in prompts or tuning.
 - `tests/`: pytest + Playwright suite on a fake engine and fixtures (`tests/fixtures/`); it needs no models, papers or personal files.
 - `.github/workflows/tests.yml`: the definition of the checks. GitHub Actions is off for this repo, so nothing runs it; see Checks.
-- `papers/`, `models/`, `logs/`, `data/` are git-ignored local folders (`data/` is reserved for saved chats and is not read yet). The goldens live on the `goldens` branch (PR #2) until it is merged.
+- `papers/`, `models/`, `logs/`, `data/` are git-ignored local folders. `papers/` is the developer's stash of test PDFs and arXiv-HTML reference files; the app does not read it. `data/` holds the library (`data/library/`) and later the saved chats. The goldens live on the `goldens` branch (PR #2) until it is merged.
 
 ## Which doc to open
 
@@ -22,7 +24,7 @@ paper-tutor is a local, offline research-paper reader: a PDF viewer beside a cha
 ## Reading rules
 
 - Start from this map and `DECISIONS.md`.
-- `tutor.py` is ~950 lines: grep, then read line ranges.
+- `tutor.py` is ~1100 lines and `pdfparse.py` ~1300: grep, then read line ranges.
 - Don't search inside `web/vendor/`.
 
 ## Keeping the map true

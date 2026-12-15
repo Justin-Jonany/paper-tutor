@@ -111,7 +111,7 @@ def test_table_numbers_unique_and_resolve(paper, app):
             if (m := re.match(r"Table (\S+?):", b))]
     assert sorted(nums) == ["1", "2", "B.1"]
     for n in nums:
-        out = app.tool_get_table({"number": n}, "main")
+        out = app.tool_get_table({"number": n}, PAPER_ID)
         assert f"Table {n}:" in out and "not found" not in out
 
 

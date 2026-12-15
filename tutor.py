@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Local paper tutor: a small web app in front of an OpenAI-compatible engine
-(llama-server). Python standard library only; nothing is fetched from outside.
+(llama-server). Its papers are the ready ones in the library (library.py, which
+needs PyMuPDF; the rest is standard library). The only outside request is an
+arXiv download the user asks for.
 
     python3 tutor.py --engine http://127.0.0.1:8080 --port 8765
 
@@ -23,6 +25,8 @@ from decimal import Decimal, InvalidOperation
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import library
+
 HERE = Path(__file__).parent
 
 # ---- settings ---------------------------------------------------------------
@@ -31,8 +35,7 @@ HERE = Path(__file__).parent
 CFG = {
     "engine": "http://127.0.0.1:8080",
     "context_dir": HERE / "context",
-    "papers_dir": Path(os.environ.get("PAPERS_DIR") or HERE / "papers"),
-    "data_dir": Path(os.environ.get("DATA_DIR") or HERE / "data"),   # reserved for saved chats; not read yet
+    "data_dir": Path(os.environ.get("DATA_DIR") or HERE / "data"),   # the library lives in <data_dir>/library
     "ctx": 40960,
     "fixed_limit": 28000,
     "tool_cap": 2500,
@@ -42,17 +45,10 @@ CFG = {
 }
 
 # Notes files are optional: a path listed here that does not exist is reported
-# as MISSING. The per-paper lists are empty because no hand-made notes ship;
-# system.md is always loaded.
+# as MISSING. NOTES maps a paper id to {"dir": ..., "loaded": [...], "search_only": [...]};
+# a paper without an entry has no notes, and none ship. system.md is always loaded.
 ALWAYS = ["system.md"]
-PAPERS = {
-    "main": {"id": "2608.26762", "label": "Equal Ranking Quality, Different Decisions (main paper)",
-             "dir": "main", "loaded": [], "search_only": []},
-    "soars": {"id": "2611.32917", "label": "SOARS", "dir": "soars",
-              "loaded": [], "search_only": []},
-    "numtrace": {"id": "2610.34887", "label": "NumTrace", "dir": "numtrace",
-                 "loaded": [], "search_only": []},
-}
+NOTES = {}
 # Sections dropped first when the fixed prompt is over its limit, in this order.
 DROP_ORDER = [
     ("related work", re.compile(r"related work|prior work|literature", re.I)),
@@ -62,8 +58,8 @@ DROP_ORDER = [
     ("the experimental setup", re.compile(r"experimental setup|experiments? setup|^\d+\s+setup", re.I)),
     ("the introduction", re.compile(r"introduction", re.I)),
 ]
-# Last resort keeps method and results (Sec 3, 4, 6.x) as long as anything else is left.
-KEEP_LAST = re.compile(r"^(?:[346](?:\.\d+)?)\s|method|result", re.I)
+# Last resort keeps method and results as long as anything else is left.
+KEEP_LAST = re.compile(r"method|result", re.I)
 
 RESERVE_TOOL = 2500   # room kept for one tool result when trimming history
 MARGIN = 300          # chat-template overhead
@@ -137,35 +133,30 @@ def engine_ctx():
 
 
 # ---- papers and notes -------------------------------------------------------
-_paper_cache = {}
+_lib = None
+
+
+def lib():
+    """The library under the current data dir; a new one when the data dir has changed."""
+    global _lib
+    root = Path(CFG["data_dir"]) / "library"
+    if _lib is None or _lib.root != root:
+        _lib = library.Library(root)
+    return _lib
 
 
 def load_paper(pid):
-    path = CFG["papers_dir"] / f"{pid}.json"
-    try:
-        mtime = path.stat().st_mtime
-    except OSError:
+    return lib().load_paper(pid)
+
+
+def resolve_paper(name, default_id):
+    """A ready paper's id, or None. Anything that is not an id in the library is unknown."""
+    if name is None:
+        name = default_id
+    if not isinstance(name, str):
         return None
-    hit = _paper_cache.get(pid)
-    if not hit or hit[0] != mtime:
-        hit = (mtime, json.loads(path.read_text()))
-        _paper_cache[pid] = hit
-    return hit[1]
-
-
-def resolve_paper(name, default_key):
-    """Accept 'main', 'soars', 'numtrace', or an arXiv id."""
-    name = (name or "").strip()
-    if not name:
-        name = default_key
-    if name in PAPERS:
-        return PAPERS[name]["id"]
-    for p in PAPERS.values():
-        if name == p["id"]:
-            return name
-    if load_paper(name):
-        return name
-    return None
+    name = name.strip() or default_id
+    return name if load_paper(name) else None
 
 
 def note_state(rel):
@@ -190,20 +181,20 @@ def read_note(rel):
 
 
 # ---- fixed prompt -----------------------------------------------------------
-def build_fixed(key):
+def build_fixed(pid):
     """Return (text, items, dropped, notices). Items are the panel rows."""
-    spec = PAPERS[key]
+    spec = NOTES.get(pid, {})
     parts = []   # dicts: name, kind, text|None, status
     for f in ALWAYS:
         parts.append({"name": f, "kind": "file", "rel": f})
-    for f in spec["loaded"]:
+    for f in spec.get("loaded", []):
         parts.append({"name": f"{spec['dir']}/{f}", "kind": "file", "rel": f"{spec['dir']}/{f}"})
-    paper = load_paper(spec["id"])
+    paper = load_paper(pid)
     if paper is None:
-        raise EngineError(f"paper JSON missing: papers/{spec['id']}.json (run ingest.py)")
+        raise EngineError(f"paper {pid!r} is not ready")
     main_secs = [s for s in paper["sections"] if not s["appendix"]]
     parts.append({"name": "paper header", "kind": "head",
-                  "text": f"=== PAPER: {paper['title']} (arXiv {paper['id']}) ===\n"
+                  "text": f"=== PAPER: {paper['title']} (id {paper['id']}) ===\n"
                           "Main text only. The appendix is reachable with the tools."})
     for i, s in enumerate(main_secs):
         parts.append({"name": f"paper: {s['title']}", "kind": "section", "idx": i,
@@ -291,7 +282,7 @@ def build_fixed(key):
                       **({"reason": p["reason"]} if p["status"] == "error" else {})})
     if notice:
         items.append({"name": notice["name"], "status": "loaded", "tokens": notice["tokens"]})
-    for f in spec["search_only"]:
+    for f in spec.get("search_only", []):
         st = note_state(f"{spec['dir']}/{f}")[0]
         items.append({"name": f"{spec['dir']}/{f}", "tokens": 0,
                       "status": {"ok": "search-only"}.get(st, st)})
@@ -338,9 +329,7 @@ _index = {"sig": None, "docs": [], "df": Counter(), "avg": 1}
 
 
 def index_signature():
-    sig = []
-    for p in sorted(CFG["papers_dir"].glob("*.json")):
-        sig.append((p.name, p.stat().st_mtime))
+    sig = list(lib().ready_signature())
     for p in sorted(CFG["context_dir"].glob("*/*.md")):
         sig.append((str(p), p.stat().st_mtime))
     return tuple(sig)
@@ -351,9 +340,11 @@ def get_index():
     if sig == _index["sig"]:
         return _index
     docs = []
-    for p in sorted(CFG["papers_dir"].glob("*.json")):
-        d = load_paper(p.stem)
-        for i, c in enumerate(d["chunks"]):
+    for pid, _ in lib().ready_signature():
+        d = load_paper(pid)
+        if d is None:
+            continue
+        for c in d["chunks"]:
             docs.append({"src": f"paper {d['id']}", "paper": d["id"], "notedir": None,
                          "title": c["section"], "text": c["text"]})
     for p in sorted(CFG["context_dir"].glob("*/*.md")):
@@ -406,7 +397,7 @@ TOOLS = [
         "description": "Read one full section of a paper, including appendix sections. Give a section "
                        "number such as '6.2' or words from its title. With an empty section it lists the titles.",
         "parameters": {"type": "object", "properties": {
-            "paper": {"type": "string", "description": "main, soars, numtrace, or an arXiv id (default: selected paper)"},
+            "paper": {"type": "string", "description": "a paper id from the library (default: the selected paper)"},
             "section": {"type": "string"},
             "part": {"type": "integer", "description": "which part of a long section (default 1); the result says how many parts exist"}},
             "required": ["section"]}}},
@@ -415,7 +406,7 @@ TOOLS = [
         "description": "Get a table's caption and all of its rows by number, for example '1' or 'B.3'. "
                        "Use it before quoting any table cell.",
         "parameters": {"type": "object", "properties": {
-            "paper": {"type": "string", "description": "main, soars, numtrace, or an arXiv id (default: selected paper)"},
+            "paper": {"type": "string", "description": "a paper id from the library (default: the selected paper)"},
             "number": {"type": "string"},
             "rows": {"type": "string", "description": "optional: only rows containing this text, e.g. OC-SFT"},
             "part": {"type": "integer", "description": "which part of a long table (default 1); caption, header and footnotes repeat in every part"}},
@@ -423,15 +414,15 @@ TOOLS = [
 ]
 
 
-def tool_search(args, key):
+def tool_search(args, pid):
     query = str(args.get("query", "")).strip()
     if not query:
         return "search needs a query."
     scope = args.get("scope") or "selected"
     ix = get_index()
-    spec = PAPERS[key]
+    notedir = NOTES.get(pid, {}).get("dir")
     if scope == "selected":
-        docs = [d for d in ix["docs"] if d["paper"] == spec["id"] or d["notedir"] == spec["dir"]]
+        docs = [d for d in ix["docs"] if d["paper"] == pid or (notedir and d["notedir"] == notedir)]
     elif scope == "notes":
         docs = [d for d in ix["docs"] if d["notedir"]]
     elif scope == "papers":
@@ -503,10 +494,10 @@ def paginate(head, units, tail, part, hint):
     return body
 
 
-def tool_read_section(args, key):
-    pid = resolve_paper(args.get("paper"), key)
+def tool_read_section(args, default_pid):
+    pid = resolve_paper(args.get("paper"), default_pid)
     if not pid:
-        return f"unknown paper {args.get('paper')!r}; use main, soars, numtrace or an arXiv id."
+        return f"unknown paper {args.get('paper')!r}; omit paper to use the selected one."
     paper = load_paper(pid)
     q = str(args.get("section", "")).strip()
     if not q:
@@ -524,10 +515,10 @@ def tool_read_section(args, key):
     return text
 
 
-def tool_get_table(args, key):
-    pid = resolve_paper(args.get("paper"), key)
+def tool_get_table(args, default_pid):
+    pid = resolve_paper(args.get("paper"), default_pid)
     if not pid:
-        return f"unknown paper {args.get('paper')!r}; use main, soars, numtrace or an arXiv id."
+        return f"unknown paper {args.get('paper')!r}; omit paper to use the selected one."
     paper = load_paper(pid)
     num = re.sub(r"^\s*table\s*", "", str(args.get("number", "")), flags=re.I).strip().rstrip(".:")
     if not num:
@@ -559,14 +550,14 @@ def tool_get_table(args, key):
     return "\n\n".join(out)
 
 
-def run_tool(name, args, key):
+def run_tool(name, args, pid):
     try:
         if name == "search":
-            return tool_search(args, key)
+            return tool_search(args, pid)
         if name == "read_section":
-            return tool_read_section(args, key)
+            return tool_read_section(args, pid)
         if name == "get_table":
-            return tool_get_table(args, key)
+            return tool_get_table(args, pid)
         return f"unknown tool {name!r}; tools are search, read_section, get_table."
     except Exception as e:  # a bad tool call must reach the model as text, not crash the turn
         return f"tool error: {type(e).__name__}: {e}"
@@ -736,9 +727,15 @@ def stream_completion(messages, tools, emit, overrides=None):
 def chat_turn(payload, emit):
     if not isinstance(payload, dict) or not isinstance(payload.get("messages"), list):
         raise EngineError("bad request: expected {paper, messages: [{role, content}]}")
-    key = payload.get("paper", "main")
-    if key not in PAPERS:
+    key = payload.get("paper")
+    if not isinstance(key, str):
+        raise EngineError("bad request: expected {paper, messages: [{role, content}]}")
+    meta = lib().get(key)
+    if meta is None:
         raise EngineError(f"unknown paper {key!r}")
+    if meta["state"] != "ready":
+        why = f": {meta['error']}" if meta.get("error") else ""
+        raise EngineError(f"paper {key!r} is not ready, it is {meta['state']}{why}")
     if not all(isinstance(m, dict) and isinstance(m.get("content"), str) for m in payload["messages"]):
         raise EngineError("bad request: every message needs a text 'content'")
     extra = [x for x in (payload.get("extra_sources") or []) if isinstance(x, str)][-30:]
@@ -856,13 +853,40 @@ def chat_turn(payload, emit):
 
 # ---- http -------------------------------------------------------------------
 WEB = HERE / "web"
-TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css",
-         ".woff2": "font/woff2", ".woff": "font/woff", ".ttf": "font/ttf"}
+TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript", ".mjs": "text/javascript", ".css": "text/css",
+         ".woff2": "font/woff2", ".woff": "font/woff", ".ttf": "font/ttf", ".wasm": "application/wasm",
+         ".svg": "image/svg+xml", ".gif": "image/gif", ".png": "image/png", ".json": "application/json",
+         ".map": "application/json", ".bcmap": "application/octet-stream", ".pfb": "application/octet-stream",
+         ".icc": "application/octet-stream"}   # PDF.js's own files under web/vendor/pdfjs/
 busy = threading.Lock()
+
+
+CHUNK = 1 << 16        # file bytes sent or read per step
+MAX_JSON = 1 << 16     # request bodies that are JSON
+MAX_CHAT = 1 << 22     # a chat request carries the whole conversation
+MAX_ARXIV_IDS = 20
+PAPER_ROUTE = re.compile(r"^/api/papers/([^/]+)(?:/(pdf|blocks)|/figures/([^/]+))?$")
+ENTRY_KEYS = ("id", "title", "state", "progress", "error", "pages", "low_quality", "flagged_pages", "source", "added")
+
+
+def byte_range(header, size):
+    """One `Range: bytes=` spec: None (absent or not understood: send the whole file), "unsatisfiable", or (first, last)."""
+    m = re.fullmatch(r"bytes=(\d{0,18})-(\d{0,18})", (header or "").strip())
+    if not m or not (m[1] or m[2]):
+        return None
+    if m[1]:
+        first = int(m[1])
+        last = int(m[2]) if m[2] else size - 1
+        if m[2] and last < first:
+            return None
+        return "unsatisfiable" if first >= size else (first, min(last, size - 1))
+    n = int(m[2])
+    return "unsatisfiable" if n == 0 or size == 0 else (max(0, size - n), size - 1)
 
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+    head_only = False
 
     def log_message(self, fmt, *a):
         if "--quiet" not in sys.argv:
@@ -873,7 +897,16 @@ class Handler(BaseHTTPRequestHandler):
         host = (self.headers.get("Host") or "").split(":")[0]
         return host in ("127.0.0.1", "localhost")
 
-    def _send(self, code, body, ctype="application/json"):
+    def _origin_ok(self):
+        # Only this server's own origin: a page served by another local program (another port)
+        # must not be able to change the library. No Origin means a non-browser client.
+        origin = self.headers.get("Origin")
+        if not origin:
+            return True
+        port = self.server.server_address[1]
+        return origin in (f"http://127.0.0.1:{port}", f"http://localhost:{port}")
+
+    def _send(self, code, body, ctype="application/json", extra=()):
         if isinstance(body, (dict, list)):
             body = json.dumps(body).encode()
         elif isinstance(body, str):
@@ -882,15 +915,89 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        if code >= 400 or self.close_connection:
+            # A refused request may have an unread body; on a kept connection the server would
+            # parse that body as the next request (request smuggling by a cross-site POST).
+            self.send_header("Connection", "close")
+        for k, v in extra:
+            self.send_header(k, v)
         self.end_headers()
-        self.wfile.write(body)
+        if not self.head_only:
+            self.wfile.write(body)
+
+    def _refuse(self, code, message):
+        self._send(code, {"error": message})
+
+    def _expect_no_body(self):
+        """GET, HEAD and DELETE take no body here; one that is sent anyway is never read, so it
+        must not be taken for the next request."""
+        if (self.headers.get("Content-Length") or "0").strip() != "0" or self.headers.get("Transfer-Encoding"):
+            self.close_connection = True
+
+    def _send_file(self, path, ctype):
+        """A file in chunks, with single-range support (the PDF viewer reads a PDF by ranges)."""
+        try:
+            f = open(path, "rb")
+        except OSError:
+            return self._send(404, {"error": "not found"})
+        with f:
+            size = os.fstat(f.fileno()).st_size
+            want = byte_range(self.headers.get("Range"), size)
+            if want == "unsatisfiable":
+                return self._send(416, {"error": "range not satisfiable"}, extra=[("Content-Range", f"bytes */{size}")])
+            first, last = want or (0, size - 1)
+            self.send_response(206 if want else 200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(last - first + 1))
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            if want:
+                self.send_header("Content-Range", f"bytes {first}-{last}/{size}")
+            self.end_headers()
+            if self.head_only:
+                return
+            f.seek(first)
+            left = last - first + 1
+            try:
+                while left:
+                    chunk = f.read(min(CHUNK, left))
+                    if not chunk:   # the file shrank under us: the length promised cannot be kept
+                        self.close_connection = True
+                        return
+                    self.wfile.write(chunk)
+                    left -= len(chunk)
+            except OSError:
+                self.close_connection = True
+
+    def do_HEAD(self):
+        self.head_only = True
+        self._get()
 
     def do_GET(self):
+        self.head_only = False
+        self._get()
+
+    def _get(self):
+        self._expect_no_body()
         if not self._host_ok():
             return self._send(403, {"error": "bad host"})
         path = urllib.parse.urlparse(self.path).path
         if path == "/api/papers":
             return self._send(200, papers_info())
+        m = PAPER_ROUTE.match(path)
+        if m:
+            pid, kind, fig = urllib.parse.unquote(m[1]), m[2], m[3]
+            found = None
+            if kind == "pdf":
+                found = lib().pdf_path(pid), "application/pdf"
+            elif kind == "blocks":
+                found = lib().blocks_path(pid), "application/json"
+            elif fig:
+                found = lib().figure_path(pid, urllib.parse.unquote(fig)), "image/png"
+            if not found or not found[0]:
+                return self._send(404, {"error": "not found"})
+            return self._send_file(*found)
         if path == "/api/health":
             settings = {k: CFG[k] for k in ("temperature", "max_gen", "max_tool_calls", "tool_cap")}
             try:
@@ -905,15 +1012,92 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(404, {"error": "not found"})
         self._send(200, f.read_bytes(), TYPES.get(f.suffix, "application/octet-stream"))
 
-    def do_POST(self):
-        if not self._host_ok() or urllib.parse.urlparse(self.path).path != "/api/chat":
-            return self._send(404, {"error": "not found"})
-        origin = self.headers.get("Origin")
-        if origin and urllib.parse.urlparse(origin).hostname not in ("127.0.0.1", "localhost"):
+    def do_DELETE(self):
+        self.head_only = False
+        self._expect_no_body()
+        if not self._host_ok():
+            return self._send(403, {"error": "bad host"})
+        if not self._origin_ok():
             return self._send(403, {"error": "bad origin"})
+        m = PAPER_ROUTE.match(urllib.parse.urlparse(self.path).path)
+        if not m or m[2] or m[3]:
+            return self._send(404, {"error": "not found"})
+        pid = urllib.parse.unquote(m[1])
         try:
-            payload = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
-        except (ValueError, json.JSONDecodeError):
+            lib().remove(pid)
+        except library.LibraryError as e:
+            return self._send(e.status, {"error": str(e)})
+        self._send(200, {"removed": pid})
+
+    def _read_body(self, limit):
+        """The whole request body, read in chunks, or None after an error response has been sent."""
+        raw = self.headers.get("Content-Length")
+        if raw is None:
+            self._refuse(411, "Content-Length is required")
+        elif not re.fullmatch(r"[0-9]{1,12}", raw):   # not str.isdigit: it accepts "\u00b2", which int() rejects
+            self._refuse(400, "bad Content-Length")
+        elif int(raw) > limit:
+            self._refuse(413, f"the body is larger than {limit // 2**20 or 1} MB")
+        else:
+            left, parts = int(raw), []
+            while left:
+                chunk = self.rfile.read(min(CHUNK, left))
+                if not chunk:
+                    self._refuse(400, "the body ended before Content-Length bytes")
+                    return None
+                parts.append(chunk)
+                left -= len(chunk)
+            return b"".join(parts)
+        return None
+
+    def _post_pdf(self, query):
+        if (self.headers.get("Content-Type") or "").split(";")[0].strip().lower() != "application/pdf":
+            return self._refuse(415, "send the PDF as the body with Content-Type: application/pdf")
+        data = self._read_body(library.MAX_PDF)
+        if data is None:
+            return
+        name = urllib.parse.parse_qs(query).get("name", [""])[0]
+        try:
+            meta = lib().add_pdf(data, name)
+        except library.LibraryError as e:
+            return self._send(e.status, {"error": str(e)})
+        self._send(200 if meta.get("duplicate") else 201, paper_entry(meta))
+
+    def _post_arxiv(self):
+        data = self._read_body(MAX_JSON)
+        if data is None:
+            return
+        try:
+            ids = json.loads(data).get("ids")
+        except (ValueError, AttributeError):
+            ids = None
+        if not isinstance(ids, list) or not ids or len(ids) > MAX_ARXIV_IDS:
+            return self._send(400, {"error": f"expected {{\"ids\": [1 to {MAX_ARXIV_IDS} arXiv ids]}}"})
+        results = []
+        for i in ids:
+            try:
+                results.append({"id": i, "added": paper_entry(lib().add_arxiv(i))})
+            except library.LibraryError as e:
+                results.append({"id": i, "error": str(e)})
+        self._send(200, {"results": results})
+
+    def do_POST(self):
+        self.head_only = False
+        parsed = urllib.parse.urlparse(self.path)
+        if not self._host_ok() or parsed.path not in ("/api/chat", "/api/papers", "/api/papers/arxiv"):
+            return self._send(404, {"error": "not found"})
+        if not self._origin_ok():
+            return self._send(403, {"error": "bad origin"})
+        if parsed.path == "/api/papers":
+            return self._post_pdf(parsed.query)
+        if parsed.path == "/api/papers/arxiv":
+            return self._post_arxiv()
+        data = self._read_body(MAX_CHAT)
+        if data is None:
+            return
+        try:
+            payload = json.loads(data)
+        except ValueError:
             return self._send(400, {"error": "bad json"})
         if not busy.acquire(timeout=15):
             return self._send(409, {"error": "another question is still running"})
@@ -949,15 +1133,22 @@ class Handler(BaseHTTPRequestHandler):
             busy.release()
 
 
-def papers_info():
-    out = []
-    for key, p in PAPERS.items():
+def paper_entry(meta):
+    """What the page needs to know about one paper; notes file states only matter once it is ready."""
+    entry = {k: meta.get(k) for k in ENTRY_KEYS}
+    if meta.get("duplicate"):   # set by the library on an add only, so list entries never carry it
+        entry["duplicate"] = True
+    if meta.get("state") == "ready":
+        spec = NOTES.get(meta["id"], {})
         files = [{"name": f, "status": note_state(f)[0]} for f in ALWAYS]
-        files += [{"name": f"{p['dir']}/{f}", "status": note_state(f"{p['dir']}/{f}")[0]}
-                  for f in p["loaded"] + p["search_only"]]
-        out.append({"key": key, "id": p["id"], "label": p["label"],
-                    "paper_json": load_paper(p["id"]) is not None, "files": files})
-    return out
+        files += [{"name": f"{spec['dir']}/{f}", "status": note_state(f"{spec['dir']}/{f}")[0]}
+                  for f in spec.get("loaded", []) + spec.get("search_only", [])]
+        entry["files"] = files
+    return entry
+
+
+def papers_info():
+    return [paper_entry(m) for m in lib().list_papers()]
 
 
 def main():
@@ -965,15 +1156,15 @@ def main():
     ap.add_argument("--engine", default=CFG["engine"], help="OpenAI-compatible engine URL (needs /tokenize)")
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--context-dir", default=str(CFG["context_dir"]))
-    ap.add_argument("--papers-dir", default=str(CFG["papers_dir"]))
     ap.add_argument("--data-dir", default=str(CFG["data_dir"]))
     ap.add_argument("--ctx", type=int, default=CFG["ctx"], help="context size the engine runs with")
     ap.add_argument("--fixed-limit", type=int, default=CFG["fixed_limit"])
     ap.add_argument("--temperature", type=float, default=CFG["temperature"])
     ap.add_argument("--quiet", action="store_true")
     a = ap.parse_args()
-    CFG.update(engine=a.engine.rstrip("/"), context_dir=Path(a.context_dir), papers_dir=Path(a.papers_dir),
+    CFG.update(engine=a.engine.rstrip("/"), context_dir=Path(a.context_dir),
                data_dir=Path(a.data_dir), ctx=a.ctx, fixed_limit=a.fixed_limit, temperature=a.temperature)
+    lib().start()
     srv = ThreadingHTTPServer(("127.0.0.1", a.port), Handler)
     srv.daemon_threads = True
     print(f"tutor on http://127.0.0.1:{a.port}  engine {CFG['engine']}  context {CFG['context_dir']}", flush=True)
@@ -983,6 +1174,7 @@ def main():
         print("\nstopped", flush=True)
     finally:
         srv.server_close()
+        lib().stop()   # ends a parse in progress, so no child process outlives the app
 
 
 if __name__ == "__main__":
