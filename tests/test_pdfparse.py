@@ -1,5 +1,6 @@
 """pdfparse.py on PDFs built inside the tests (invented ecology text, no real papers, no network)."""
 import json
+import re
 import time
 
 import pymupdf
@@ -284,6 +285,93 @@ def test_grouped_headers_are_joined_with_a_slash(tmp_path):
     data = parse_pdf(b.save(tmp_path / "grp.pdf"), tmp_path / "pkg", "grp")
     table = next(x for x in data["blocks"] if x["type"] == "table")
     assert table["text"].split("\n")[0] == "- Site = Alder; Spring / Adults = 14; Spring / Juveniles = 3"
+
+
+def side_label_table(path, groups, how):
+    """A table typeset with horizontal rules only (no ruled cells). Each (label, rows) group is
+    set between two rules, its label written once: on a line of its own above its rows
+    ("above"), centred beside them ("centred"), turned 90 degrees beside them ("turned"), or
+    not at all ("none"). Each row holds a name and 3 + 2 + 3 numbers in three column groups."""
+    doc = pymupdf.open()
+    page = doc.new_page(width=W, height=H)
+    page.insert_text((72, 110), "Table 1: Counts by habitat.", fontsize=9, fontname="helv")
+    xs, step, y = [72, 130, 240, 330, 420], 10.9, 140
+
+    def put(x, yy, s, **kw):
+        page.insert_text((x, yy), s, fontsize=9, fontname="helv", **kw)
+
+    page.draw_line((72, y), (500, y), width=0.8)
+    for x, s in zip(xs[2:], ["Spring (3)", "Summer (2)", "Autumn (3)"]):
+        put(x, y + step, s)
+    y += step + 3
+    for x0, x1 in ((xs[2], xs[3] - 10), (xs[3], xs[4] - 10), (xs[4], 500)):
+        page.draw_line((x0, y), (x1, y), width=0.3)
+    for x, s in zip(xs[1:], ["Site", "A1 B1 C1", "A2 B2", "A3 B3 C3"]):
+        put(x, y + step, s)
+    y += step + 4
+    page.draw_line((72, y), (500, y), width=0.5)
+    y += 2
+    n = 0
+    for gi, (label, rows) in enumerate(groups):
+        if how == "above":
+            put(xs[1] - 3, y + step - 2, label)
+            y += step
+        top = y
+        for name in rows:
+            n += 1
+            put(xs[1], y + step - 2, name)
+            for x, s in zip(xs[2:], [f"{n}.11 {n}.22 {n}.33", f"{n}.44 {n}.55", f"{n}.66 {n}.77 {n}.88"]):
+                put(x, y + step - 2, s)
+            y += step
+        mid = (top + y) / 2
+        if how == "centred":
+            put(xs[0], mid + 3, label)
+        elif how == "turned":
+            put(xs[0] + 8, mid + 15, label, rotate=90)
+        y += 3
+        page.draw_line((72, y), (500, y), width=0.5 if gi < len(groups) - 1 else 0.8)
+        y += 2
+    page.insert_textbox(pymupdf.Rect(72, y + 30, 540, y + 120), prose(2, 3), fontsize=10, fontname="tiro")
+    doc.save(path)
+    doc.close()
+    return path
+
+
+def parsed_rows(text):
+    """('group', [cell values]) for each '- [group] Col = value; ...' line of a table block."""
+    out = []
+    for line in text.split("\n"):
+        m = re.match(r"^- (?:\[([^\]]*)\] )?(.*)$", line)
+        out.append((m.group(1) or "", [c.split(" = ", 1)[1] for c in m.group(2).split("; ")]))
+    return out
+
+
+def expected_rows(groups, labelled=True):
+    out, n = [], 0
+    for label, names in groups:
+        for name in names:
+            n += 1
+            out.append((label if labelled else "", [name, f"{n}.11 {n}.22 {n}.33", f"{n}.44 {n}.55", f"{n}.66 {n}.77 {n}.88"]))
+    return out
+
+
+TWO_GROUPS = [("Reeds", ["Alder", "Birch", "Cedar", "Elm"]), ("Gravel", ["Fir", "Hazel", "Larch"])]
+
+
+@pytest.mark.parametrize("how", ["above", "centred", "turned"])
+@pytest.mark.parametrize("groups", [TWO_GROUPS[:1], TWO_GROUPS], ids=["one group", "two groups"])
+def test_a_side_label_is_kept_as_a_group_and_does_not_merge_the_rows_it_spans(tmp_path, how, groups):
+    data = parse_pdf(side_label_table(tmp_path / "t.pdf", groups, how), tmp_path / "pkg", "side")
+    tables = [b for b in data["blocks"] if b["type"] == "table"]
+    assert len(tables) == 1 and tables[0]["flags"] == []
+    assert parsed_rows(tables[0]["text"]) == expected_rows(groups)
+
+
+def test_a_table_without_side_labels_has_one_row_per_line(tmp_path):
+    rows = [("", ["Alder", "Birch", "Cedar", "Elm", "Fir"])]
+    data = parse_pdf(side_label_table(tmp_path / "t.pdf", rows, "none"), tmp_path / "pkg", "plain")
+    table = next(b for b in data["blocks"] if b["type"] == "table")
+    assert parsed_rows(table["text"]) == expected_rows(rows, labelled=False)
 
 
 def test_figure_with_caption(tmp_path):
