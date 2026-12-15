@@ -141,9 +141,10 @@ def test_enter_sends_and_shift_enter_adds_a_line(page, tutor_server, engine, wat
     assert watched == []
 
 
-@pytest.fixture(scope="module")
-def two_papers(start_tutor, tmp_path_factory):
-    d = tmp_path_factory.mktemp("two_papers")
+@pytest.fixture
+def two_papers(start_tutor, tmp_path):
+    """A fresh data folder per test: the chats are saved now, so a shared one would carry them from test to test."""
+    d = tmp_path
     blocks = json.loads((FIX / "synth" / "blocks.json").read_text())
     make_package(d / "library", PAPER_ID, blocks, title="First paper")
     make_package(d / "library", "second-paper", blocks, title="Second paper")
@@ -187,15 +188,13 @@ def test_switching_papers_during_an_answer_loses_nothing(page, two_papers, engin
     page.fill("#q", "slow one")
     page.press("#q", "Enter")
     expect(page.locator(".msg.bot")).to_contain_text("one two")
-    # Hold on to the answer's element: it leaves the page when the other paper is shown, but keeps being written to.
-    seen = page.evaluate("() => { window.__first = document.querySelector('.msg.bot'); return window.__first.textContent.length; }")
     pick(page, "Second paper")
     expect(page.locator("#log .msg")).to_have_count(0)
     expect(page.locator("#send")).to_be_disabled()   # one answer at a time
     expect(page.locator("#chat-reason")).to_contain_text("Another answer is still being written")
     expect(page.locator("#stop")).to_be_enabled()
-    page.wait_for_function(f"() => window.__first.textContent.length > {seen}")   # more tokens arrived while it was out of sight
-    expect(page.locator("#log .msg")).to_have_count(0)   # and none of them landed in the second paper's log
+    expect(page.locator("#stop")).to_be_disabled(timeout=15000)   # the answer finished while out of sight ...
+    expect(page.locator("#log .msg")).to_have_count(0)   # ... and none of it landed in the second paper's log
     pick(page, "First paper")
     expect(page.locator(".msg.bot")).to_have_text(full, timeout=15000)
     expect(page.locator("#send")).to_be_enabled()

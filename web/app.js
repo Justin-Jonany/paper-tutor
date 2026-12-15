@@ -4,6 +4,8 @@ import { initLayout } from "./layout.js";
 import { createLibrary } from "./library.js";
 import { closePdf, openPdf } from "./viewer.js";
 import { chat, initChat } from "./chat.js";
+import { initSidebar } from "./sidebar.js";
+import { initChatList } from "./chatlist.js";
 
 let openId = null, first = true;
 
@@ -50,7 +52,9 @@ const library = createLibrary({
 for (const ev of ["dragover", "drop"]) window.addEventListener(ev, (e) => { if (!e.target.closest?.("input, textarea")) e.preventDefault(); });
 
 initLayout();
+initSidebar();
 initChat();
+initChatList();
 library.refresh();
 
 async function health() {

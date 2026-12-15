@@ -249,8 +249,20 @@ def start_tutor(engine, data_dir, context_dir):
 
 
 @pytest.fixture(scope="session")
-def tutor_server(start_tutor):
+def _shared_tutor(start_tutor):
     return start_tutor()
+
+
+@pytest.fixture
+def tutor_server(_shared_tutor):
+    """The shared server, with the saved chats and highlights of earlier tests removed: a page opened now would
+    otherwise open the chat the last test left behind."""
+    t = _shared_tutor
+    for c in json.loads(t.get("/api/chats")[1])["chats"]:
+        t.request("DELETE", "/api/chats/" + c["id"])[0].close()
+    for h in json.loads(t.get(f"/api/papers/{PAPER_ID}/highlights")[1])["highlights"]:
+        t.request("DELETE", f"/api/papers/{PAPER_ID}/highlights/{h['id']}")[0].close()
+    return t
 
 
 @pytest.fixture(scope="session")
