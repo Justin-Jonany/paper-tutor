@@ -60,6 +60,7 @@ def test_marks_glued_to_numbers_are_split_off_the_same_way_on_both_sides():
     assert pq.number_tokens("5\\% and A2, v3") == ("5%",)
     assert pq.number_tokens("P(g\u22652) 402(i) (\u00d710)") == ("2", "10")
     assert pq.number_tokens("P(g\\geq 2) $\\times$ 10") == ("2", "10")
+    assert pq.number_tokens("T{=}1 and T=5 and (\u03bb = 5)") == ("1", "5", "5")
 
 
 def test_a_row_with_glued_marks_is_exact_against_a_reference_that_splits_them():

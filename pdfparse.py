@@ -493,10 +493,17 @@ class GroupRow(list):
     """A one-cell row that names the group (a side label) of the rows after it; an empty label ends the group."""
 
 
+def cell_text(text):
+    """A cell's text as it may sit in a row: ' = ' and '; ' are what a row splits on, so a header such
+    as 'B = 1' is written 'B=1' and a cell 'a; b' as 'a, b'. Otherwise the number in a key would
+    be read as a value of the row."""
+    return clean(clean(text).replace(" = ", "=").replace("; ", ", "))
+
+
 def table_text(grid):
     """Rows as '- Col = value; Col = value', grouped header cells joined with ' / '
     (the convention of ingest.py)."""
-    grid = [GroupRow([clean(r[0])]) if isinstance(r, GroupRow) else [clean(c or "") for c in r] for r in grid]
+    grid = [GroupRow([cell_text(r[0])]) if isinstance(r, GroupRow) else [cell_text(c or "") for c in r] for r in grid]
     grid = [r for r in grid if isinstance(r, GroupRow) or any(r)]
     if grid and isinstance(grid[0], GroupRow):       # nothing above it to head
         grid[0] = list(grid[0])

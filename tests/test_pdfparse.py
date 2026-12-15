@@ -276,6 +276,19 @@ def test_table_becomes_rows_with_caption_and_crop(tmp_path):
     assert data["quality"]["flagged_pages"] == []
 
 
+def test_a_header_or_cell_with_an_equals_sign_cannot_be_read_as_a_value(tmp_path):
+    b = Builder()
+    page = b.new_page()
+    b.text(72, 110, 468, "Table 5: Gain by budget.", size=9, h=20)
+    draw_table(page, 72, 135, [["Site", "Gain (B = 1)", "Gain (B = 2)"], ["Alder", "3.2", "4.1"], ["Birch; east", "2.7", "5.0"]])
+    data = parse_pdf(b.save(tmp_path / "eq.pdf"), tmp_path / "pkg", "eq")
+    table = next(x for x in data["blocks"] if x["type"] == "table")
+    assert table["text"].split("\n") == ["- Site = Alder; Gain (B=1) = 3.2; Gain (B=2) = 4.1",
+                                         "- Site = Birch, east; Gain (B=1) = 2.7; Gain (B=2) = 5.0"]
+    for line in table["text"].split("\n"):
+        assert all(c.count(" = ") == 1 for c in line[2:].split("; "))
+
+
 def sideways_page(doc, turn, rows, upright=None):
     """A portrait page whose text runs up the page (turn 90) or down it (turn 270): a caption and a
     ruled table laid out as on a landscape page, then drawn turned. upright is an ordinary
