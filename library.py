@@ -427,12 +427,13 @@ class Library:
                 self._update(pid, state="queued", progress=None, attempts=max(0, (meta.get("attempts") or 1) - 1))
             else:
                 q = data["quality"]
-                meta = self.get(pid)
-                auto = data["title"] or meta.get("auto_title") or meta["title"]
-                self._update(pid, state="ready", auto_title=auto,
-                             title=meta["title"] if meta.get("title_custom") else auto,
-                             pages=len(data["pages"]), progress={"done": len(data["pages"]), "total": len(data["pages"])},
-                             error=None, low_quality=q["low_quality"], flagged_pages=len(q["flagged_pages"]))
+                with self._lock:   # read and write as one step: a rename in between would be overwritten
+                    meta = self.get(pid)
+                    auto = data["title"] or meta.get("auto_title") or meta["title"]
+                    self._update(pid, state="ready", auto_title=auto,
+                                 title=meta["title"] if meta.get("title_custom") else auto,
+                                 pages=len(data["pages"]), progress={"done": len(data["pages"]), "total": len(data["pages"])},
+                                 error=None, low_quality=q["low_quality"], flagged_pages=len(q["flagged_pages"]))
         except Exception as e:   # not the parser: a full disk while writing meta.json, a vanished folder
             print(f"[library] {pid}: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
             try:
