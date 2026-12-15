@@ -347,8 +347,12 @@ def test_a_parse_that_hangs_is_failed_by_the_limit_and_the_next_paper_parses(lib
     monkeypatch.setattr(library, "LIMIT_PER_PAGE", 0)   # the page count (2) is known from the first progress line
     fake_child(monkeypatch, HANG, only=[slow["id"]])
     t = time.time()
-    assert lib.parse_next() == slow["id"] and lib.parse_next() == good["id"]
+    assert lib.parse_next() == slow["id"]
     assert time.time() - t < 15
+    # The one-second limit is for the hung paper only: a real parse of the next one can take several seconds on a loaded machine.
+    monkeypatch.setattr(library, "LIMIT_BASE", 120)
+    monkeypatch.setattr(library, "LIMIT_PER_PAGE", 5)
+    assert lib.parse_next() == good["id"]
     failed = lib.get(slow["id"])
     assert failed["state"] == "failed" and failed["error"] == "the parser took too long" and failed["progress"] is None
     assert lib.get(good["id"])["state"] == "ready"
