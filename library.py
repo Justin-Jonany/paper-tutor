@@ -35,6 +35,7 @@ import sys
 import tempfile
 import threading
 import time
+from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.error import HTTPError
@@ -44,13 +45,12 @@ import pdfparse
 
 MAX_PDF = 200 * 1024 * 1024
 ID_RX = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")
-ARXIV_RX = re.compile(r"\d{4}\.\d{4,5}(v\d+)?")   # the pattern ingest.py uses
-FIGURE_RX = re.compile(r"^b\d+\.png$")
+ARXIV_RX = re.compile(r"[0-9]{4}\.[0-9]{4,5}(?:v[0-9]{1,3})?")   # ASCII digits only: \d matches other scripts
+FIGURE_RX = re.compile(r"^b[0-9]+\.png$")
 STATES = ("queued", "parsing", "ready", "failed")
 CHUNK_WORDS = 220   # target when packing small paragraphs together (same rule as ingest.py)
 MAX_WORDS = 350     # hard ceiling for any chunk
 ROW = "- "          # table rows are the lines of a block that start with this
-
 PDFPARSE = Path(__file__).with_name("pdfparse.py")
 PROGRESS_RX = re.compile(r"progress ([0-9]+) ([0-9]+)")
 LIMIT_UNKNOWN = 600   # seconds a parse may take before its page count is known
@@ -70,6 +70,7 @@ class ParseFailed(Exception):
 
 class Stopped(Exception):
     """The library was stopped while a child was parsing."""
+
 
 class LibraryError(Exception):
     """A request the library refuses; the message is one line fit to show a user."""
@@ -118,9 +119,9 @@ class Library:
         self._stop = False
         self._thread = None
         self._cache = {}
-
         self._owner_file = None   # holds the flock while this process may parse
         self._current = None      # the paper the worker is parsing right now
+
     # ---- ids and folders ---------------------------------------------------
     def _ids(self):
         try:
@@ -211,7 +212,7 @@ class Library:
         with self._lock:
             for m in self.list_papers():
                 if m.get("sha256") == sha:
-                    return {**m, "duplicate": True}
+                    return self._retry(m)
             name = re.sub(r"[\x00-\x1f\x7f]", "", Path(str(filename or "").replace("\\", "/")).name)[:200] or "paper.pdf"
             if source == "arxiv":
                 pid = Path(name).stem
@@ -224,7 +225,12 @@ class Library:
             if not valid_id(pid) or pid in self._ids():
                 raise LibraryError(f"cannot store the paper under the id {pid!r}")
             pkg = self.root / pid
-            pkg.mkdir(parents=True)
+            try:
+                pkg.mkdir(parents=True)
+            except FileExistsError:   # not a folder of ours, so nothing to clean up
+                raise LibraryError(f"cannot store the paper: {pid!r} is already used by a file in the library folder", 409) from None
+            except OSError as e:
+                raise LibraryError(f"could not create the paper's folder: {e.strerror or e}", 500) from None
             try:
                 tmp = pkg / "paper.pdf.tmp"
                 tmp.write_bytes(data)
@@ -239,13 +245,22 @@ class Library:
         self._wake.set()
         return meta
 
+    def _retry(self, meta):
+        """The paper these bytes already are. A failed one is queued again (the user is trying again)."""
+        if meta.get("state") != "failed":
+            return {**meta, "duplicate": True}
+        meta = self._update(meta["id"], state="queued", error=None, progress=None, attempts=0) or meta
+        self._wake.set()
+        return meta
+
     def add_arxiv(self, arxiv_id):
         arxiv_id = str(arxiv_id or "").strip()
         if not ARXIV_RX.fullmatch(arxiv_id):
             raise LibraryError(f"not an arXiv id: {one_line(arxiv_id, 40)!r}")
-        existing = self.get(arxiv_id)
-        if existing:
-            return {**existing, "duplicate": True}
+        with self._lock:
+            existing = self.get(arxiv_id)
+            if existing:
+                return self._retry(existing)
         data = self._download(arxiv_id)
         return self.add_pdf(data, f"{arxiv_id}.pdf", source="arxiv")
 
@@ -285,22 +300,6 @@ class Library:
             shutil.rmtree(pkg)
             self._cache.pop(pid, None)
 
-    # ---- the worker --------------------------------------------------------
-    def resume(self):
-        with self._lock:
-            for m in self.list_papers():
-                if m.get("state") in ("parsing", "queued"):
-                    if (m.get("attempts") or 0) >= MAX_ATTEMPTS:
-                        self._update(m["id"], state="failed", progress=None, error="parsing was interrupted twice")
-                    elif m["state"] == "parsing":
-                        self._update(m["id"], state="queued", progress=None)
-
-    def start(self):
-        self._stop = False
-        self._thread = threading.Thread(target=self._run, name="library-worker", daemon=True)
-        self._thread.start()
-
-    def stop(self):
     def _left_over(self, pid):
         """True for a `parsing` paper nobody is parsing: its process died. Only this process's worker
         parsing it right now, or another process that holds the lock, makes it busy."""
@@ -315,7 +314,7 @@ class Library:
         except OSError:
             return False
 
-        self._stop = True
+    # ---- the worker --------------------------------------------------------
     def become_owner(self):
         """Take the lock that lets this process parse; True if it has it. The first time, whatever a
         process that died left half-done is queued again, or failed if it was started twice already."""
@@ -340,9 +339,26 @@ class Library:
         if f:
             f.close()
 
+    def resume(self):
+        with self._lock:
+            for m in self.list_papers():
+                if m.get("state") in ("parsing", "queued"):
+                    if (m.get("attempts") or 0) >= MAX_ATTEMPTS:
+                        self._update(m["id"], state="failed", progress=None, error="parsing was interrupted twice")
+                    elif m["state"] == "parsing":
+                        self._update(m["id"], state="queued", progress=None)
+
+    def start(self):
+        self._stop = False
+        self._thread = threading.Thread(target=self._run, name="library-worker", daemon=True)
+        self._thread.start()
+
+    def stop(self):
+        self._stop = True
         self._wake.set()
         if self._thread:
             self._thread.join(timeout=30)
+        self.release()
 
     def _run(self):
         while not self._stop:
@@ -355,6 +371,8 @@ class Library:
                 self._wake.wait(1)
 
     def _claim(self):
+        if not self.become_owner():
+            return None
         with self._lock:
             for m in self.list_papers():
                 if m.get("state") == "queued":
@@ -364,18 +382,14 @@ class Library:
                     return m["id"]
         return None
 
-        self.release()
     def parse_next(self, on_progress=None):
         """Parse the oldest queued paper; returns its id, or None when nothing is queued or this process
         may not parse (another one holds the lock)."""
         pid = self._claim()
         if pid is None:
             return None
-        pkg = self.root / pid
         last = [0.0]
 
-        if not self.become_owner():
-            return None
         def progress(done, total):
             t = time.monotonic()
             if done == total or t - last[0] >= 0.5:   # meta.json is rewritten at most about twice a second
@@ -407,20 +421,6 @@ class Library:
             self._current = None
         return pid
 
-    def _fail(self, pid, message):
-        (pkg / "blocks.json").unlink(missing_ok=True)
-        shutil.rmtree(pkg / "figures", ignore_errors=True)
-        self._update(pid, state="failed", progress=None, error=one_line(message) or "parsing failed")
-
-
-# ---- blocks.json -> the shape tutor.py reads ---------------------------------
-ABBREV = re.compile(r"(?:\bet al|\bFig|\bEq|\bSec|\bApp|\bvs|\be\.g|\bi\.e|\bcf|\bNo|\bTab|\bApprox)\.$")
-
-
-def split_words(text, limit):
-    """Last resort for a run with no usable boundary: cut on whitespace."""
-    words = text.split()
-    return [" ".join(words[i:i + limit]) for i in range(0, len(words), limit)]
     def _run_parser(self, pid, progress):
         """Run pdfparse.py on a paper in a child process and return its blocks.json. Ends the child
         when it takes longer than the limit or the library is stopped."""
@@ -478,6 +478,21 @@ def split_words(text, limit):
             raise ParseFailed("the parser stopped unexpectedly")
         return data
 
+    def _fail(self, pid, message):
+        pkg = self.root / pid
+        (pkg / "blocks.json").unlink(missing_ok=True)
+        shutil.rmtree(pkg / "figures", ignore_errors=True)
+        self._update(pid, state="failed", progress=None, error=one_line(message) or "parsing failed")
+
+
+# ---- blocks.json -> the shape tutor.py reads ---------------------------------
+ABBREV = re.compile(r"(?:\bet al|\bFig|\bEq|\bSec|\bApp|\bvs|\be\.g|\bi\.e|\bcf|\bNo|\bTab|\bApprox)\.$")
+
+
+def split_words(text, limit):
+    """Last resort for a run with no usable boundary: cut on whitespace."""
+    words = text.split()
+    return [" ".join(words[i:i + limit]) for i in range(0, len(words), limit)]
 
 
 def split_sentences(text, limit=MAX_WORDS):
@@ -570,6 +585,21 @@ def pack(sections):
     return chunks
 
 
+def unique_titles(sections, parent_of):
+    """Rename repeated titles in place (see paper_from_blocks)."""
+    original = {s["sid"]: s["title"] for s in sections if s.get("sid")}
+    count = Counter(s["title"] for s in sections)
+    for s in sections:
+        parent = original.get(parent_of.get(s.get("sid")))
+        if count[s["title"]] > 1 and parent:
+            s["title"] = f"{parent} › {s['title']}"
+    seen = Counter()
+    for s in sections:
+        seen[s["title"]] += 1
+        if seen[s["title"]] > 1:
+            s["title"] = f"{s['title']} ({seen[s['title']]})"
+
+
 def paper_from_blocks(data, pid):
     """Rules (the old ingest.py JSON is the model):
     - one section per heading, titled with the heading text, blocks in reading order;
@@ -581,6 +611,8 @@ def paper_from_blocks(data, pid):
       caption text only (the text inside the picture is noise); equations stay as text
     - non-front blocks before any heading go in "Preamble"; front blocks after a front
       "Abstract" heading go in "Abstract"
+    - section titles are unique, so a tool can name one: a repeated title is qualified with its
+      parent heading's ("Parent › Title"), and what is still repeated gets " (2)", " (3)"
     """
     blocks = data.get("blocks") or []
     pos = {b.get("id"): i for i, b in enumerate(blocks)}
@@ -596,6 +628,7 @@ def paper_from_blocks(data, pid):
             caption_of[i] = j
     taken = set(caption_of.values())
 
+    parent_of = {s.get("id"): s.get("parent") for s in data.get("sections") or [] if isinstance(s, dict)}
     sections = []
     cur = None
     in_abstract = False
@@ -606,20 +639,22 @@ def paper_from_blocks(data, pid):
         if zone == "front":
             if typ == "heading" and re.fullmatch(r"\W*abstract\W*", text, re.I):
                 in_abstract = True
-                cur = {"title": text, "parts": [], "appendix": False}
+                cur = {"title": text, "parts": [], "appendix": False, "sid": b.get("section")}
                 sections.append(cur)
                 continue
             if not in_abstract:
                 continue
         if typ == "heading":
             if text:
-                cur = {"title": text, "parts": [], "appendix": zone == "appendix"}
+                cur = {"title": text, "parts": [], "appendix": zone == "appendix", "sid": b.get("section")}
                 sections.append(cur)
             continue
         if typ == "figure":
             continue
         if typ == "table":
             cap = (blocks[caption_of[i]].get("text") or "").strip() if i in caption_of else ""
+            if not cap and b.get("label"):   # no caption block: the label alone, so get_table can find it by number
+                cap = f"{str(b['label']).strip()}:"
             text = f"{cap}\n{text}" if cap and text else cap or text
         if not text:
             continue
@@ -627,6 +662,7 @@ def paper_from_blocks(data, pid):
             cur = {"title": "Preamble", "parts": [], "appendix": zone == "appendix"}
             sections.append(cur)
         cur["parts"].append(text)
+    unique_titles(sections, parent_of)
     out = [{"title": s["title"], "text": "\n\n".join(s["parts"]), "appendix": s["appendix"]} for s in sections]
     return {"id": pid, "title": data.get("title") or pid, "sections": out, "chunks": pack(out)}
 
