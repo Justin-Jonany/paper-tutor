@@ -789,6 +789,14 @@ BAD_IDS = ["..", "%2e%2e", "..%2f..%2ftutor.py", "%2e%2e%2f%2e%2e%2ftutor.py", "
            "%E0%A4%A", "0123456789abcdef%2f..", "0123456789abcdef%0a", "chats.db", "%2e%2e%2fchats.db"]
 
 
+def test_an_oversized_saved_form_is_413_and_closes_the_connection(populated):
+    body = {"chat_id": populated.chat_id, "parent_id": None, "message": "q", "attachments": [],
+            "pad": "x" * (300 * 1024)}
+    s, data, r = req(populated, "POST", "/api/chat", body)
+    assert s == 413 and data["error"] and r.getheader("Connection") == "close"
+    assert len(ok(populated, "GET", f"/api/chats/{populated.chat_id}")["messages"]) == 2   # nothing added to the populated chat
+
+
 @pytest.mark.parametrize("cid", BAD_IDS)
 def test_path_tricks_in_a_chat_id_are_404_and_touch_nothing(populated, cid):
     secret = populated.dir / "secret.txt"

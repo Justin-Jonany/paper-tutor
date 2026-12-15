@@ -1443,6 +1443,8 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             return self._send(400, {"error": "bad json"})
         if isinstance(payload, dict) and "chat_id" in payload:
+            if len(data) > MAX_CHATS_JSON:   # the saved form carries quotes, not a conversation: same cap as the other chat requests
+                return self._refuse(413, f"the body is larger than {MAX_CHATS_JSON // 2**10} KB")
             return self._post_saved_chat(payload)
         if not busy.acquire(timeout=15):
             return self._send(409, {"error": "another question is still running"})
