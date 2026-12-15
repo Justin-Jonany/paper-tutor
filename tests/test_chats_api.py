@@ -14,7 +14,7 @@ import library
 from conftest import PAPER_ID, FIX, Tutor, make_doc_pdf, make_package
 from fake_engine import Turn, say
 from test_library import wait_for
-from test_chats_store import PNG, jpeg
+from test_chats_store import PNG, jpeg, turn
 
 from http.server import ThreadingHTTPServer
 
@@ -279,6 +279,20 @@ def test_a_second_question_in_a_chat_that_is_still_answering_is_refused(srv, eng
     t.join()
     assert of(first["events"], "done")
     assert [m["status"] for m in ok(srv, "GET", f"/api/chats/{chat['id']}")["messages"]] == ["complete", "complete"]
+
+
+def test_a_long_history_never_starts_with_an_answer_and_counts_every_cut_turn(srv, monkeypatch):
+    monkeypatch.setitem(srv.app.CFG, "ctx", 200)   # the character budget is 6 x ctx = 1200
+    store = srv.app.chat_store()
+    cid = new_chat(srv)["id"]
+    parent, last = None, None
+    for i in range(3):
+        q, a = turn(store, cid, parent, f"Q{i} " + "q" * 500, f"A{i} " + "a" * 500)
+        parent = last = a["id"]
+    msgs, cut = srv.app.saved_messages(store, cid, last)
+    # the 1200-character tail starts in the middle of turn 1 (with its answer): that answer goes too
+    assert [m["role"] for m in msgs] == ["user", "assistant"] and msgs[0]["content"].startswith("Q2 ")
+    assert cut == 2
 
 
 def test_the_answer_is_written_while_it_streams_and_a_closed_page_leaves_it_partial(srv, engine, monkeypatch):
