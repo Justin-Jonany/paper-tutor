@@ -276,6 +276,76 @@ def test_table_becomes_rows_with_caption_and_crop(tmp_path):
     assert data["quality"]["flagged_pages"] == []
 
 
+def sideways_page(doc, turn, rows, upright=None):
+    """A portrait page whose text runs up the page (turn 90) or down it (turn 270): a caption and a
+    ruled table laid out as on a landscape page, then drawn turned. upright is an ordinary
+    horizontal line (text, x, y) set on the same page."""
+    page = doc.new_page(width=W, height=H)
+    lw, lh = H, W                                    # the landscape frame the page is read in
+
+    def at(x, y):                                    # a point of the landscape frame on the portrait page
+        return pymupdf.Point(y, H - x) if turn == 90 else pymupdf.Point(W - y, x)
+
+    page.insert_text(at(72, 60), "Table 4: Counts by site, set sideways.", fontsize=9, fontname="helv", rotate=turn)
+    for r, row in enumerate(rows):
+        for c, cell in enumerate(row):
+            a, b = at(72 + c * 110, 80 + r * 18), at(72 + (c + 1) * 110, 80 + (r + 1) * 18)
+            page.draw_rect(pymupdf.Rect(a, b).normalize(), width=0.8)
+            page.insert_text(at(72 + c * 110 + 4, 80 + (r + 1) * 18 - 5), cell, fontsize=9, fontname="helv", rotate=turn)
+    if upright:
+        page.insert_text((upright[1], upright[2]), upright[0], fontsize=9, fontname="helv")
+    return page
+
+
+SIDEWAYS_SITES = ["Alder Creek", "Birch Run", "Cedar Bend", "Elm Gap", "Fir Hollow", "Hazel Ford", "Larch Point", "Maple Reach"]
+SIDEWAYS_ROWS = [["Site", "Density", "Interval"]] + [[n, f"{i + 3}.{i + 1}", f"{i + 1}.5-{i + 5}.9"] for i, n in enumerate(SIDEWAYS_SITES)]
+SIDEWAYS_TEXT = [f"- Site = {n}; Density = {i + 3}.{i + 1}; Interval = {i + 1}.5-{i + 5}.9" for i, n in enumerate(SIDEWAYS_SITES)]
+
+
+@pytest.mark.parametrize("turn", [90, 270], ids=["text running up", "text running down"])
+def test_a_sideways_table_page_is_read_as_upright_rows(tmp_path, turn):
+    doc = pymupdf.open()
+    sideways_page(doc, turn, SIDEWAYS_ROWS)
+    path = tmp_path / "side.pdf"
+    doc.save(path)
+    data = parse_pdf(path, tmp_path / "pkg", "side")
+    check_invariants(data)
+    table = next(x for x in data["blocks"] if x["type"] == "table")
+    assert table["text"].split("\n") == SIDEWAYS_TEXT
+    assert table["label"] == "Table 4" and table["flags"] == []
+    assert data["quality"]["flagged_pages"] == []
+    # the box stays in the page's own frame: it surrounds the cells where they are drawn
+    cells = [pymupdf.Rect(w[:4]) for w in doc[0].get_text("words") if w[4] in ("3.1", "10.8", "Maple")]
+    assert all(pymupdf.Rect(table["bbox"]).contains(c) for c in cells)
+    crop = pymupdf.Pixmap(str(tmp_path / "pkg" / table["crop"]))
+    assert crop.width < crop.height                   # drawn turned: the picture of the table is tall, not wide
+
+
+def test_the_upright_parts_of_a_sideways_page_are_kept(tmp_path):
+    doc = pymupdf.open()
+    sideways_page(doc, 90, SIDEWAYS_ROWS, upright=("Sampling notes are kept in the field log.", 300, 300))
+    path = tmp_path / "mixed.pdf"
+    doc.save(path)
+    data = parse_pdf(path, tmp_path / "pkg", "mixed")
+    table = next(x for x in data["blocks"] if x["type"] == "table")
+    assert table["text"].split("\n") == SIDEWAYS_TEXT
+    note = next(x for x in data["blocks"] if "field log" in x["text"])
+    assert note["type"] == "paragraph" and note["text"] == "Sampling notes are kept in the field log."
+    assert pymupdf.Rect(note["bbox"]).contains(pymupdf.Rect(doc[0].search_for("field log")[0]))
+
+
+def test_a_page_of_upright_text_with_a_rotated_stamp_is_not_turned(tmp_path):
+    b = Builder()
+    page = b.new_page()
+    b.heading(72, 72, "1 Results")
+    b.para(72, 100, 468, prose(4, 0))
+    page.insert_text((30, 700), "Stamp: a long identifier set up the margin of the page " * 2, fontsize=9, fontname="helv", rotate=90)
+    data = parse_pdf(b.save(tmp_path / "stamp.pdf"), tmp_path / "pkg", "stamp")
+    assert [x["type"] for x in data["blocks"]] == ["heading", "paragraph"]
+    assert data["blocks"][1]["text"] == prose(4, 0)
+    assert data["quality"]["flagged_pages"] == []
+
+
 def test_grouped_headers_are_joined_with_a_slash(tmp_path):
     b = Builder()
     page = b.new_page()
