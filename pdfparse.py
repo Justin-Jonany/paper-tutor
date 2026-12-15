@@ -547,6 +547,13 @@ def table_text(grid):
     return "\n".join(lines)
 
 
+def whole_words(page, rect):
+    """The words that touch rect, whole. A clip keeps only the characters inside it, so a word that
+    starts a little left of a table's first column would lose its first letters."""
+    wide = rect + (-60, 0, 60, 0)
+    return [w for w in page.get_text("words", clip=wide) if w[2] > rect.x0 + .5 and w[0] < rect.x1 - .5]
+
+
 def side_labels(page, rect):
     """Rotated text lines in rect as (text, box): a label written sideways beside the rows it names."""
     out = []
@@ -565,7 +572,7 @@ def physical_rows(page, cells, rect, turned, least=2):
     x-ranges, turned the rotated labels of the table. A line with text in one column only is
     a label (when it is the first column) or the wrapped end of a cell. Returns None unless
     at least `least` lines hold text in two or more columns, i.e. unless the row really is several rows."""
-    words = [w for w in page.get_text("words", clip=rect)
+    words = [w for w in whole_words(page, rect)
              if rect.y0 <= (w[1] + w[3]) / 2 <= rect.y1
              and not any(t.contains(pymupdf.Point((w[0] + w[2]) / 2, (w[1] + w[3]) / 2)) for _, t in turned)]
     columns = [i for i, c in enumerate(cells) if c]
@@ -689,9 +696,11 @@ def mend_cuts(page, tb, grid):
             continue
         rect = pymupdf.Rect(row.bbox)
         if words is None:
-            words = page.get_text("words", clip=box)
+            words = whole_words(page, box)
         mine = [w for w in words if rect.y0 <= (w[1] + w[3]) / 2 <= rect.y1]
-        cut = any(sum(w[0] < c[2] - .5 and w[2] > c[0] + .5 for _, c in cells) >= 2 for w in mine)
+        lo, hi = min(c[0] for _, c in cells), max(c[2] for _, c in cells)
+        cut = any(sum(w[0] < c[2] - .5 and w[2] > c[0] + .5 for _, c in cells) >= 2 or w[0] < lo - .5 or w[2] > hi + .5
+                  for w in mine)
         if not cut:
             continue
         turned = [t for _, t in side_labels(page, rect)]        # a label written sideways is not a cell's text

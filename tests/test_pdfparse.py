@@ -293,6 +293,20 @@ def test_a_column_edge_through_a_word_does_not_cut_the_word_between_two_cells(tm
                                          "- Site = Birch; Total = 987654321.4567; Share = 5.0"]
 
 
+def test_a_word_that_starts_left_of_the_first_column_keeps_its_first_letters(tmp_path):
+    b = Builder()
+    page = b.new_page()
+    b.text(72, 110, 468, "Table 7: Counts by site.", size=9, h=20)
+    for r, row in enumerate([["Site", "Count", "Share"], ["Alderwood", "12", "4.1"], ["Birchwood", "7", "5.0"]]):
+        for c, text in enumerate(row):
+            x = 100 + c * 70
+            page.draw_rect(pymupdf.Rect(x, 135 + r * 18, x + 70, 153 + r * 18), width=0.8)
+            page.insert_text((x + 4 - (14 if c == 0 and r else 0), 148 + r * 18), text, fontsize=9, fontname="helv")
+    data = parse_pdf(b.save(tmp_path / "edge.pdf"), tmp_path / "pkg", "edge")
+    table = next(x for x in data["blocks"] if x["type"] == "table")
+    assert table["text"].split("\n") == ["- Site = Alderwood; Count = 12; Share = 4.1", "- Site = Birchwood; Count = 7; Share = 5.0"]
+
+
 def test_a_header_or_cell_with_an_equals_sign_cannot_be_read_as_a_value(tmp_path):
     b = Builder()
     page = b.new_page()
