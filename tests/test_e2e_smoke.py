@@ -74,14 +74,20 @@ def test_an_engine_error_is_shown_not_swallowed(page, tutor_server, engine, watc
 @pytest.mark.xfail(strict=True, reason="app.js fills the paper select only after /api/papers answers, but the form is "
                    "usable at once; a question sent before that goes out with paper '' and fails with \"unknown paper ''\".")
 def test_a_question_sent_before_the_paper_list_loads_is_not_an_error(page, tutor_server, engine):
+    engine.script(say("Early answer."))
     held = []
-    page.route("**/api/papers", lambda route: held.append(route))   # hold the answer until after the question is sent
+    page.route("**/api/papers", lambda route: held.append(route))   # hold the list until after the early Enter
     page.goto(tutor_server.base)
     page.fill("#q", "too early?")
     page.press("#q", "Enter")
+    page.wait_for_timeout(300)   # the early Enter has been handled (sent or ignored) before the list arrives
+    assert held, "the page never asked for /api/papers"
+    held[0].continue_()
+    expect(page.locator("#paper option")).to_have_count(3)
+    if page.locator(".msg.user").count() == 0:
+        # a fix may ignore Enter until the list is in; the text is then still in the box
+        page.press("#q", "Enter")
     expect(page.locator(".msg.user")).to_have_count(1)
-    expect(page.locator("#send")).to_be_enabled()   # the turn has ended, with an answer or an error
-    try:
-        assert page.locator(".msg.err").count() == 0
-    finally:
-        held[0].continue_()
+    expect(page.locator("#send")).to_be_enabled()   # the turn has ended
+    assert page.locator(".msg.err").count() == 0
+    expect(page.locator(".msg.bot")).to_contain_text("Early answer.")
