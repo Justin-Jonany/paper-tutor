@@ -325,6 +325,15 @@ def test_an_engine_failure_ends_the_answer_as_an_error_with_the_reason(srv, engi
     assert [r for r, _ in sent] == ["user", "assistant", "user", "assistant", "user"]
 
 
+def test_an_engine_that_dies_mid_answer_leaves_a_partial_answer_with_the_reason(srv, engine):
+    chat = new_chat(srv)
+    engine.script(Turn(text="one two three four five six seven", die_after=3))
+    events = ask_saved(srv, chat, "q", parent=None)
+    assert of(events, "done")[0]["status"] == "partial"
+    a = ok(srv, "GET", f"/api/chats/{chat['id']}")["messages"][-1]
+    assert a["status"] == "partial" and a["content"] == "one two three" and "stopped before" in a["meta"]["error"]
+
+
 def test_the_stateless_form_is_unchanged_and_writes_nothing(srv, engine):
     engine.script(say("Stateless answer."))
     status, events = srv.chat({"paper": PAPER_ID, "messages": [{"role": "user", "content": "plain question"}]})

@@ -778,11 +778,16 @@ def saved_turn(turn, user, answer, emit):
                 warnings.append({"kind": "unverified_numbers", "items": ev["unverified"]})
             if ev.get("truncated"):
                 warnings.append({"kind": "truncated"})
+            # A stream that ends without a finish reason means the engine died mid-answer (chat_turn still says
+            # "done"); the text so far is kept, but not as a finished answer.
+            cut = ev.get("finish") is None
+            status = "partial" if cut else "complete"
             # Saved before the page hears "done", so a reply the page saw finish is always on disk.
-            end("complete", {"usage": {"prompt_tokens": ev.get("prompt_tokens"),
-                                       "completion_tokens": ev.get("completion_tokens"),
-                                       "tool_calls": ev.get("tool_calls"), "finish": ev.get("finish")}}, warnings)
-            ev = {**ev, "status": "complete"}
+            end(status, {"usage": {"prompt_tokens": ev.get("prompt_tokens"),
+                                   "completion_tokens": ev.get("completion_tokens"),
+                                   "tool_calls": ev.get("tool_calls"), "finish": ev.get("finish")},
+                         **({"error": "the engine stopped before the answer was finished"} if cut else {})}, warnings)
+            ev = {**ev, "status": status}
         emit({**ev, "chat_id": chat["id"], "message_id": aid})
 
     try:
