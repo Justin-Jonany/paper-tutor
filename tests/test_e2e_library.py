@@ -28,6 +28,13 @@ def script_list(page, *lists):
     return calls
 
 
+def stub_pdfs(page):
+    """Scripted lists name papers the server does not have. The page opens the first ready one by itself, and the 404 it
+    gets would land in `watched` only when the test is slow enough to still be running: answer it with a real PDF."""
+    pdf = make_pdf()
+    page.route("**/api/papers/*/pdf", lambda route: route.fulfill(body=pdf, content_type="application/pdf"))
+
+
 def row(page, title):
     return page.locator(".paper", has_text=title)
 
@@ -38,6 +45,7 @@ def empty_server(start_tutor, tmp_path):
 
 
 def test_every_state_is_shown_the_way_it_is(page, tutor_server, watched):
+    stub_pdfs(page)
     script_list(page, [
         entry("q", "Queued one", "queued", pages=None),
         entry("p", "Parsing one", "parsing", pages=None, progress={"done": 12, "total": 40}),
@@ -67,6 +75,7 @@ def test_every_state_is_shown_the_way_it_is(page, tutor_server, watched):
 
 
 def test_the_list_is_polled_while_a_paper_is_being_read_and_then_stops(page, tutor_server, watched):
+    stub_pdfs(page)
     calls = script_list(page,
                         [entry("p", "Slow one", "parsing", pages=None, progress={"done": 5, "total": 20})],
                         [entry("p", "Slow one", "parsing", pages=None, progress={"done": 15, "total": 20})],
@@ -102,6 +111,9 @@ def test_the_could_not_reach_note_goes_when_the_server_answers_again_with_the_sa
 def test_a_dropped_link_or_text_is_cancelled_everywhere_except_in_a_text_field(page, tutor_server, watched):
     page.goto(tutor_server.base)
     expect(page.locator(".paper")).to_have_count(1)
+    # Until PDF.js has drawn its first page it has document-level drag listeners that throw "this[#Z] is not iterable" for any
+    # dragged data (its editor types are registered with the first page); that is PDF.js's, not what this test checks.
+    expect(page.locator('.page[data-page-number="1"] canvas')).to_be_visible()
     probe = """([sel, type]) => { const dt = new DataTransfer(); dt.setData('text/uri-list', 'https://kiln.test/');
       const e = new DragEvent(type, { dataTransfer: dt, bubbles: true, cancelable: true });
       document.querySelector(sel).dispatchEvent(e); return e.defaultPrevented; }"""
