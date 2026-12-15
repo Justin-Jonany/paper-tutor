@@ -3,6 +3,9 @@ import { $, fmt, store } from "./util.js";
 import { initLayout } from "./layout.js";
 import { createLibrary } from "./library.js";
 import { closePdf, openPdf } from "./viewer.js";
+import { initSelection } from "./selection.js";
+import { initRegion } from "./region.js";
+import { highlights } from "./highlights.js";
 import { chat, initChat } from "./chat.js";
 import { initSidebar } from "./sidebar.js";
 import { initChatList } from "./chatlist.js";
@@ -15,6 +18,7 @@ function open(entry) {
   store.set("last", entry.id);
   library.select(entry.id);
   openPdf(entry.id);
+  highlights.setPaper(entry.id);
   chat.setPaper(entry);
 }
 
@@ -38,6 +42,7 @@ function closeOpen() {
   openId = null;
   store.del("last");
   closePdf();
+  highlights.setPaper(null);
   chat.setPaper(null);
 }
 
@@ -55,6 +60,14 @@ initLayout();
 initSidebar();
 initChat();
 initChatList();
+highlights.init();
+initSelection({
+  ask(quotes) { chat.addQuotes(quotes); chat.focus(); },
+  explain: (quotes) => chat.explain(quotes),
+  add: (quotes) => chat.addQuotes(quotes),
+  highlight: (quotes) => highlights.add(quotes),
+});
+initRegion({ onRegion: (r) => chat.addRegion(r), onProblem: (t) => chat.problem(t) });
 library.refresh();
 
 async function health() {

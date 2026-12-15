@@ -61,7 +61,7 @@ const msg = (text, retry) => {
 };
 
 function toolbar(on) {
-  for (const id of ["v-prev", "v-next", "v-page", "v-zout", "v-zin", "v-zoom", "v-fit", "v-find-toggle"]) $(id).disabled = !on;
+  for (const id of ["v-prev", "v-next", "v-page", "v-zout", "v-zin", "v-zoom", "v-fit", "v-find-toggle", "v-region"]) $(id).disabled = !on;
   if (!on) { $("v-pages").textContent = "/ 0"; $("v-page").value = ""; closeFind(); }
 }
 
@@ -104,6 +104,7 @@ function wire() {
     $("v-page").value = viewer.currentPageNumber;
     toolbar(true);   // the controls work only once the pages are laid out
   });
+  eventBus.on("pagerendered", (e) => rendered.forEach((f) => f(e.pageNumber)));
   eventBus.on("pagechanging", (e) => { $("v-page").value = e.pageNumber; remember(); });
   eventBus.on("scalechanging", (e) => { zoomLabel(e); remember(); });
   eventBus.on("updatefindmatchescount", (e) => countText(e.matchesCount));
@@ -283,3 +284,14 @@ export function closePdf() {
 
 // For tests and later stages: the viewer's parts.
 export const viewerParts = () => pv;
+
+// What the selection, highlight and region code needs: which paper is open, where a page is on screen and at what scale.
+const rendered = new Set();
+export const onPageRendered = (fn) => rendered.add(fn);   // called with the page number each time a page has been drawn
+export const currentPaper = () => cur?.id ?? null;
+export function pageView(n) {
+  if (!pv || !cur?.doc || !(n >= 1 && n <= pv.viewer.pagesCount)) return null;
+  const v = pv.viewer.getPageView(n - 1);
+  return v?.viewport ? v : null;
+}
+export function goToPage(n) { if (pv && cur?.doc) pv.viewer.currentPageNumber = clamp(n, 1, pv.viewer.pagesCount); }

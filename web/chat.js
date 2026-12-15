@@ -634,6 +634,31 @@ export const chat = {
     if (S.paper?.id === id) { S.seq++; S.paper = null; S.cur = null; S.list = []; renderLog(); changed(); }
     controls();
   },
+  // Quotes and regions from the PDF go into the box as chips.
+  addQuotes(quotes) { composer.add(quotes.map((q) => ({ type: "quote", text: q.text, page: q.page, block_id: q.block_id ?? null }))); },
+  focus() { $("q").focus(); },
+  problem: flash,
+  // "Explain": send the quote at once with a fixed question; what was half typed is put back afterwards.
+  async explain(quotes) {
+    chat.addQuotes(quotes);
+    if (editing || busy || $("q").disabled) { $("q").focus(); return; }
+    const prev = $("q").value;
+    $("q").value = "Explain this passage.";
+    await submit();
+    if (prev && !$("q").value) { $("q").value = prev; composer.fit(); }
+  },
+  // A rectangle cut from a page: kept with the chat (made now if this is a new one) and added as a chip.
+  async addRegion(r) {
+    if (!S.paper || S.paper.id !== r.paper || $("q").disabled) return;
+    try {
+      const c = await ensureChat();
+      if (!c) return;
+      const res = await fetch(`/api/chats/${enc(c.chat.id)}/images`, { method: "POST", headers: { "Content-Type": "image/png" }, body: r.blob });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body.error || "HTTP " + res.status);
+      composer.add([{ type: "region", page: r.page, box: r.box, image: body.image, thumb: r.thumb }]);
+    } catch (e) { flash("The region could not be added: " + e.message); }
+  },
   busyFor: (paperId) => !!busy && busy.paperId === paperId,
   onChange(f) { listeners.push(f); },
   open, startNew, refreshList,

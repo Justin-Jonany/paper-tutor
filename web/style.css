@@ -163,3 +163,27 @@ details pre{white-space:pre-wrap;max-height:260px;overflow:auto;margin:6px 0 2px
 .sw button{padding:0 7px;font-size:14px;line-height:1.3}
 .swn{font-variant-numeric:tabular-nums;padding:0 2px}
 .mstate .edit,.mstate .regen{color:var(--mut)}
+
+/* selection menu, highlights, region mode */
+#selmenu{position:fixed;z-index:30;display:flex;gap:2px;padding:3px;background:var(--card);border:1px solid var(--line);border-radius:8px;box-shadow:0 3px 12px rgba(0,0,0,.3)}
+#selmenu button{border:0;background:transparent;padding:2px 8px;font-size:13px}
+#viewer .page{position:relative}
+.hl-layer{position:absolute;inset:0;pointer-events:none;mix-blend-mode:multiply;z-index:2}
+.hl{position:absolute;border-radius:2px;background:rgba(255,226,0,.45)}
+.hl.hl-yellow,.hdot.hl-yellow{background:rgba(255,226,0,.55)}
+.hl.hl-green,.hdot.hl-green{background:rgba(80,220,100,.5)}
+.hl.hl-blue,.hdot.hl-blue{background:rgba(90,170,255,.5)}
+.hl.hl-pink,.hdot.hl-pink{background:rgba(255,120,190,.5)}
+.hl.flash{animation:hlflash .5s ease-in-out 4;outline:2px solid var(--acc)}
+@keyframes hlflash{50%{outline-color:transparent;filter:brightness(.6)}}
+#region-cap{position:absolute;inset:0;z-index:20;cursor:crosshair;background:rgba(44,93,143,.06)}
+#region-box{position:absolute;border:2px dashed var(--acc);background:rgba(44,93,143,.15);pointer-events:none}
+.hl-item{border:1px solid var(--line);border-radius:8px;background:var(--bg);padding:4px 6px}
+.hgo{display:flex;gap:6px;align-items:baseline;width:100%;text-align:left;border:0;background:transparent;padding:2px}
+.hdot{flex:0 0 auto;width:10px;height:10px;border-radius:50%;border:1px solid var(--line);display:inline-block}
+.hpg{flex:0 0 auto;color:var(--mut);font-size:12px}
+.htx{overflow-wrap:anywhere}
+.hrow{display:flex;gap:4px;align-items:center;margin-top:3px}
+.hrow select{padding:1px 4px;font-size:12px}
+.hnote{flex:1;min-width:0;font-size:12px;padding:1px 6px}
+.hdel{border:0;background:transparent;color:var(--mut);padding:0 6px;font-size:16px}
