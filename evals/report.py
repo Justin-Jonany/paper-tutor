@@ -1,0 +1,209 @@
+#!/usr/bin/env python3
+"""Markdown report from results.jsonl and grades.jsonl files.
+
+    python3 evals/report.py --results results/run1/results.jsonl --grades results/run1/grades.jsonl \\
+        [--compare modelA:A modelB:A] [--out report.md]
+
+One cell = (model label, condition). The report names the files it was built from. It never
+prints question, answer or fact text and never lists item ids: for held-out papers that means
+per paper id and per category only. Calls graded needs_judge are left out of the rates and
+counted separately; calls that ended in an error are counted and left out.
+"""
+import argparse
+import random
+import statistics
+import sys
+from collections import defaultdict
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import common  # noqa: E402
+
+SCORE = {"correct": 1.0, "partial": 0.5, "wrong": 0.0, "invented": 0.0}
+OUTCOMES = ("correct", "partial", "wrong", "invented")
+BOOT_N = 2000
+BOOT_SEED = 20261215
+
+
+def md_table(head, rows):
+    out = ["| " + " | ".join(head) + " |", "|" + "|".join("---" for _ in head) + "|"]
+    out += ["| " + " | ".join(str(c) for c in r) + " |" for r in rows]
+    return "\n".join(out)
+
+
+def pct(n, d):
+    return f"{n} ({100 * n / d:.1f}%)" if d else f"{n} (-)"
+
+
+def mean(xs):
+    xs = [x for x in xs if x is not None]
+    return statistics.fmean(xs) if xs else None
+
+
+def median(xs):
+    xs = [x for x in xs if x is not None]
+    return statistics.median(xs) if xs else None
+
+
+def f2(x, nd=2):
+    return "-" if x is None else f"{x:.{nd}f}"
+
+
+# ------------------------------------------------------------- bootstrap
+
+def bootstrap_ci(diffs, n=BOOT_N, seed=BOOT_SEED, level=0.95):
+    """Percentile interval of the mean difference, resampling questions with replacement."""
+    rng = random.Random(seed)
+    k = len(diffs)
+    means = sorted(sum(diffs[rng.randrange(k)] for _ in range(k)) / k for _ in range(n))
+    lo = means[int((1 - level) / 2 * n)]
+    hi = means[min(n - 1, int((1 + level) / 2 * n))]
+    return lo, hi
+
+
+def per_question(rows, key):
+    """question id -> mean of key(row) over its repeats (repeats are averaged within a question first)."""
+    by = defaultdict(list)
+    for r in rows:
+        v = key(r)
+        if v is not None:
+            by[r["id"]].append(v)
+    return {q: statistics.fmean(v) for q, v in by.items()}
+
+
+def paired(rows_a, rows_b, key):
+    a, b = per_question(rows_a, key), per_question(rows_b, key)
+    return [b[i] - a[i] for i in sorted(set(a) & set(b))]
+
+
+def describe_diff(name, diffs):
+    if not diffs:
+        return f"- {name}: no question is graded in both cells."
+    lo, hi = bootstrap_ci(diffs)
+    m = statistics.fmean(diffs)
+    win, loss = sum(d > 0 for d in diffs), sum(d < 0 for d in diffs)
+    if lo <= 0 <= hi:
+        verdict = "The interval includes zero: these data do not show a difference."
+    else:
+        verdict = "The interval excludes zero: the second cell is " + ("better." if m > 0 else "worse.")
+    return (f"- {name}: mean difference (second minus first) {m:+.3f}, 95% interval [{lo:+.3f}, {hi:+.3f}] "
+            f"over {len(diffs)} questions ({win} better, {loss} worse, {len(diffs) - win - loss} the same). {verdict}")
+
+
+# ------------------------------------------------------------------ cells
+
+def build_cells(results, grades):
+    """{(model, condition): {"rows": joined result+grade, "errors", "pending", "ungraded"}}"""
+    res = common.latest_by_key(results)
+    gr = common.latest_by_key(grades)
+    cells = defaultdict(lambda: {"rows": [], "errors": 0, "pending": 0, "ungraded": 0})
+    for key, r in res.items():
+        c = cells[(key[0], key[1])]
+        if r.get("error"):
+            c["errors"] += 1
+            continue
+        g = gr.get(key)
+        if g is None:
+            c["ungraded"] += 1
+        elif g["outcome"] not in SCORE:
+            c["pending"] += 1
+        else:
+            c["rows"].append({**r, **{k: g.get(k) for k in ("outcome", "refused", "false_refusal", "correct_refusal", "cause")}})
+    return cells
+
+
+def outcome_table(rows, group):
+    groups = defaultdict(list)
+    for r in rows:
+        groups[group(r)].append(r)
+    out = []
+    for name in sorted(groups):
+        rs = groups[name]
+        n = len(rs)
+        out.append([name, n] + [pct(sum(r["outcome"] == o for r in rs), n) for o in OUTCOMES]
+                   + [sum(bool(r["correct_refusal"]) for r in rs), sum(bool(r["false_refusal"]) for r in rs)])
+    return out
+
+
+OUT_HEAD = ["calls", "correct", "partial", "wrong", "invented", "correct refusals", "false refusals"]
+
+
+def cell_section(model, cond, c):
+    rows = c["rows"]
+    L = [f"## {model} / condition {cond}", "",
+         f"Graded calls: {len(rows)}. Left out: {c['errors']} errored, {c['pending']} waiting for the judge, "
+         f"{c['ungraded']} not graded yet."]
+    if not rows:
+        return "\n".join(L + [""])
+    if any(r["split"] == "heldout" for r in rows):
+        L += ["", "Held-out results: shown per paper id and per category only."]
+    L += ["", "### Outcomes", "", md_table([""] + OUT_HEAD, outcome_table(rows, lambda r: "all")), "",
+          "### By question category", "", md_table(["category"] + OUT_HEAD, outcome_table(rows, lambda r: r["category"])), "",
+          "### By paper", "", md_table(["paper"] + OUT_HEAD, outcome_table(rows, lambda r: r["paper"])), ""]
+    n = len(rows)
+    ncalls = [len(r.get("tool_calls") or []) for r in rows]
+    L += ["### Tool use", "",
+          md_table(["calls per question", "questions with at least one call", "cap hits"],
+                   [[f2(statistics.fmean(ncalls)), pct(sum(x > 0 for x in ncalls), n),
+                     sum(bool(r.get("cap_hit")) for r in rows)]]), ""]
+    tps = [r["completion_tokens"] / r["total_s"] for r in rows if r.get("completion_tokens") and r.get("total_s")]
+    L += ["### Timing", "",
+          md_table(["", "mean", "median"],
+                   [["time to first token (s)", f2(mean(r.get("ttft_s") for r in rows)), f2(median(r.get("ttft_s") for r in rows))],
+                    ["total seconds (last turn)", f2(mean(r.get("total_s") for r in rows)), f2(median(r.get("total_s") for r in rows))],
+                    ["seconds per call (all turns)", f2(mean(r.get("wall_s") for r in rows)), f2(median(r.get("wall_s") for r in rows))],
+                    ["completion tokens per second", f2(mean(tps), 1), f2(median(tps), 1)]]), "",
+          "Tokens per second is the final engine call's completion tokens over the turn's total time, "
+          f"so it reads low when tools were used. Available for {len(tps)} of {n} calls.", ""]
+    return "\n".join(L)
+
+
+def parse_cell(s):
+    model, _, cond = s.rpartition(":")
+    if not model:
+        raise ValueError(f"expected MODEL:CONDITION, got {s!r}")
+    return model, cond
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--results", nargs="+", required=True)
+    ap.add_argument("--grades", nargs="+", required=True)
+    ap.add_argument("--compare", nargs=2, action="append", metavar=("FIRST", "SECOND"),
+                    help="two cells as MODEL:CONDITION; paired difference second minus first")
+    ap.add_argument("--out", help="write Markdown here instead of stdout")
+    a = ap.parse_args(argv)
+
+    results, grades, src = [], [], []
+    for kind, paths, store in (("results", a.results, results), ("grades", a.grades, grades)):
+        for p in paths:
+            r, bad = common.read_jsonl(p)
+            store += r
+            src.append(f"- {kind} `{Path(p).name}` ({len(r)} lines, {bad} unreadable)")
+    cells = build_cells(results, grades)
+    L = ["# Evaluation report", "", "Built from:", *src, "",
+         "Rates are over graded calls. Score for paired differences: correct 1, partial 0.5, wrong or invented 0.", ""]
+    for (model, cond) in sorted(cells):
+        L.append(cell_section(model, cond, cells[(model, cond)]))
+    if a.compare:
+        L += ["## Paired differences", "",
+              f"Bootstrap over questions: {BOOT_N} resamples, seed {BOOT_SEED}. Repeats are averaged within a question first.", ""]
+        for first, second in a.compare:
+            try:
+                ca, cb = cells[parse_cell(first)], cells[parse_cell(second)]
+            except ValueError as e:
+                print(e, file=sys.stderr)
+                return 2
+            L += [f"**{first} vs {second}**", "",
+                  describe_diff("score", paired(ca["rows"], cb["rows"], lambda r: SCORE[r["outcome"]])),
+                  describe_diff("share correct", paired(ca["rows"], cb["rows"], lambda r: float(r["outcome"] == "correct"))), ""]
+    text = "\n".join(L) + "\n"
+    if a.out:
+        Path(a.out).write_text(text)
+    else:
+        sys.stdout.write(text)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
