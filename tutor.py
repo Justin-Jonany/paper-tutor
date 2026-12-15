@@ -118,6 +118,14 @@ def cut_to_tokens(text, n):
     return engine_json("/detokenize", {"tokens": tokens_of(text)[:n]})["content"]
 
 
+def engine_model():
+    """The model name the engine reports, or None."""
+    try:
+        return engine_json("/v1/models", timeout=10)["data"][0]["id"]
+    except (EngineError, KeyError, IndexError, TypeError):
+        return None
+
+
 def engine_ctx():
     """The context the engine really has; the page must not claim more."""
     try:
@@ -657,10 +665,27 @@ class Closed(Exception):
     pass
 
 
-def stream_completion(messages, tools, emit):
+def sampling_overrides(payload):
+    """Optional per-request temperature and seed (the eval runner sends them); bad values end the turn."""
+    out = {}
+    if payload.get("temperature") is not None:
+        t = payload["temperature"]
+        if isinstance(t, bool) or not isinstance(t, (int, float)) or not 0 <= t <= 2:
+            raise EngineError(f"bad request: temperature must be a number from 0 to 2, got {t!r}")
+        out["temperature"] = t
+    if payload.get("seed") is not None:
+        s = payload["seed"]
+        if isinstance(s, bool) or not isinstance(s, int):
+            raise EngineError(f"bad request: seed must be an integer, got {s!r}")
+        out["seed"] = s
+    return out
+
+
+def stream_completion(messages, tools, emit, overrides=None):
     """Run one engine call; stream text to the page. Returns (text, tool_calls, finish, usage)."""
     body = {"messages": messages, "stream": True, "temperature": CFG["temperature"],
             "max_tokens": CFG["max_gen"], "stream_options": {"include_usage": True}}
+    body.update(overrides or {})
     if tools:
         body["tools"] = TOOLS
     conn, base = _engine_conn()
@@ -714,6 +739,7 @@ def chat_turn(payload, emit):
     if not all(isinstance(m, dict) and isinstance(m.get("content"), str) for m in payload["messages"]):
         raise EngineError("bad request: every message needs a text 'content'")
     extra = [x for x in (payload.get("extra_sources") or []) if isinstance(x, str)][-30:]
+    overrides = sampling_overrides(payload)
     msgs = [m for m in payload["messages"] if m.get("role") in ("user", "assistant") and m["content"]]
     if not msgs or msgs[-1]["role"] != "user":
         raise EngineError("last message must be from the user")
@@ -754,9 +780,18 @@ def chat_turn(payload, emit):
                [{"role": "user", "content": question["content"]}]
     sources = [fixed_text] + extra + [m["content"] for m in msgs if m["role"] == "user"]
     n_calls, answer, usage, finish = 0, "", {}, None
+    prompt_total = completion_total = engine_calls = 0
+    gen_seconds, cap_hit = 0.0, False
     while True:
         allow = n_calls < CFG["max_tool_calls"]
-        answer, calls, finish, usage = stream_completion(messages, allow, emit)
+        t_call = time.monotonic()
+        try:
+            answer, calls, finish, usage = stream_completion(messages, allow, emit, overrides)
+        finally:
+            gen_seconds += time.monotonic() - t_call
+            engine_calls += 1
+        prompt_total += usage.get("prompt_tokens") or 0
+        completion_total += usage.get("completion_tokens") or 0
         if not calls and "<tool_call>" in answer:
             calls = parse_text_tool_calls(answer) if allow else []
             if calls:
@@ -779,6 +814,7 @@ def chat_turn(payload, emit):
                 result = (f"NOT RUN: the limit of {CFG['max_tool_calls']} tool calls per question "
                           "is used up. Answer now from what you have.")
                 tok, cut = 0, False
+                cap_hit = True
             else:
                 try:
                     args = json.loads(c["args"] or "{}")
@@ -808,7 +844,9 @@ def chat_turn(payload, emit):
     bad = unverified_numbers(answer, sources)
     emit({"type": "done", "finish": finish, "unverified": bad,
           "prompt_tokens": usage.get("prompt_tokens"), "completion_tokens": usage.get("completion_tokens"),
-          "tool_calls": n_calls, "truncated": finish == "length"})
+          "tool_calls": n_calls, "truncated": finish == "length",
+          "prompt_tokens_total": prompt_total, "completion_tokens_total": completion_total,
+          "engine_calls": engine_calls, "gen_seconds": round(gen_seconds, 3), "cap_hit": cap_hit})
     return answer
 
 
@@ -850,11 +888,13 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/papers":
             return self._send(200, papers_info())
         if path == "/api/health":
+            settings = {k: CFG[k] for k in ("temperature", "max_gen", "max_tool_calls", "tool_cap")}
             try:
                 engine_json("/health", timeout=5)
-                return self._send(200, {"engine": "ok", "url": CFG["engine"], "ctx": engine_ctx()})
+                return self._send(200, {"engine": "ok", "url": CFG["engine"], "ctx": engine_ctx(),
+                                        "model": engine_model(), **settings})
             except EngineError as e:
-                return self._send(200, {"engine": "down", "url": CFG["engine"], "error": str(e)})
+                return self._send(200, {"engine": "down", "url": CFG["engine"], "error": str(e), **settings})
         rel = "index.html" if path == "/" else path.lstrip("/")
         f = (WEB / rel).resolve()
         if WEB.resolve() not in f.parents or not f.is_file():

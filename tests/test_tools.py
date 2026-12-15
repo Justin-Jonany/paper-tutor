@@ -242,3 +242,68 @@ def test_arguments_that_are_not_a_json_object(app, engine):
     events = run_turn(app, ask("x"))
     assert "not valid JSON" in ev(events, "tool_call")[0]["result"]
     assert ev(events, "done")
+
+
+# ---- per-request sampling and the totals on done ----------------------------
+def test_temperature_and_seed_reach_every_engine_call_of_a_tool_turn(app, engine):
+    engine.script(call("get_table", number="1"), say("Quadrat has 2.7% error."))
+    events = run_turn(app, {**ask("What is the error in Table 1?"), "temperature": 0, "seed": 7})
+    assert ev(events, "done")
+    reqs = [r["body"] for r in engine.chat_requests()]
+    assert len(reqs) == 2 and all(b["temperature"] == 0 and b["seed"] == 7 for b in reqs)
+
+
+def test_absent_sampling_fields_leave_the_engine_request_as_before(app, engine):
+    engine.script(say("ok"))
+    run_turn(app, ask("x"))
+    body = engine.chat_requests()[0]["body"]
+    assert body["temperature"] == 0.2 and "seed" not in body
+    assert set(body) == {"messages", "stream", "temperature", "max_tokens", "stream_options", "tools"}
+    engine.reset()
+    engine.script(say("ok"))
+    run_turn(app, {**ask("x"), "temperature": None, "seed": None})   # null counts as absent
+    assert engine.chat_requests()[0]["body"] == body
+
+
+@pytest.mark.parametrize("extra, field", [
+    ({"temperature": "hot"}, "temperature"), ({"temperature": -0.1}, "temperature"),
+    ({"temperature": 2.5}, "temperature"), ({"temperature": True}, "temperature"),
+    ({"temperature": float("nan")}, "temperature"), ({"temperature": [0.5]}, "temperature"),
+    ({"seed": 1.5}, "seed"), ({"seed": "7"}, "seed"), ({"seed": True}, "seed"),
+])
+def test_bad_sampling_values_end_the_turn_with_an_error_naming_the_field(app, engine, extra, field):
+    events = run_turn(app, {**ask("x"), **extra})
+    assert events[-1]["type"] == "error" and field in events[-1]["message"]
+    assert not ev(events, "done") and engine.chat_requests() == []
+
+
+def test_edge_values_are_accepted(app, engine):
+    engine.script(say("a"), say("b"), say("c"))
+    for extra in ({"temperature": 0}, {"temperature": 2.0, "seed": 0}, {"seed": -1}):
+        assert ev(run_turn(app, {**ask("x"), **extra}), "done")
+
+
+def test_done_sums_usage_over_every_engine_call_of_the_turn(app, engine):
+    engine.script(Turn(tool_calls=[("get_table", {"number": "1"})], usage={"prompt_tokens": 1000, "completion_tokens": 30}),
+                  Turn(text="Answer.", usage={"prompt_tokens": 1200, "completion_tokens": 50}))
+    done = ev(run_turn(app, ask("x")), "done")[0]
+    assert (done["prompt_tokens"], done["completion_tokens"]) == (1200, 50)   # still the last call
+    assert (done["prompt_tokens_total"], done["completion_tokens_total"]) == (2200, 80)
+    assert done["engine_calls"] == 2 and done["cap_hit"] is False
+    assert done["gen_seconds"] > 0
+
+
+def test_gen_seconds_covers_the_time_inside_engine_calls(app, engine):
+    engine.script(Turn(text="one two three", first_delay=0.3))
+    done = ev(run_turn(app, ask("x")), "done")[0]
+    assert 0.3 <= done["gen_seconds"] < 5 and done["engine_calls"] == 1
+
+
+def test_cap_hit_only_when_a_call_was_refused(app, engine):
+    six = calls(*[("search", {"query": f"mussel {i}"}) for i in range(6)])
+    engine.script(six, say("done"))
+    assert ev(run_turn(app, ask("search a lot")), "done")[0]["cap_hit"] is True
+    engine.reset()
+    four = calls(*[("search", {"query": f"mussel {i}"}) for i in range(4)])
+    engine.script(four, say("done"))
+    assert ev(run_turn(app, ask("search exactly the limit")), "done")[0]["cap_hit"] is False

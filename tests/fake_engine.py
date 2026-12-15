@@ -1,5 +1,5 @@
 """A scripted stand-in for llama-server, speaking only what tutor.py uses:
-GET /health, GET /props, POST /tokenize, POST /detokenize and a streaming
+GET /health, GET /props, GET /v1/models, POST /tokenize, POST /detokenize and a streaming
 POST /v1/chat/completions. Tests queue Turns; each chat request consumes one.
 
 The tokenizer is one token per word or punctuation mark and round-trips
@@ -59,6 +59,7 @@ class FakeEngine:
         with self._lock:
             self.queue, self.requests = [], []
             self.n_ctx = self.default_ctx
+            self.model = "fake-model-q4"
             self.health_status = 200
             self.disconnects = 0
             self.overflows = 0
@@ -145,6 +146,8 @@ class _Handler(BaseHTTPRequestHandler):
             return self._json(e.health_status, {"status": "ok" if e.health_status == 200 else "loading model"})
         if self.path == "/props":
             return self._json(200, {"default_generation_settings": {"n_ctx": e.n_ctx}})
+        if self.path == "/v1/models":
+            return self._json(200, {"object": "list", "data": [{"id": e.model, "object": "model"}]})
         self._json(404, {"error": "not found"})
 
     def do_POST(self):
