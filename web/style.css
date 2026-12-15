@@ -157,3 +157,9 @@ details pre{white-space:pre-wrap;max-height:260px;overflow:auto;margin:6px 0 2px
 .qchip .qtx{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 .qchip .qthumb{height:28px;max-width:60px;object-fit:contain;border-radius:3px;border:1px solid var(--line);background:#fff}
 .qx{border:0;background:transparent;padding:0 5px;line-height:1.4;color:var(--mut)}
+
+/* branches */
+.sw{display:inline-flex;align-items:center;gap:2px}
+.sw button{padding:0 7px;font-size:14px;line-height:1.3}
+.swn{font-variant-numeric:tabular-nums;padding:0 2px}
+.mstate .edit,.mstate .regen{color:var(--mut)}

@@ -412,3 +412,101 @@ def test_a_chat_can_be_exported_as_a_markdown_file(page, srv, engine, watched):
     with page.expect_download() as d2:
         page.locator("#cl-list li.chat .cex").click()
     assert d2.value.suggested_filename.endswith(".md")
+
+
+# ---- U13: branches --------------------------------------------------------------------------------
+def versions(page, kind):
+    return page.locator(f".mrow.{kind} .swn")
+
+
+def test_edit_and_regenerate_make_branches_that_stay_switchable_after_a_restart(page, start_tutor, srv, data, engine, watched):
+    engine.script(say("A1"), say("A2"), say("A2 second try"), say("A1 for the edited question"))
+    open_page(page, srv)
+    ask(page, "Q1")
+    expect(page.locator(".msg.bot")).to_have_text("A1")
+    ask(page, "Q2")
+    expect(page.locator(".msg.bot")).to_have_text(["A1", "A2"])
+    expect(page.locator(".sw")).to_have_count(0)   # no switcher until there is something to switch to
+    # regenerate the last answer: a sibling under the same question
+    page.locator(".mrow.bot").nth(1).locator(".regen").click()
+    expect(page.locator(".msg.bot").nth(1)).to_have_text("A2 second try")
+    expect(versions(page, "bot")).to_have_text("2 of 2")
+    page.locator(".mrow.bot .swp").click()
+    expect(page.locator(".msg.bot").nth(1)).to_have_text("A2")
+    expect(versions(page, "bot")).to_have_text("1 of 2")
+    page.locator(".mrow.bot .swx").click()
+    expect(page.locator(".msg.bot").nth(1)).to_have_text("A2 second try")
+    expect(versions(page, "bot")).to_have_text("2 of 2")
+    # edit the first question: it opens in the box, and sending makes a sibling under the same parent
+    page.locator(".mrow.user").first.locator(".edit").click()
+    expect(page.locator("#q")).to_have_value("Q1")
+    expect(page.locator("#q-banner")).to_contain_text("Editing a question")
+    page.fill("#q", "Q1 edited")
+    page.press("#q", "Enter")
+    expect(page.locator(".msg.user")).to_have_text(["Q1 edited"])   # a list: it waits for the old branch to go
+    expect(page.locator(".msg.bot")).to_have_text(["A1 for the edited question"])
+    expect(page.locator("#q-banner")).to_be_hidden()
+    expect(versions(page, "user")).to_have_text("2 of 2")
+    sent = [m["content"] for m in engine.chat_requests()[-1]["body"]["messages"]][1:]
+    assert sent == ["Q1 edited"]   # the model never sees the old branch
+    # the old branch is intact and switchable
+    page.locator(".mrow.user .swp").click()
+    expect(page.locator(".msg.user")).to_have_text(["Q1", "Q2"])
+    expect(page.locator(".msg.bot")).to_have_text(["A1", "A2 second try"])
+    cid = jget(srv, "/api/chats")["chats"][0]["id"]
+    assert len(jget(srv, f"/api/chats/{cid}/tree")["messages"]) == 7   # nothing was deleted
+    assert watched == []
+    # a restart and a reload keep every branch
+    stop_server(srv)
+    again = start_tutor(data=data)
+    open_page(page, again)
+    expect(page.locator(".msg.user")).to_have_text(["Q1", "Q2"])
+    expect(versions(page, "user").first).to_have_text("1 of 2")
+    page.locator(".mrow.bot").nth(1).locator(".swp").click()
+    expect(page.locator(".msg.bot").nth(1)).to_have_text("A2")
+    page.locator(".mrow.user").first.locator(".swx").click()
+    expect(page.locator(".msg.user")).to_have_text(["Q1 edited"])
+    expect(page.locator(".msg.bot")).to_have_text(["A1 for the edited question"])
+
+
+def test_cancelling_an_edit_puts_back_what_was_in_the_box(page, srv, engine, watched):
+    engine.script(say("A1"))
+    open_page(page, srv)
+    ask(page, "Q1")
+    expect(page.locator(".msg.bot")).to_have_text("A1")
+    page.fill("#q", "half-typed follow-up")
+    page.locator(".mrow.user").first.locator(".edit").click()
+    expect(page.locator("#q")).to_have_value("Q1")
+    page.locator("#q-banner button", has_text="Cancel").click()
+    expect(page.locator("#q")).to_have_value("half-typed follow-up")
+    expect(page.locator("#q-banner")).to_be_hidden()
+    assert len(jget(srv, "/api/chats")["chats"]) == 1 and len(jget(srv, f"/api/chats/{jget(srv, '/api/chats')['chats'][0]['id']}/tree")["messages"]) == 2
+
+
+def test_editing_the_first_question_of_a_chat_and_regenerating_after_a_failure(page, srv, engine, watched):
+    engine.script(Turn(status=500, body="model crashed"), say("Second try works."))
+    open_page(page, srv)
+    ask(page, "first question")
+    expect(page.locator(".msg.err")).to_contain_text("HTTP 500")
+    page.locator(".mrow.bot .regen").click()   # an answer that failed can be asked for again
+    expect(page.locator(".msg.bot")).to_have_text("Second try works.")
+    expect(page.locator(".msg.err")).to_have_count(0)
+    expect(versions(page, "bot")).to_have_text("2 of 2")
+    page.locator(".mrow.bot .swp").click()
+    expect(page.locator(".msg.err")).to_contain_text("HTTP 500")
+    assert watched == []
+
+
+def test_a_partial_answer_can_be_regenerated_and_both_stay(page, srv, engine, watched):
+    engine.script(Turn(text=" ".join(f"w{i}" for i in range(60)), delay=0.1), say("The full answer."))
+    open_page(page, srv)
+    ask(page, "slow")
+    expect(page.locator(".msg.bot")).to_contain_text("w2")
+    page.click("#stop")
+    expect(page.locator(".mrow.bot .badge.warn")).to_contain_text("Stopped early")
+    page.locator(".mrow.bot .regen").click()
+    expect(page.locator(".msg.bot")).to_have_text("The full answer.")
+    expect(page.locator(".badge.warn")).to_have_count(0)
+    page.locator(".mrow.bot .swp").click()
+    expect(page.locator(".mrow.bot .badge.warn")).to_contain_text("Stopped early")
+    assert watched == ["request failed: " + page.url + "api/chat"]   # only the request the reader stopped

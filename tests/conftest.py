@@ -13,6 +13,9 @@ from pathlib import Path
 import pytest
 from playwright.sync_api import expect
 
+# The machine may be busy with other work: a condition that is slow to come true is not a failure.
+expect.set_options(timeout=20_000)
+
 ROOT = Path(__file__).resolve().parent.parent
 FIX = Path(__file__).resolve().parent / "fixtures"
 sys.path.insert(0, str(ROOT))

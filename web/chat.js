@@ -178,7 +178,7 @@ function controls() {
   $("q").disabled = off;
   $("q").placeholder = off ? reason : "Ask about the paper. Enter sends, Shift+Enter adds a line.";
   $("send").disabled = off || !!busy;
-  $("stop").disabled = !busy;
+  $("stop").disabled = !busy || !!busy.stopping;
   $("chat-reason").textContent = reason;
   $("chat-reason").hidden = !reason;
   $("chat-title").textContent = paperTitle();
@@ -246,8 +246,32 @@ function drawState(m) {
   r.state.replaceChildren(...kids);
   r.row.dataset.status = m.status;
 }
-// Branching adds its buttons here.
-function actions() { return []; }
+
+// Buttons that start or change a turn are off while an answer is being written.
+function idleButton(label, props, onclick) {
+  const locked = props.locked || (S.cur?.messages.some((m) => m.status === "generating"));
+  return h("button", { type: "button", "data-needs-idle": "1", ...(locked ? { "data-locked": "1", disabled: true } : {}), ...props.attrs, onclick }, label);
+}
+// "‹ 2 of 3 ›": the versions of a message, an edited question or a regenerated answer. Nothing is deleted, so each
+// stays reachable.
+function switcher(m) {
+  const sib = m.siblings;
+  if (!sib || sib.count < 2) return null;
+  const go = (d) => () => switchTo(sib.ids[sib.position - 1 + d]);
+  return h("span", { class: "sw", role: "group", "aria-label": "Versions of this message" },
+    idleButton("‹", { locked: sib.position === 1, attrs: { "aria-label": "Previous version", class: "swp" } }, go(-1)),
+    h("span", { class: "swn", text: `${sib.position} of ${sib.count}` }),
+    idleButton("›", { locked: sib.position === sib.count, attrs: { "aria-label": "Next version", class: "swn-btn swx" } }, go(1)));
+}
+function actions(m) {
+  const out = [];
+  if (m.role === "user") {
+    out.push(switcher(m), idleButton("Edit", { attrs: { class: "edit", title: "Rewrite this question; the answer to the old one is kept" } }, () => startEdit(m)));
+  } else {
+    out.push(idleButton("Regenerate", { attrs: { class: "regen", title: "Ask for another answer; this one is kept" } }, () => regenerate(m)), switcher(m));
+  }
+  return out.filter(Boolean);
+}
 
 function buildRow(c, m) {
   const user = m.role === "user";
@@ -331,9 +355,9 @@ async function refreshList() {
   } catch { /* the list stays as it was */ }
 }
 
-function showChat(view) {
+function showChat(view, keepBox) {
   S.cur = view ? adopt(view) : null;
-  loadDraft();
+  if (!keepBox) loadDraft();
   renderLog();
   changed();
   if (S.cur?.messages.some((m) => m.status === "generating" && !streams.has(m.id))) scheduleSync();
@@ -497,7 +521,7 @@ async function run(c, body) {
     else if (e instanceof ApiError) {
       flash(e.status === 409 ? (/another question/.test(e.message)
         ? "Another answer is being written (maybe in another window). Wait for it, then ask again." : e.message) : e.message);
-    } else lost = true;
+    } else { console.error("chat stream:", e); lost = true; }
   }
   if (!s.id) {   // never started
     if (lost) flash("The connection to the server was lost before the answer started.");
@@ -508,16 +532,65 @@ async function run(c, body) {
     if (lost) s.error = "the connection to the server was lost";
   }
   streams.delete(s.id);
-  busy = null;
   const m = S.cur?.chat.id === s.chatId ? S.cur.byId.get(s.id) : null;
   if (m) { applyStream(m, s); paintBot(m); }
-  if (!s.ended) scheduleSyncFor(s.chatId);
+  if (!s.ended) {
+    // The server learns that the reader has gone only when it next has a word to send: until then the answer is still
+    // "being written" there, and a new question or a regenerate would be refused. Hold the box until it has ended.
+    s.stopping = true;
+    controls();
+    await settle(s);
+  }
+  busy = null;
   controls();
   refreshList();
+  S.cur?.messages.forEach(drawState);   // the buttons of the earlier messages were off while this answer was written
   if (S.cur?.chat.id === s.chatId) $("q").focus();
   return true;
 }
-function scheduleSyncFor(chatId) { if (S.cur?.chat.id === chatId) scheduleSync(); }
+// Wait (briefly) for the server to close the answer a stream left, then show what it kept.
+async function settle(s) {
+  for (let i = 0; i < (s.error ? 3 : 40); i++) {
+    try {
+      const view = await api("GET", "/api/chats/" + enc(s.chatId));
+      const kept = view.messages.find((x) => x.id === s.id);
+      if (!view.messages.some((x) => x.status === "generating")) {
+        const m = S.cur?.chat.id === s.chatId ? S.cur.byId.get(s.id) : null;
+        if (m && kept) { Object.assign(m, { content: kept.content, status: kept.status, meta: { ...kept.meta, ...(s.error && !kept.meta?.error ? { error: s.error } : {}) } }); paintBot(m); }
+        return;
+      }
+    } catch { /* the server may be gone: the answer keeps what the page has */ }
+    await new Promise((r) => setTimeout(r, 150));
+  }
+}
+
+async function switchTo(id) {
+  if (busy || !S.cur) return;
+  const cid = S.cur.chat.id;
+  scrolls.set(cid, { follow, top: log.scrollTop });
+  try {
+    const view = await api("PATCH", "/api/chats/" + enc(cid), { switch_to: id });
+    // Not when a question was sent meanwhile: this view is older than the turn it would draw over.
+    if (S.cur?.chat.id === cid && !busy) showChat(view, true);
+  } catch (e) { flash("Could not switch: " + e.message); }
+}
+
+function startEdit(m) {
+  if (busy) return;
+  const draft = editing ? editing.draft : composer.snapshot();
+  const cid = S.cur.chat.id;
+  setEditing({ id: m.id, parent: m.parent_id, draft });
+  composer.restore({ text: m.content, atts: (m.meta?.attachments || []).map((a) => (a.type === "region"
+    ? { type: "region", page: a.page, box: a.box, image: a.image, thumb: a.image ? `/api/chats/${enc(cid)}/images/${enc(a.image)}` : null }
+    : { type: "quote", text: a.text, page: a.page, block_id: a.block_id ?? null })) });
+  $("q").focus();
+}
+
+async function regenerate(m) {
+  if (busy || !S.cur) return;
+  follow = true;
+  await run(S.cur, { chat_id: S.cur.chat.id, parent_id: m.parent_id, regenerate: true });
+}
 
 async function submit() {
   const text = $("q").value.trim();
