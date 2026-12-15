@@ -445,6 +445,15 @@ def main(argv=None):
         except (OSError, ValueError, http.client.HTTPException) as e:
             print(f"cannot list the app's papers at {a.tutor}: {type(e).__name__}: {e}", file=sys.stderr)
             return 2
+        # a library paper removed and re-added gets another id: its old answers and the new ones would mix in one file
+        moved = sorted({(r["paper"], r["library_id"], keys["library"][r["paper"]]) for r in recs
+                        if not r.get("error") and r.get("library_id") and r.get("paper") in keys["library"]
+                        and r["library_id"] != keys["library"][r["paper"]]})
+        if moved:
+            for paper, old, new in moved:
+                print(f"REFUSED: {paper} was answered by library paper {old} in {out_dir} but now resolves to {new}. "
+                      "Use a new --out folder.", file=sys.stderr)
+            return 2
         print("papers: " + ", ".join(f"{k} -> {v}" for k, v in sorted(keys["library"].items())))
 
     writer = common.JsonlAppender(results)

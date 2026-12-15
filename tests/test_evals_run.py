@@ -208,7 +208,8 @@ def test_kill_minus_nine_then_restart_loses_at_most_the_call_in_flight(tutor_ser
     engine.script(*[responder(delay=0.02, words=2)] * 200)
     out = tmp_path / "r"
     cmd = [sys.executable, str(ROOT / "evals" / "run.py"), "--tutor", tutor_server.base, "--model-label", "m1",
-           "--goldens", str(GOLDENS), "--out", str(out), "--no-pilot"]
+           "--goldens", str(GOLDENS), "--out", str(out), "--no-pilot",
+           "--papers-dir", str(tmp_path / "no-pdfs")]   # the real papers/ may hold a PDF under this id
     proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     f = out / "results.jsonl"
     try:
@@ -526,3 +527,21 @@ def test_a_golden_paper_the_library_lacks_stops_the_run_before_any_call(uploaded
                      "--no-pilot", "--only", QS[0], "--papers-dir", str(papers), "--paper-map", str(pm)]) == 0
     assert records(out)[0]["library_id"] == "upload-1a2b3c4d"
 
+
+def test_a_resume_that_resolves_a_paper_to_another_library_id_is_refused(uploaded_library, engine, tmp_path, capsys):
+    srv, papers = uploaded_library
+    out = tmp_path / "r"
+    out.mkdir()
+    old = {"runner_version": 1, "id": QS[1], "paper": PAPER, "model_label": "m1", "condition": "full", "repeat": 0,
+           "error": "", "library_id": "old-library-id"}
+    (out / "results.jsonl").write_text(json.dumps(old) + "\n" + json.dumps({**old, "id": QS[2], "library_id": None}) + "\n")
+    code = run.main(["--tutor", srv.base, "--model-label", "m1", "--goldens", str(GOLDENS), "--out", str(out),
+                     "--no-pilot", "--only", QS[0], "--papers-dir", str(papers)])
+    err = capsys.readouterr().err
+    assert code == 2 and len(engine.chat_requests()) == 0
+    assert PAPER in err and "old-library-id" in err and "upload-1a2b3c4d" in err and "new --out" in err
+    # records without a library_id are ignored: only those finished calls remain
+    (out / "results.jsonl").write_text(json.dumps({**old, "library_id": None}) + "\n")
+    engine.script(responder())
+    assert run.main(["--tutor", srv.base, "--model-label", "m1", "--goldens", str(GOLDENS), "--out", str(out),
+                     "--no-pilot", "--only", QS[0], "--papers-dir", str(papers)]) == 0
