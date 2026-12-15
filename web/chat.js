@@ -10,19 +10,28 @@ const MATH = [
   [/\$\$([\s\S]+?)\$\$/g, true], [/\\\[([\s\S]+?)\\\]/g, true],
   [/\\\(([\s\S]+?)\\\)/g, false], [/(?<![\\$\w])\$(?!\s)([^$\n]+?)(?<!\s)\$(?![\d$])/g, false],
 ];
+// Answers are untrusted: links open in a new tab (the conversations live in this one) and never carry the opener.
+DOMPurify.addHook("afterSanitizeAttributes", (n) => {
+  if (n.tagName === "A" && n.hasAttribute("href")) { n.setAttribute("target", "_blank"); n.setAttribute("rel", "noopener noreferrer"); }
+});
 function renderMarkdown(src) {
   const store = [];
   let s = src;
   for (const [rx, display] of MATH) {
     s = s.replace(rx, (_, tex) => { store.push([tex, display]); return `@@M${store.length - 1}@@`; });
   }
-  let html = DOMPurify.sanitize(marked.parse(s, { gfm: true, breaks: false }));
-  return html.replace(/@@M(\d+)@@/g, (m, i) => {
+  const html = marked.parse(s, { gfm: true, breaks: false });
+  // Put the math in first and sanitise the whole string last, so nothing KaTeX or the model wrote skips the sanitiser.
+  // Only text between tags is touched: a placeholder inside an attribute (a link's address or title) stays as it is,
+  // because KaTeX's markup would break out of the attribute's quotes.
+  const withMath = html.split(/(<[^>]*>)/).map((part) => part.startsWith("<") ? part : part.replace(/@@M(\d+)@@/g, (m, i) => {
     if (!store[+i]) return m;
     const [tex, display] = store[+i];
     try { return katex.renderToString(tex.trim(), { displayMode: display, throwOnError: false, output: "html" }); }
-    catch { return DOMPurify.sanitize(tex); }
-  });
+    catch { return esc(tex); }
+  })).join("");
+  // No images: an answer has no use for one, and a remote one would make the page fetch whatever address the model wrote.
+  return DOMPurify.sanitize(withMath, { FORBID_TAGS: ["img"] });
 }
 const NUM = /(?:(?<![\w.])[+\-−])?(?<![\d.])(?:\d+(?:,\d{3})*(?:\.\d+)?|\.\d+)(?:%|[kKmM](?![A-Za-z]))?/g;
 function underline(root, bad) {

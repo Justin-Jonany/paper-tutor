@@ -179,23 +179,54 @@ def test_each_paper_keeps_its_own_conversation_while_the_page_is_open(page, two_
 
 
 def test_switching_papers_during_an_answer_loses_nothing(page, two_papers, engine, watched):
-    engine.script(say("one two three four five six seven eight", chunk_words=1, delay=0.15))
+    full = "one two three four five six seven eight"
+    engine.script(say(full, chunk_words=1, delay=0.15))
     page.goto(two_papers.base)
     expect(page.locator(".paper")).to_have_count(2)
     pick(page, "First paper")
     page.fill("#q", "slow one")
     page.press("#q", "Enter")
     expect(page.locator(".msg.bot")).to_contain_text("one two")
+    # Hold on to the answer's element: it leaves the page when the other paper is shown, but keeps being written to.
+    seen = page.evaluate("() => { window.__first = document.querySelector('.msg.bot'); return window.__first.textContent.length; }")
     pick(page, "Second paper")
     expect(page.locator("#log .msg")).to_have_count(0)
     expect(page.locator("#send")).to_be_disabled()   # one answer at a time
     expect(page.locator("#chat-reason")).to_contain_text("Another answer is still being written")
     expect(page.locator("#stop")).to_be_enabled()
+    page.wait_for_function(f"() => window.__first.textContent.length > {seen}")   # more tokens arrived while it was out of sight
+    expect(page.locator("#log .msg")).to_have_count(0)   # and none of them landed in the second paper's log
     pick(page, "First paper")
-    expect(page.locator(".msg.bot")).to_contain_text("eight", timeout=15000)
+    expect(page.locator(".msg.bot")).to_have_text(full, timeout=15000)
     expect(page.locator("#send")).to_be_enabled()
     pick(page, "Second paper")
     expect(page.locator("#send")).to_be_enabled()
+    assert watched == []
+
+
+def test_math_is_added_before_the_sanitiser_runs_so_nothing_slips_past_it(page, tutor_server, engine, watched):
+    engine.script(say('See [x](https://x.test/$a$) and [y](/p "$b$") and <img src=x onerror="window.__pwned=1"> and $c^2$ end.'))
+    open_ready(page, tutor_server)
+    page.fill("#q", "math please")
+    page.press("#q", "Enter")
+    expect(page.locator(".msg.bot .katex")).to_have_count(1)   # only the plain one is math
+    expect(page.locator("#send")).to_be_enabled()
+    assert page.evaluate("window.__pwned") is None
+    expect(page.locator(".msg.bot img")).to_have_count(0)
+    assert page.evaluate("""() => [...document.querySelectorAll('.msg.bot *')]
+      .flatMap((e) => e.getAttributeNames()).filter((n) => n.includes('katex'))""") == []
+    expect(page.locator(".msg.bot a")).to_have_count(2)
+    assert watched == []
+
+
+def test_links_in_answers_open_in_a_new_tab(page, tutor_server, engine, watched):
+    engine.script(say("Read [the log](https://kiln.test/log) first."))
+    open_ready(page, tutor_server)
+    page.fill("#q", "where?")
+    page.press("#q", "Enter")
+    link = page.locator(".msg.bot a")
+    expect(link).to_have_attribute("target", "_blank")
+    expect(link).to_have_attribute("rel", "noopener noreferrer")
     assert watched == []
 
 

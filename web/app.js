@@ -19,11 +19,12 @@ function open(entry) {
 function onPapers(papers) {
   if (first) {
     first = false;
-    chat.libraryLoaded();
     // The paper read last time, else the first one that is ready.
     const last = papers.find((p) => p.id === store.get("last"));
     const pick = last || papers.find((p) => p.state === "ready");
     if (pick) open(pick);
+    // After the open: a question typed early is sent only once a paper is there to ask about.
+    chat.libraryLoaded();
     return;
   }
   const entry = papers.find((p) => p.id === openId);
@@ -44,8 +45,9 @@ const library = createLibrary({
   onRemoved(id) { chat.drop(id); if (id === openId) closeOpen(); },
 });
 
-// A file dropped beside the library must not make the browser leave the page.
-for (const ev of ["dragover", "drop"]) window.addEventListener(ev, (e) => { if (!$("library").contains(e.target)) e.preventDefault(); });
+// Anything dropped on the page (a file, a link, selected text) must not make the browser leave it; the library takes
+// files itself. Text fields are left alone so that text can still be dropped into them.
+for (const ev of ["dragover", "drop"]) window.addEventListener(ev, (e) => { if (!e.target.closest?.("input, textarea")) e.preventDefault(); });
 
 initLayout();
 initChat();

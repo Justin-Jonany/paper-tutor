@@ -93,21 +93,32 @@ def test_an_engine_error_is_shown_not_swallowed(page, tutor_server, engine, watc
     assert watched == []   # the engine's 500 reaches the page as an error event, not as a browser-level failure
 
 
-def test_a_question_sent_before_the_paper_list_loads_is_not_an_error(page, tutor_server, engine):
+def test_a_question_sent_before_the_paper_list_loads_is_sent_once_a_paper_is_open(page, tutor_server, engine):
     engine.script(say("Early answer."))
     held = []
     page.route("**/api/papers", lambda route: held.append(route))   # hold the list until after the early Enter
     page.goto(tutor_server.base)
     page.fill("#q", "too early?")
-    page.press("#q", "Enter")
-    page.wait_for_timeout(300)   # the early Enter has been handled (sent or ignored) before the list arrives
+    page.press("#q", "Enter")   # the only Enter: the page must send the question by itself
+    page.wait_for_function("() => document.getElementById('chat-reason').textContent.includes('still loading')")
     assert held, "the page never asked for /api/papers"
     held[0].continue_()
-    expect(page.locator(".paper")).to_have_count(1)
-    if page.locator(".msg.user").count() == 0:
-        # a fix may ignore Enter until the list is in; the text is then still in the box
-        page.press("#q", "Enter")
+    expect(page.locator(".msg.bot")).to_contain_text("Early answer.")
     expect(page.locator(".msg.user")).to_have_count(1)
+    expect(page.locator("#q")).to_have_value("")
     expect(page.locator("#send")).to_be_enabled()   # the turn has ended
     assert page.locator(".msg.err").count() == 0
-    expect(page.locator(".msg.bot")).to_contain_text("Early answer.")
+
+
+def test_a_question_sent_before_the_list_loads_stays_in_the_box_when_there_is_no_paper(page, start_tutor, tmp_path):
+    srv = start_tutor(data=tmp_path)
+    held = []
+    page.route("**/api/papers", lambda route: held.append(route))
+    page.goto(srv.base)
+    page.fill("#q", "too early?")
+    page.press("#q", "Enter")
+    page.wait_for_function("() => document.getElementById('chat-reason').textContent.includes('still loading')")
+    held[0].continue_()
+    expect(page.locator("#chat-reason")).to_contain_text("Open a paper")
+    expect(page.locator("#q")).to_have_value("too early?")
+    assert page.locator(".msg.user").count() == 0
