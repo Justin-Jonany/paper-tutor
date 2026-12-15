@@ -155,7 +155,9 @@ class Paper:
         self.blocks = [b for b in blocks_json["blocks"] if isinstance(b.get("text"), str)]
         self.sq = [squash(b["text"]) for b in self.blocks]
         self.nm = [norm(b["text"]) for b in self.blocks]
-        self.rows = [[r for r in (parse_row(l) for l in b["text"].split("\n")) if r] for b in self.blocks]
+        # only a table block's lines are rows: a sentence with two "name = value" parts is prose
+        self.rows = [[r for r in (parse_row(l) for l in b["text"].split("\n")) if r] if b.get("type") == "table" else []
+                     for b in self.blocks]
 
     def section_key(self, b):
         t = norm(self.sections.get(b.get("section"), ""))
@@ -177,6 +179,12 @@ def rank(paper, idxs, loc):
     return sorted(idxs, key=k)
 
 
+def is_row_quote(quote, loc):
+    """A quote is a table row when it has the "- " marker or the golden names a table; otherwise a sentence with
+    two "name = value" parts would be taken for one."""
+    return quote.lstrip().startswith("- ") or bool(loc.get("table"))
+
+
 def find_location(paper, loc):
     """-> dict(method, via, score, idxs, alt) for one gold location."""
     quote = loc["quote"]
@@ -185,7 +193,7 @@ def find_location(paper, loc):
     if exact:
         r = rank(paper, exact, loc)
         return {"method": "exact", "via": "text", "score": 1.0, "idxs": [r[0]], "alt": r[1:]}
-    qrow = parse_row(quote)
+    qrow = parse_row(quote) if is_row_quote(quote, loc) else None
     best_row = None
     if qrow:
         scored = [(row_score(qrow, row), i) for i, rows in enumerate(paper.rows) for row in rows]
@@ -262,7 +270,7 @@ def map_goldens(goldens, blocks_json):
                  "table": loc.get("table"), "method": m["method"], "via": m["via"], "score": m["score"],
                  "blocks": [b["id"] for b in blocks], "pages": sorted({b.get("page") for b in blocks if b.get("page")}),
                  "alternatives": [paper.blocks[i]["id"] for i in m["alt"][:MAX_ALT]], "math": has_math(loc["quote"]),
-                 "row": parse_row(loc["quote"]) is not None}
+                 "row": is_row_quote(loc["quote"], loc) and parse_row(loc["quote"]) is not None}
             if "part" in loc:
                 e["part"] = loc["part"]
             entries.append(e)

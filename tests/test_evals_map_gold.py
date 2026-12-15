@@ -226,6 +226,16 @@ def test_a_whole_table_match_needs_distinctive_numbers_and_prefers_the_named_tab
     assert one(d, loc(row, table="Table 9"))["blocks"] == ["b2"]
 
 
+def test_a_prose_sentence_with_two_assignments_is_text_not_a_table_row():
+    # "x = 0.1; y = 32" reads as two cells, but only a table block's lines are rows; the near-miss must go
+    # through the text comparison, which a row-shaped quote would skip once the paper has any parsed rows
+    sentence = "For the pilot we set the weight x = 0.1; y = 32 in all runs of the survey."
+    near = "For the pilot we set the weight x = 0.1; y = 32 in all runs of the surveys."
+    d = doc(blk(1, "Before. " + sentence + " After."), blk(2, TABLE, type_="table", label="Table 1"))
+    e = one(d, loc(near))
+    assert (e["method"], e["via"], e["blocks"], e["row"]) == ("fuzzy", "text", ["b1"], False)
+
+
 def test_unmatched_quotes_are_counted_by_what_they_are():
     d = doc(blk(1, "nothing relevant here at all"))
     es = map_gold.map_goldens(goldens(loc("- Run = x; Count = 123.5; Other = 77.25"), loc("$$a+b$$ stays unmatched here"),
