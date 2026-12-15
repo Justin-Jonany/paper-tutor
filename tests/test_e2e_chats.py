@@ -605,3 +605,38 @@ def test_a_damaged_chats_file_is_reported_in_one_plain_line(page, start_tutor, d
 def test_no_notice_when_the_chats_file_is_fine(page, srv, watched):
     open_page(page, srv)
     expect(page.locator("#health-note")).to_be_hidden()
+
+
+# ---- the server saying no ------------------------------------------------------------------------------
+# The server's own refusals are tested in test_chats_api.py; here the page is shown to say each one plainly.
+def test_chat_routes_that_answer_503_leave_the_library_and_pdf_usable_and_say_why(page, srv):
+    msg = "saved chats are unavailable: database is locked"
+    page.route("**/api/chats**", lambda r: r.fulfill(status=503, json={"error": msg}))
+    page.goto(srv.base)
+    expect(page.locator(".paper[aria-current]")).to_have_count(1)
+    expect(page.locator("#v-pages")).not_to_have_text("/ 0")   # the PDF still opens
+    expect(page.locator("#chat-reason")).to_contain_text(msg)
+    expect(page.locator("#q")).to_be_disabled()
+    expect(page.locator("#send")).to_be_disabled()
+    chats_tab(page)
+    expect(page.locator("#cl-note")).to_contain_text(msg)
+    expect(page.locator("#cl-new")).to_be_disabled()
+    expect(page.locator("#cl-q")).to_be_disabled()
+
+
+def test_a_question_that_is_too_large_is_refused_in_words_and_stays_in_the_box(page, srv):
+    page.route("**/api/chat", lambda r: r.fulfill(status=413, json={"error": "the body is larger than 256 KB"}) if r.request.method == "POST" else r.continue_())
+    open_page(page, srv)
+    ask(page, "a long question")
+    expect(page.locator("#chat-flash")).to_have_text("the body is larger than 256 KB")
+    expect(page.locator("#q")).to_have_value("a long question")
+    expect(page.locator("#send")).to_be_enabled()
+
+
+def test_deleting_a_paper_while_an_answer_is_being_written_says_why_it_did_not_happen(page, srv):
+    page.route(f"**/api/papers/{PAPER_ID}", lambda r: r.fulfill(status=409, json={"error": "an answer is being written for this paper"}) if r.request.method == "DELETE" else r.continue_())
+    open_page(page, srv)
+    page.locator(".paper .del").click()
+    page.locator(".paper .confirm .danger").click()
+    expect(page.locator("#results li.err")).to_contain_text("could not delete: an answer is being written for this paper")
+    expect(page.locator(".paper")).to_have_count(1)
