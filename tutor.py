@@ -42,7 +42,8 @@ CFG = {
 }
 
 # Notes files are optional: a path listed here that does not exist is reported
-# as MISSING. The shipped lists are empty because no hand-made notes ship.
+# as MISSING. The per-paper lists are empty because no hand-made notes ship;
+# system.md is always loaded.
 ALWAYS = ["system.md"]
 PAPERS = {
     "main": {"id": "2608.26762", "label": "Equal Ranking Quality, Different Decisions (main paper)",
