@@ -3,6 +3,7 @@ fake engine. Nothing here needs a model."""
 import http.client
 import json
 import re
+import sqlite3
 import threading
 import time
 
@@ -323,6 +324,29 @@ def test_an_engine_failure_ends_the_answer_as_an_error_with_the_reason(srv, engi
     # the failed answers had no text, so later prompts name them instead of leaving two questions in a row
     sent = [(m["role"], m["content"]) for m in engine.chat_requests()[-1]["body"]["messages"]][1:]
     assert [r for r, _ in sent] == ["user", "assistant", "user", "assistant", "user"]
+
+
+def test_a_failed_final_write_still_ends_the_answer_and_does_not_lock_the_chat(srv, engine, monkeypatch):
+    chat = new_chat(srv)
+    store = srv.app.chat_store()
+    real, calls = store.finish, []
+
+    def flaky(*a, **kw):
+        calls.append(a[1])
+        if len(calls) == 1:
+            raise sqlite3.OperationalError("disk I/O error")
+        return real(*a, **kw)
+
+    monkeypatch.setattr(store, "finish", flaky)
+    engine.script(say("An answer."))
+    events = ask_saved(srv, chat, "q", parent=None)
+    assert of(events, "error")   # the page still hears about it
+    assert calls == ["complete", "error"]
+    a = ok(srv, "GET", f"/api/chats/{chat['id']}")["messages"][-1]
+    assert a["status"] == "error"
+    engine.script(say("Next."))
+    ask_saved(srv, chat, "again")   # not refused with 409
+    assert path_texts(srv, chat)[-1] == "Next."
 
 
 def test_an_engine_that_dies_mid_answer_leaves_a_partial_answer_with_the_reason(srv, engine):

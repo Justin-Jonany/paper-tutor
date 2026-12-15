@@ -752,10 +752,11 @@ def saved_turn(turn, user, answer, emit):
         ctx = st["context"]
         if ctx.get("dropped_turns"):
             warnings = [{"kind": "history_trimmed", "dropped_turns": len(ctx["dropped_turns"])}, *warnings]
-        st["ended"] = True
         store.finish(aid, status, st["text"],
                      {"tool_calls": st["tools"], "warnings": list(warnings), **extra,
                       "context": {k: ctx[k] for k in ("fixed_tokens", "history_tokens", "kept_messages") if k in ctx}})
+        # After the write: a finish that raised must leave the error path free to try again.
+        st["ended"] = True
 
     def on_event(ev):
         kind = ev["type"]
@@ -802,7 +803,10 @@ def saved_turn(turn, user, answer, emit):
     except Exception as e:
         reason = str(e) if isinstance(e, EngineError) else f"{type(e).__name__}: {e}"
         if not st["ended"]:
-            end("error", {"error": reason})
+            try:
+                end("error", {"error": reason})
+            except (sqlite3.Error, OSError):
+                pass   # the page still hears the error; start-up turns a stuck row into a partial one
         try:
             emit({"type": "error", "message": reason, "chat_id": chat["id"], "message_id": aid, "status": "error"})
         except Closed:
