@@ -714,8 +714,8 @@ def main(argv):
         print(f"arxiv {aid}: {'already in the library' if meta.get('duplicate') else 'added'}")
 
     if not lib.become_owner():   # the app (or another `add`) is parsing: it reads what was stored
-        queued = sum(m["state"] == "queued" for m in lib.list_papers())
-        print(f"another process is running the library; {queued} paper(s) are queued for it to parse")
+        waiting = sum(m["state"] in ("queued", "parsing") for m in lib.list_papers())
+        print(f"another process is running the library; {waiting} paper(s) are waiting for it to parse")
         return 1 if bad else 0
     tty = sys.stdout.isatty()
     try:
