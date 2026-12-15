@@ -1,0 +1,61 @@
+# paper-tutor decisions
+
+This file holds settled decisions only, then the status log. Entries are append-only: one dated entry each, and an old entry is never rewritten. To change a decision, add a new entry that says what it supersedes and mark the old one "Superseded by ...". Things still under discussion live in the plan (`~/Handoffs/paper-tutor-product.md`), not here. The status log at the bottom gets one dated line or short paragraph per working session.
+
+## Decisions
+
+### 2026-12-02 — Personal project, private repo
+Personal project, private repo. Not commercial.
+
+### 2026-12-02 — General, not tailored
+The app must work on any research paper. Nothing may be tuned to the current test papers' topics, above all when building context and notes.
+
+### 2026-12-02 — Process
+A lead session plans and reviews; Sonnet subagents do the work. Changes arrive as PRs on top of `main`, and the owner merges them. Worktrees live in `~/Projects/paper-tutor-wt/`.
+
+### 2026-12-02 — Citations never break the UI
+A missing, unknown or malformed citation shows a warning and nothing else changes.
+
+### 2026-12-02 — Cloud use is opt-in and paper-only
+The app asks before sending a paper to a cloud model. Cloud calls send the paper only. Chat works with no prepared context.
+
+### 2026-12-02 — Goldens are judged by the lead session
+The lead session judges the goldens, with an isolated Opus screen as the bar. Opus runs only on samples, after a pilot and a cost estimate.
+
+### 2026-12-02 — arXiv HTML only
+arXiv HTML only, no PDF work, no image support. Superseded by 2026-12-15 "Scope" and 2026-12-15 "Figures".
+
+### 2026-12-15 — Scope
+An offline reader with a PDF viewer beside the chat. The reader can select or highlight text and send it to the chat. Chats are saved and can be restarted from any earlier message. Several local models are supported, each evaluated. Supersedes the 2026-12-02 "arXiv HTML only" entry on PDFs.
+
+### 2026-12-15 — Figures
+Figure and image understanding is in scope. Supersedes the 2026-12-02 "arXiv HTML only" entry on images.
+
+### 2026-12-15 — Large documents
+Design for large PDFs (long appendices, surveys, theses), not for the six small test papers.
+
+### 2026-12-15 — Fine-tuning allowed
+Fine-tuning is allowed where it measurably helps and stays general across fields. (Earlier the same day the owner had said none was needed.)
+
+### 2026-12-15 — Context is prepared from the UI
+Drop papers in (several at once), press a button, and choose online (a frontier model) or offline (local models).
+
+### 2026-12-15 — Citation checker
+A small open decision model run locally checks each cited sentence against its cited passage, and only where a citation makes sense. It works in the style of the hosted "Jev" model: it returns a probability that a claim is supported, in one pass.
+
+### 2026-12-15 — Fewer PRs
+Work in phases with one or two PRs each, not waves.
+
+### 2026-12-15 — Docs layout
+Decisions and the status log live in this file. The plan under discussion stays outside the repo in `~/Handoffs/paper-tutor-product.md`. `CLAUDE.md` is the project map.
+
+### 2026-12-15 — Repo cleanup
+The leftovers of the first use of the app were removed. Study copies: `reading/` (3 files). Hand-made single-paper notes: `context/main/` (7 files), `context/soars/summary.md`, `context/numtrace/summary.md`. One-off check reports: `checks/facts.md`, `checks/facts-recheck.md`, `checks/app.md`. Personal-profile hooks: `justin.md`, `accesspoint.md` and `ranker.md` are no longer loaded by `tutor.py` and the "About" sections are gone from `context/system.md`. The shipped notes lists are empty; `checks/questions.json` and the `.gitignore` lines for the personal files stay.
+
+## Status log
+
+- 2026-12-02: repo created (private), initial commit pushed, plan written. The three profile files, models, papers, logs and data are ignored by git.
+- 2026-12-02: Wave 1 done as two draft PRs. #1 test-foundation (branch test-foundation): fake engine, synthetic ecology paper, pytest + Playwright, CI; GitHub run 46807449659 green (142 passed, 7 strict xfail = known bugs: 4 parallel tool results overflow, EOF mid-answer reported as done, malformed HTML crash, read_section("B") returns Abstract, question sent before paper list loads). #2 goldens (branch goldens): SPEC, validate.py, freeze.py, selftest, 125 questions + 15 follow-ups for 5 papers; authored by Sonnet, blind-checked up to 3 rounds; Opus screened 15 (3 grader-breaking, fixed). Not frozen. Decisions (Justin): the lead judges goldens; Opus only on samples; nothing tailored to these papers' topics (LLMs, ranking, finance), above all context/notes; add context/system.md to PR 5. Open: full Opus screen of goldens (about 1-1.5M Opus tokens) pending Justin; Codex cross-check not done; Opus PDF-observation study (opus-study/ in ~/Projects/paper-tutor-wt): pilot done ($0.13; Opus read the whole PDF in one call), 7 runs blocked by auto mode pending Justin's direct OK. Agents leaked held-out details in four reports, so this lead session saw some; use a fresh session for PR 7 onward. Worktrees: ~/Projects/paper-tutor-wt/{test-foundation,goldens}; golden work folders golden-authors/, golden-blind/, golden-round2/, golden-round3/, golden-screen/ there.
+- 2026-12-02 (later): Full Opus screen of the remaining 125 goldens (Justin approved): ok 93, fix 32, drop 0, 10 grader-breaking; fixes applied, notes that only silenced validator errors removed, weak equivalents removed; all 5 sets 0 errors, selftest passes; committed 16ec75d on goldens, NOT pushed (auto mode blocked push/PR edit; needs Justin's OK). Not frozen. Open: validator can't accept an equivalent for a non-numeric cross_section part without a note (2611.20423-q19 left unfixed for this); Codex cross-check. Opus PDF study done (8 runs, ~$2.14, isolation clean, coded in opus-study/coding/): 8/8 pass; Opus reads the whole PDF in one Read (attached as a document), no Grep/search/re-reads, cites section+page+table, turn 2 answers from cache (~$0.02); cost tracks the paper's token count; paged Read failed (no poppler). Implication for PR 5 context: whole paper as a stable cached prefix with page/section/table markers, own text layer, retrieval only as a later cost optimisation.
+- 2026-12-15: Plan rewritten at Justin's request: PDF viewer, selection to chat, highlights, branching chats, several models, online/offline context packs, live citation checks. 11 PRs in 5 waves became 5 phases with 6 new PRs. Old PR numbers above (PR 5, PR 7) refer to the old plan. Nothing built since 2026-12-02. Waiting for Justin's go and his answers on hosting and text source.
+- 2026-12-15 (later): Decisions and status log moved here from the handoff. Repo cleanup on branch `repo-cleanup`, stacked on #1: leftovers removed, `CLAUDE.md` and `DECISIONS.md` added. Test result on the branch: 142 passed, 7 xfailed (same as #1).
