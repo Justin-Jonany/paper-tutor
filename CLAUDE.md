@@ -11,7 +11,7 @@ paper-tutor is a local, offline research-paper reader: a PDF viewer beside a cha
 - `context/system.md`: the shared tutor instructions, always loaded.
 - `checks/questions.json`: a held-out question set. Do not use it in prompts or tuning.
 - `tests/`: pytest + Playwright suite on a fake engine and fixtures (`tests/fixtures/`); it needs no models, papers or personal files.
-- `.github/workflows/tests.yml`: CI that runs the suite.
+- `.github/workflows/tests.yml`: the definition of the checks. GitHub Actions is off for this repo, so nothing runs it; see Checks.
 - `papers/`, `models/`, `logs/`, `data/` are git-ignored local folders (`data/` is reserved for saved chats and is not read yet). The goldens live on the `goldens` branch (PR #2) until it is merged.
 
 ## Which doc to open
@@ -41,9 +41,9 @@ paper-tutor is a local, offline research-paper reader: a PDF viewer beside a cha
 - Nothing may be tailored to the topics of the current test papers: no topic words, paper-specific headings or tuned rules in prompts, specs, retrieval or ingest. Reviewers check this in every PR.
 - Held-out goldens never appear in a prompt, example, note or tuning decision.
 
-## Checks (the same as `.github/workflows/tests.yml`)
+## Checks (defined in `.github/workflows/tests.yml`)
 
-`uv sync --locked`, `uv run playwright install --with-deps chromium` (drop `--with-deps` on a Mac), `uv run pytest -v`. The suite needs no models, papers or personal notes.
+GitHub Actions is turned off for this repo (the account can't run it), so nothing runs on a push or a PR. The workflow file stays as the definition of the checks. Run them locally before every push and put the real output in the PR body: `uv sync --locked`, `uv run playwright install --with-deps chromium` (drop `--with-deps` on a Mac), `uv run pytest -v`. The suite needs no models, papers or personal notes.
 
 ## PR review
 

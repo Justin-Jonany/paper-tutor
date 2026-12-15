@@ -67,6 +67,9 @@ An Opus session orchestrates; subagents stay Sonnet.
 ### 2026-12-15 — Personal notes deleted
 The owner had the three untracked personal notes files (`context/justin.md`, `context/accesspoint.md`, `context/ranker.md`) deleted from his disk, so their `.gitignore` lines were removed.
 
+### 2026-12-15 — CI off, checks run locally
+GitHub Actions is disabled for the repo: the account's Actions billing is blocked, so the runs on PR #3 failed in seconds without running a test. `.github/workflows/tests.yml` stays as the definition of the checks. The checks are run locally before every push and their real output goes in the PR body.
+
 ## Status log
 
 - 2026-12-02: repo created (private), initial commit pushed, plan written. The three profile files, models, papers, logs and data are ignored by git.
