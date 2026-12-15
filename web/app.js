@@ -160,9 +160,27 @@ $("stop").addEventListener("click", () => ctrl && ctrl.abort());
 $("new").addEventListener("click", reset);
 $("paper").addEventListener("change", reset);
 
-(async function init() {
+// The select lists the ready papers; the real library screen comes later. While some are
+// still being read the list is asked for again, adding what has become ready.
+async function loadPapers() {
   const ps = await (await fetch("/api/papers")).json();
-  for (const p of ps) { const o = document.createElement("option"); o.value = p.key; o.textContent = p.label + (p.paper_json ? "" : " (paper JSON missing)"); $("paper").append(o); }
+  const have = new Set([...$("paper").options].map((o) => o.value));
+  for (const p of ps) {
+    if (p.state !== "ready" || have.has(p.id)) continue;
+    const o = document.createElement("option"); o.value = p.id; o.textContent = p.title || p.id; $("paper").append(o);
+  }
+  const waiting = ps.filter((p) => p.state === "queued" || p.state === "parsing").length;
+  const failed = ps.filter((p) => p.state === "failed").length;
+  const note = [];
+  if (!ps.length) note.push("No papers yet. Add some with: python library.py add file.pdf");
+  if (waiting) note.push(`${waiting} paper(s) still being read`);
+  if (failed) note.push(`${failed} paper(s) could not be read`);
+  $("libnote").textContent = note.join(". ");
+  if (waiting) setTimeout(() => loadPapers().catch(() => {}), 3000);
+}
+
+(async function init() {
+  await loadPapers();
   const health = async () => {
     try { const h = await (await fetch("/api/health")).json(); $("engine").textContent = h.engine === "ok" ? `engine ${h.url} ok, context ${fmt(h.ctx)}` : `engine DOWN (${h.url})`; }
     catch { $("engine").textContent = "tutor server not reachable"; }

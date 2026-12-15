@@ -2,6 +2,7 @@
 import pytest
 from playwright.sync_api import expect
 
+from conftest import make_package
 from fake_engine import Turn, call, say
 
 pytestmark = pytest.mark.e2e
@@ -20,7 +21,7 @@ def watched(page):
 def open_ready(page, tutor_server):
     """Open the page and wait until init() has filled the paper list: the select is empty until /api/papers answers."""
     page.goto(tutor_server.base)
-    expect(page.locator("#paper option")).to_have_count(3)
+    expect(page.locator("#paper option")).to_have_count(1)
     expect(page.locator("#engine")).to_contain_text("ok, context")
 
 
@@ -29,6 +30,36 @@ def test_page_loads_and_shows_the_engine_and_papers(page, tutor_server, watched)
     expect(page).to_have_title("Paper tutor")
     expect(page.locator("#send")).to_be_enabled()
     expect(page.locator("#stop")).to_be_disabled()
+    assert watched == []
+
+
+def test_an_empty_library_says_how_to_add_papers(page, start_tutor, tmp_path, watched):
+    srv = start_tutor(data=tmp_path)
+    page.goto(srv.base)
+    expect(page.locator("#libnote")).to_contain_text("No papers yet")
+    expect(page.locator("#paper option")).to_have_count(0)
+    assert watched == []
+
+
+def test_only_ready_papers_are_listed_and_the_others_are_counted(page, start_tutor, tmp_path, watched):
+    make_package(tmp_path / "library", "broken", None, state="failed", error="the PDF could not be read")
+    srv = start_tutor(data=tmp_path)
+    page.goto(srv.base)
+    expect(page.locator("#libnote")).to_contain_text("1 paper(s) could not be read")
+    expect(page.locator("#paper option")).to_have_count(0)
+    assert watched == []
+
+
+def test_a_paper_that_is_being_read_is_listed_once_it_is_ready(page, start_tutor, tmp_path, watched):
+    from conftest import make_pdf
+    import library
+    lib = library.Library(tmp_path / "library")
+    lib.add_pdf(make_pdf(["A page of text."]), "slow one.pdf")   # parsed by the server's worker
+    srv = start_tutor(data=tmp_path)
+    page.goto(srv.base)
+    expect(page.locator("#paper option")).to_have_count(1, timeout=15000)   # the page asks again while papers are being read
+    expect(page.locator("#paper option")).to_have_text("slow one")   # no title found in the PDF: the file name
+    expect(page.locator("#libnote")).to_have_text("")
     assert watched == []
 
 
@@ -83,7 +114,7 @@ def test_a_question_sent_before_the_paper_list_loads_is_not_an_error(page, tutor
     page.wait_for_timeout(300)   # the early Enter has been handled (sent or ignored) before the list arrives
     assert held, "the page never asked for /api/papers"
     held[0].continue_()
-    expect(page.locator("#paper option")).to_have_count(3)
+    expect(page.locator("#paper option")).to_have_count(1)
     if page.locator(".msg.user").count() == 0:
         # a fix may ignore Enter until the list is in; the text is then still in the box
         page.press("#q", "Enter")

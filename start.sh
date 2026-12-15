@@ -4,7 +4,7 @@
 #   ./start.sh 27b        27B; add --mtp for multi-token-prediction speculative decoding
 #   options: --mtp  --no-open  --context-dir DIR
 # Env: LLAMA_PORT (8091)  TUTOR_PORT (8765)  CTX (40960)
-#      PAPERS_DIR (./papers)  MODELS_DIR (./models)  DATA_DIR (./data)
+#      MODELS_DIR (./models)  DATA_DIR (./data; the paper library is DATA_DIR/library)
 # Ctrl-C stops only the processes this script started.
 set -u
 cd "$(dirname "$0")"
@@ -23,7 +23,7 @@ while [ $# -gt 0 ]; do
   shift
 done
 LLAMA_PORT=${LLAMA_PORT:-8091}; TUTOR_PORT=${TUTOR_PORT:-8765}; CTX=${CTX:-40960}
-PAPERS_DIR=${PAPERS_DIR:-$ROOT/papers}; MODELS_DIR=${MODELS_DIR:-$ROOT/models}; DATA_DIR=${DATA_DIR:-$ROOT/data}
+MODELS_DIR=${MODELS_DIR:-$ROOT/models}; DATA_DIR=${DATA_DIR:-$ROOT/data}
 
 if [ "$MODEL" = 9b ]; then
   GGUF="$HOME/.cache/klavis-models/Qwen3.5-9B-Q4_K_M.gguf"; DRAFT=""
@@ -33,6 +33,8 @@ fi
 [ "$MODEL" = 9b ] && [ $MTP = 1 ] && { echo "--mtp needs the 27B (there is no MTP file for the 9B)" >&2; exit 2; }
 
 command -v llama-server >/dev/null || { echo "llama-server not found on PATH (brew install llama.cpp)" >&2; exit 1; }
+# tutor.py needs PyMuPDF (to read PDFs), which only the project environment has.
+command -v uv >/dev/null || { echo "uv not found on PATH (brew install uv); the app runs through it so PyMuPDF is available" >&2; exit 1; }
 
 # Is $1 a complete GGUF? Parses the header and checks the file reaches the end of the last tensor.
 check_gguf() {
@@ -94,7 +96,6 @@ check_gguf "$GGUF" || { echo "cannot start the $MODEL model (see above)" >&2; ex
 if [ $MTP = 1 ]; then
   check_gguf "$DRAFT" || { echo "cannot use MTP (see above); start without --mtp" >&2; exit 1; }
 fi
-[ -f "$PAPERS_DIR/2608.26762.json" ] || { echo "$PAPERS_DIR/2608.26762.json missing; run: uv run ingest.py" >&2; exit 1; }
 [ -d "$CONTEXT_DIR" ] || { echo "context dir not found: $CONTEXT_DIR" >&2; exit 1; }
 
 port_busy() { python3 -c "import socket,sys; s=socket.socket(); s.settimeout(1); sys.exit(0 if s.connect_ex(('127.0.0.1',$1))==0 else 1)"; }
@@ -133,13 +134,17 @@ for i in $(seq 1 240); do
   [ "$i" = 240 ] && { echo "llama-server not ready after 240 s; see logs/llama.log" >&2; exit 1; }
 done
 
-python3 "$ROOT/tutor.py" --engine "http://127.0.0.1:$LLAMA_PORT" --port "$TUTOR_PORT" --ctx "$CTX" \
-  --context-dir "$CONTEXT_DIR" --papers-dir "$PAPERS_DIR" --data-dir "$DATA_DIR" --quiet >"$ROOT/logs/tutor.log" 2>&1 &
+uv run --locked --no-dev python "$ROOT/tutor.py" --engine "http://127.0.0.1:$LLAMA_PORT" --port "$TUTOR_PORT" --ctx "$CTX" \
+  --context-dir "$CONTEXT_DIR" --data-dir "$DATA_DIR" --quiet >"$ROOT/logs/tutor.log" 2>&1 &
 PIDS+=($!)
-sleep 1
+sleep 3   # uv may have to check the environment first
 kill -0 "${PIDS[1]}" 2>/dev/null || { echo "tutor.py exited:" >&2; cat "$ROOT/logs/tutor.log" >&2; exit 1; }
 
 URL="http://127.0.0.1:$TUTOR_PORT/"
 echo "ready: $URL   (Ctrl-C to stop)"
+if [ -z "$(find "$DATA_DIR/library" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | head -1)" ]; then
+  [ "$DATA_DIR" = "$ROOT/data" ] && WHERE="" || WHERE=" --data-dir '$DATA_DIR'"
+  echo "the library is empty. Add papers with: uv run python library.py add papers/*.pdf$WHERE"
+fi
 [ $OPEN = 1 ] && open "$URL"
 wait "${PIDS[1]}"
