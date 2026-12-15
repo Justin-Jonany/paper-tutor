@@ -633,7 +633,12 @@ export const chat = {
   setPaper(entry) {
     const newId = entry?.id ?? null, oldId = S.paper?.id ?? null;
     const wasReady = S.paper?.state === "ready";
-    if (newId !== oldId) saveDraft();
+    if (newId !== oldId) {
+      saveDraft();
+      // The other paper's chats are still on their way: until they arrive the box must not hold this paper's draft,
+      // or Enter in that gap would send it into the new paper's chat.
+      if (oldId !== null) { setEditing(null); composer.restore(null); }
+    }
     if (oldId === null && newId !== null) S.keepBox = true;
     S.paper = entry || null;
     if (newId !== oldId || (S.paper && (S.paper.state === "ready") !== wasReady)) loadPaper();

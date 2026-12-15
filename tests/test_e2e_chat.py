@@ -268,6 +268,37 @@ def test_what_the_reader_types_is_text_and_never_runs(page, tutor_server, engine
     assert watched == []
 
 
+def test_the_draft_of_one_paper_leaves_the_box_at_once_and_cannot_be_sent_into_another_papers_chat(page, two_papers, engine, watched):
+    held, hold = [], []
+
+    def handle(route):
+        if hold:
+            held.append(route)
+        else:
+            route.continue_()
+    page.route("**/api/chats?paper=*", handle)
+    page.goto(two_papers.base)
+    expect(page.locator(".paper")).to_have_count(2)
+    with page.expect_response(lambda r: "paper=second-paper" in r.url and "/api/chats" in r.url):
+        pick(page, "Second paper")
+    page.evaluate("0")   # its chats have arrived: the box is the reader's now
+    page.fill("#q", "a draft for the second paper")
+    hold.append(1)   # the first paper's chats now take their time to arrive
+    pick(page, "First paper")
+    expect(page.locator("#q")).to_have_value("")
+    page.press("#q", "Enter")
+    assert engine.chat_requests() == []
+    hold.clear()
+    for r in held:
+        r.continue_()
+    expect(page.locator("#send")).to_be_enabled()
+    expect(page.locator("#q")).to_have_value("")
+    assert json.loads(two_papers.get("/api/chats")[1])["chats"] == []   # nothing was sent into any chat
+    pick(page, "Second paper")
+    expect(page.locator("#q")).to_have_value("a draft for the second paper")
+    assert [w for w in watched if "/pdf" not in w and "Transport destroyed" not in w] == []   # a PDF still loading is cut off by the switch
+
+
 def test_new_chat_clears_only_the_open_paper(page, two_papers, engine, watched):
     engine.script(say("A answer"), say("B answer"))
     page.goto(two_papers.base)
