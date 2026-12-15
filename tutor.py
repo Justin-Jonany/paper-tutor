@@ -812,8 +812,11 @@ def chat_turn(payload, emit):
 
 # ---- http -------------------------------------------------------------------
 WEB = HERE / "web"
-TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css",
-         ".woff2": "font/woff2", ".woff": "font/woff", ".ttf": "font/ttf"}
+TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript", ".mjs": "text/javascript", ".css": "text/css",
+         ".woff2": "font/woff2", ".woff": "font/woff", ".ttf": "font/ttf", ".wasm": "application/wasm",
+         ".svg": "image/svg+xml", ".gif": "image/gif", ".png": "image/png", ".json": "application/json",
+         ".map": "application/json", ".bcmap": "application/octet-stream", ".pfb": "application/octet-stream",
+         ".icc": "application/octet-stream"}   # PDF.js's own files under web/vendor/pdfjs/
 busy = threading.Lock()
 
 

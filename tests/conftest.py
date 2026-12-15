@@ -11,6 +11,7 @@ import time
 from pathlib import Path
 
 import pytest
+from playwright.sync_api import expect
 
 ROOT = Path(__file__).resolve().parent.parent
 FIX = Path(__file__).resolve().parent / "fixtures"
@@ -40,6 +41,31 @@ def make_pdf(pages=("A page of text.",)):
     doc = pymupdf.open()
     for text in pages:
         doc.new_page().insert_text((72, 100), text)
+    data = doc.tobytes()
+    doc.close()
+    return data
+
+
+def make_doc_pdf(pages, marks=None, toc=None, title="Kiln log", link=None):
+    """A text PDF of `pages` pages on an invented subject (a pottery kiln's firing log). `marks` maps a page number to
+    one extra line; `toc` is PyMuPDF's [[level, title, page], ...]; `link` = (from_page, to_page) adds a clickable
+    line on the first. Every page also carries its own number."""
+    import pymupdf
+    doc = pymupdf.open()
+    for n in range(1, pages + 1):
+        page = doc.new_page()
+        page.insert_text((72, 80), f"{title}, page {n}", fontsize=18)
+        for i in range(6):
+            page.insert_text((72, 130 + 22 * i), f"Firing {n}.{i}: the glaze matured after {n * 3 + i} hours at cone six.", fontsize=11)
+        if marks and n in marks:
+            page.insert_text((72, 300), marks[n], fontsize=14)
+        if link and n == link[0]:
+            page.insert_text((72, 400), f"See the table on page {link[1]}", fontsize=12)
+    if link:   # the target page has to exist
+        doc[link[0] - 1].insert_link({"kind": pymupdf.LINK_GOTO, "from": pymupdf.Rect(72, 388, 260, 406),
+                                      "page": link[1] - 1, "to": pymupdf.Point(0, 0)})
+    if toc:
+        doc.set_toc(toc)
     data = doc.tobytes()
     doc.close()
     return data
@@ -251,3 +277,35 @@ def big_data_dir(tmp_path_factory):
 def big_app(app, big_data_dir, monkeypatch):
     monkeypatch.setitem(app.CFG, "data_dir", big_data_dir)
     return app
+
+
+@pytest.fixture
+def watched(page):
+    """Collect everything the page logs as an error, including blocked requests and uncaught exceptions."""
+    problems = []
+    page.on("console", lambda m: problems.append(f"console {m.type}: {m.text}") if m.type in ("error", "warning") else None)
+    page.on("pageerror", lambda e: problems.append(f"pageerror: {e}"))
+    page.on("requestfailed", lambda r: problems.append(f"request failed: {r.url}"))
+    return problems
+
+
+DROP = """async (files) => {
+  const dt = new DataTransfer();
+  for (const f of files) dt.items.add(new File([Uint8Array.from(atob(f.b64), (c) => c.charCodeAt(0))], f.name, { type: f.type }));
+  const el = document.getElementById("library");
+  for (const t of ["dragenter", "dragover", "drop"]) el.dispatchEvent(new DragEvent(t, { dataTransfer: dt, bubbles: true, cancelable: true }));
+}"""
+
+
+def drop_files(page, files):
+    """Drop [(name, bytes)] on the library panel as a real drag-and-drop would."""
+    import base64
+    page.evaluate(DROP, [{"name": n, "type": "application/pdf", "b64": base64.b64encode(b).decode()} for n, b in files])
+
+
+def open_ready(page, tutor_server):
+    """Open the page and wait until the library has listed the paper and the page has opened it for chatting."""
+    page.goto(tutor_server.base)
+    expect(page.locator(".paper")).to_have_count(1)
+    expect(page.locator(".paper[aria-current]")).to_have_count(1)
+    expect(page.locator("#engine")).to_contain_text("ok, context")
