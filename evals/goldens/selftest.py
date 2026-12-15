@@ -385,6 +385,49 @@ def run_equivalent_tests():
         cited_single=False, required=["%s points" % val(10), "%s points" % val(16)])
     errs, _ = V.validate(_with(dup_paper), g)
     check("followup turn2: parts scheme with equivalent is valid", not errs, str(errs))
+    # equivalent for a non-numeric part (river content is invented)
+    depth = "The Alder river gauge recorded a depth of 4.8 metres at the upper station."
+    source = "The Alder river is fed mostly by snowmelt from the northern ridge."
+    reworded = "Snowmelt from the northern ridge is the main supply of the Alder river."
+    flow = "The Alder river gauge recorded a flow of 31.5 cubic metres per second at the lower station."
+
+    def river_paper(p):
+        p["sections"][1]["text"] += "\n\n" + depth
+        p["sections"][4]["text"] += "\n\n" + source + "\n\n" + flow
+        p["sections"][3]["text"] = reworded + " " + p["sections"][3]["text"]
+
+    def river_item(parts, extra, required):
+        g = copy.deepcopy(GOOD)
+        q = cat_q(g, "cross_section")
+        q["required"] = required
+        q["gold_locations"] = [loc(PAPER, 1, parts[0], "part", part=1),
+                               loc(PAPER, 4, parts[1], "part", part=2)] + extra
+        return g
+
+    def river_run(g):
+        p = _with(river_paper)
+        return V.validate(p, g)
+
+    def river_locs(g):
+        return cat_q(g, "cross_section")["gold_locations"]
+
+    new_warn = "replaces part 2, whose own quote holds none of the required numbers"
+    g = river_item([depth, source], [loc(PAPER, 3, reworded, "equivalent", part=2)], ["4.8 metres"])
+    errs, warns = river_run(g)
+    check("equivalent for non-numeric part: 0 errors, no note", not errs, str(errs))
+    check("equivalent for non-numeric part: gives the new warning", any(new_warn in w for w in warns), str(warns))
+    # a numeric part's equivalent that lacks that part's number is still an error
+    g = river_item([depth, flow], [loc(PAPER, 3, reworded, "equivalent", part=2)], ["4.8 metres", "31.5 cubic metres"])
+    errs, warns = river_run(g)
+    check("equivalent for numeric part without its number: still an error",
+          any("holds none of the required numbers ['31.5']" in e for e in errs), str((errs, warns)))
+    check("equivalent for numeric part: no new warning", not any(new_warn in w for w in warns), str(warns))
+    # a role=part quote with none of the required numbers keeps the old warning
+    g = river_item([depth, source], [], ["4.8 metres"])
+    errs, warns = river_run(g)
+    check("part without required numbers: old warning kept",
+          not errs and any("part in sections[4] holds none of the required numbers ['4.8']" in w
+                           and "a part may carry a non-numeric fact" in w for w in warns), str((errs, warns)))
     c = V.collision_numbers
     check("collision: bare year ignored", c("published in 2024") == set())
     check("collision: year with decimals kept", c("2024.5 points") == {"2024.5"})

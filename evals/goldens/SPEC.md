@@ -81,7 +81,7 @@ ids `f01`..`f03`. Turn 2 is a real follow-up ("why?", "what about the other one?
 
 ## Warnings added by review (fix or be sure they are fine)
 
-- An `equivalent` must hold the required numbers it replaces: none of them is an error (a derivation `note` downgrades it), only some is a warning. A `part` quote with none of them is a warning.
+- An `equivalent` must hold the required numbers it replaces: none of them is an error (a derivation `note` downgrades it), only some is a warning. A `part` quote with none of them is a warning. In cross_section, an equivalent for a part whose own quote carries none of the required numbers is checked by people only; the validator gives a warning.
 - table_lookup: when the required number sits in a row with 3+ other numbers, the warning names the matching column. Check that the question pins that column.
 - A `forbidden` entry that contains all numbers of a required fact is a warning: a correct answer could trip it. Phrase forbidden items so they differ from the correct number.
 - A hyphen or dash with spaces on both sides, one after `%`, `+/-` and `±` are never read as a minus sign; `\$-\$5.6`, `-5.6` and a minus/en dash glued to the digits are.

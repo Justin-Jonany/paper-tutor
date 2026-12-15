@@ -544,7 +544,17 @@ def check_equivalents(r, where, required, locs, note, category):
         if category == "cross_section":
             # numbers owed by this location's part: those in the part's own role=part quote
             owed = req & set().union(*[extract_numbers(x["quote"]) for x in locs
-                                       if x["role"] == "part" and x["part"] == l["part"]]) or req
+                                       if x["role"] == "part" and x["part"] == l["part"]])
+            if not owed:
+                if l["role"] == "equivalent":
+                    # the part it replaces carries no required number, so there is nothing
+                    # to compare numerically; falling back to all of req would blame it
+                    # for numbers that belong to the other parts
+                    r.warn(where, "equivalent in sections[%d] replaces part %s, whose own quote holds none "
+                           "of the required numbers; code cannot check that this quote supports that part; "
+                           "a human must" % (l["index"], l["part"]))
+                    continue
+                owed = req
         else:
             prim = [x for x in locs if x["role"] == "primary"]
             owed = (req & extract_numbers(prim[0]["quote"])) if prim else set()

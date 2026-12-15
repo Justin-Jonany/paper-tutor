@@ -606,12 +606,19 @@
      "quote": "[Agent Finance Reasoning ( $n$ =357, wrong=190)] Verifier = LLM judge; TA = 155; FA = 120; TR = 69; FR = 12",
      "role": "equivalent",
      "part": 2
+    },
+    {
+     "section_index": 24,
+     "section_title": "Agent Finance Reasoning.",
+     "table": null,
+     "quote": "Verifiers receive the question and full agent trajectory, including tool outputs",
+     "role": "equivalent",
+     "part": 1
     }
    ],
    "partial_credit": "1 of 2 required facts = partial",
    "cited_single": false,
-   "paraphrased": false,
-   "note": "The benchmark-setup section that says verifiers receive the full agent trajectory is not listed as an equivalent for part 1: it does not say the judge specifically does."
+   "paraphrased": false
   },
   {
    "id": "2611.20423-q20",
