@@ -218,6 +218,28 @@ def test_math_is_added_before_the_sanitiser_runs_so_nothing_slips_past_it(page, 
     assert watched == []
 
 
+def test_an_answer_cannot_cover_the_page_with_a_styled_element_even_after_a_reload(page, tutor_server, engine, watched):
+    engine.script(say('Before.\n\n<div id="ovl" class="katex" style="position:fixed;inset:0;z-index:99999">cover</div>\n\n'
+                      '<form><input name=x><button>go</button></form> After $c^2$ and a table:\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n```\ncode here\n```'))
+    open_ready(page, tutor_server)
+    page.fill("#q", "cover it")
+    page.press("#q", "Enter")
+    expect(page.locator(".msg.bot .katex")).to_have_count(1)   # the real math only: the model's own class is gone
+    expect(page.locator("#send")).to_be_enabled()
+    page.reload()   # answers are saved: what is in one comes back whenever its chat opens
+    expect(page.locator(".msg.bot")).to_contain_text("cover")
+    expect(page.locator(".msg.bot .katex")).to_have_count(1)
+    expect(page.locator(".msg.bot table td")).to_have_text(["1", "2"])
+    expect(page.locator(".msg.bot pre")).to_contain_text("code here")
+    expect(page.locator(".msg.bot form, .msg.bot input, .msg.bot button")).to_have_count(0)
+    assert page.evaluate("document.querySelector('.msg.bot [style]:not(.katex *):not(.katex)')") is None   # KaTeX's own styles stay
+    assert page.evaluate("document.getElementById('ovl')") is None
+    assert page.evaluate("document.elementFromPoint(20, 20).closest('.msg.bot')") is None
+    page.click("#stab-chats")
+    expect(page.locator("#pane-chats")).to_be_visible()
+    assert watched == []
+
+
 def test_links_in_answers_open_in_a_new_tab(page, tutor_server, engine, watched):
     engine.script(say("Read [the log](https://kiln.test/log) first."))
     open_ready(page, tutor_server)

@@ -83,6 +83,7 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 #panel{position:absolute;inset:0;overflow:auto;padding:12px 14px;font-size:13px;background:var(--card)}
 .reason{padding:6px 12px;font-size:12px;color:var(--warn);border-top:1px solid var(--line)}
 .msg{max-width:100%;margin:0 0 12px;padding:10px 14px;border-radius:10px;border:1px solid var(--line);background:var(--card);overflow-wrap:anywhere;overflow-x:auto}
+.msg.bot{contain:paint}
 .msg.user{background:transparent;border-style:dashed;white-space:pre-wrap}
 .msg.note{font-size:13px;color:var(--warn);border-color:var(--warn);background:transparent}
 .msg.err{color:var(--bad);border-color:var(--bad)}

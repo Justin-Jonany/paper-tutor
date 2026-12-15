@@ -24,16 +24,20 @@ function renderMarkdown(src) {
     s = s.replace(rx, (_, tex) => { store.push([tex, display]); return `@@M${store.length - 1}@@`; });
   }
   const html = marked.parse(s, { gfm: true, breaks: false });
-  // Put the math in first and sanitise the whole string last, so nothing KaTeX or the model wrote skips the sanitiser.
+  // The model's own markup is cleaned before the math goes in, so it cannot carry what KaTeX's output needs (classes,
+  // styles) or what could cover the page: a fixed, full-screen element with a style attribute swallows every click, and
+  // an answer is saved, so it would come back each time its chat opens. No images: an answer has no use for one, and a
+  // remote one would make the page fetch whatever address the model wrote. No form controls either.
+  const clean = DOMPurify.sanitize(html, { FORBID_TAGS: ["img", "style", "form", "input", "button", "textarea", "select"], FORBID_ATTR: ["style", "class", "id"] });
+  // Put the math in next and sanitise the whole string last, so nothing KaTeX wrote skips the sanitiser.
   // Only text between tags is touched: a placeholder inside an attribute (a link's address or title) stays as it is,
   // because KaTeX's markup would break out of the attribute's quotes.
-  const withMath = html.split(/(<[^>]*>)/).map((part) => part.startsWith("<") ? part : part.replace(/@@M(\d+)@@/g, (m, i) => {
+  const withMath = clean.split(/(<[^>]*>)/).map((part) => part.startsWith("<") ? part : part.replace(/@@M(\d+)@@/g, (m, i) => {
     if (!store[+i]) return m;
     const [tex, display] = store[+i];
     try { return katex.renderToString(tex.trim(), { displayMode: display, throwOnError: false, output: "html" }); }
     catch { return esc(tex); }
   })).join("");
-  // No images: an answer has no use for one, and a remote one would make the page fetch whatever address the model wrote.
   return DOMPurify.sanitize(withMath, { FORBID_TAGS: ["img"] });
 }
 const NUM = /(?:(?<![\w.])[+\-−])?(?<![\d.])(?:\d+(?:,\d{3})*(?:\.\d+)?|\.\d+)(?:%|[kKmM](?![A-Za-z]))?/g;
