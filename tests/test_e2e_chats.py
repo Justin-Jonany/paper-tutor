@@ -7,7 +7,7 @@ import threading
 import time
 
 import pytest
-from playwright.sync_api import expect
+from playwright.sync_api import TimeoutError as PlaywrightTimeout, expect
 
 import chats
 from conftest import FIX, PAPER_ID, make_package
@@ -232,6 +232,45 @@ def test_a_question_refused_because_an_answer_is_being_written_says_so_and_is_no
         gate.set()
         t.join(timeout=20)
     expect(page.locator(".mrow.bot .badge")).to_have_count(0, timeout=15000)   # the page notices the answer has ended
+
+
+def test_an_answer_written_elsewhere_for_longer_than_a_minute_still_shows_when_it_ends(page, srv, engine, watched):
+    cid = make_chat(srv, "Slow chat")
+    gate = threading.Event()
+    engine.script(Turn(text="late words arrive", chunk_words=1, pause_after=1, gate=gate))
+    t = threading.Thread(target=lambda: srv.chat({"chat_id": cid, "parent_id": None, "message": "from elsewhere"}))
+    t.start()
+
+    def tick(ms):
+        """Move the page's clock on; True if the page then asked the server about the chat and got its answer."""
+        try:
+            with page.expect_response(lambda r: r.url.endswith(f"/api/chats/{cid}"), timeout=5000):
+                page.clock.run_for(ms)
+        except PlaywrightTimeout:
+            return False
+        page.evaluate("0")   # let the page handle the answer and set its next timer
+        return True
+
+    try:
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline and not jget(srv, f"/api/chats/{cid}")["messages"]:
+            time.sleep(0.1)
+        page.clock.install()
+        open_page(page, srv)
+        expect(page.locator(".mrow.bot .badge")).to_contain_text("Still being written")
+        # 40 polls at 1.5 s are a minute; the page used to stop there
+        for i in range(46):
+            assert tick(1500 if i < 40 else 5000), f"the page stopped asking after {i} polls"
+    finally:
+        gate.set()
+        t.join(timeout=20)
+    for _ in range(6):
+        tick(5000)
+        if page.locator(".mrow.bot .badge").count() == 0:
+            break
+    expect(page.locator(".msg.bot")).to_have_text("late words arrive")
+    expect(page.locator(".mrow.bot .badge")).to_have_count(0)
+    assert watched == []
 
 
 # ---- U7: managing chats ---------------------------------------------------------------------

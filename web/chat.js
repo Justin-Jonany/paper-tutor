@@ -414,7 +414,7 @@ function startNew() {
 function scheduleSync(tries = 0) {
   clearTimeout(syncTimer);
   const id = S.cur?.chat.id;
-  if (!id || tries > 40) return;
+  if (!id) return;   // no limit on tries: it ends by itself when no message is still being written
   syncTimer = setTimeout(async () => {
     if (S.cur?.chat.id !== id) return;
     try {
@@ -427,7 +427,7 @@ function scheduleSync(tries = 0) {
       }
       if (wait) scheduleSync(tries + 1);
     } catch { scheduleSync(tries + 1); }
-  }, 1500);
+  }, tries < 40 ? 1500 : 5000);   // slower after a minute: a long answer should not keep the server busy with polls
 }
 
 // ---- asking -------------------------------------------------------------------------
