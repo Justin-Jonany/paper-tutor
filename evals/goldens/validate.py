@@ -104,7 +104,7 @@ def top_level_keys(sections):
 # ------------------------------------------------------------------ numbers
 
 # A sign must touch the digits and must not follow a word char, '.', '%' or a closing
-# bracket ("75%-5", "(a)-3", "GPT-5.4" and "10-20" are not negatives). Thousands
+# bracket ("75%-5", "(a)-3", "Sensor-5.4" and "10-20" are not negatives). Thousands
 # groups must be exactly 3 digits and end the digit run: "1,2345" and "12,5" are
 # split into separate numbers, never merged.
 _NUM_RE = re.compile(
@@ -117,7 +117,7 @@ def normalize_math(s):
     s = re.sub(r"\\(?:text|textbf|textit|textrm|mathrm|mathbf|mathit)\{([^{}]*)\}", r"\1", s)
     s = s.replace("\\%", "%").replace("\\$", "$").replace("{,}", ",")
     s = s.replace("\\,", "").replace("\\;", " ").replace("\\ ", " ").replace("\\times", " x ")
-    # explicit LaTeX signs "$-$ 5.6" and "$+$8.5" are signs wherever they sit
+    # explicit LaTeX signs "$-$ 4.2" and "$+$3.7" are signs wherever they sit
     s = re.sub(r"\$\s*([-+])\s*\$\s*(?=\.?\d)", r" \1", s)
     # plus-minus is not a sign of either kind
     s = s.replace("\u00b1", " pm ").replace("+/-", " pm ").replace("+-", " pm ").replace("\\pm", " pm ")
@@ -152,7 +152,7 @@ _MODEL_NAME = re.compile(r"\b[A-Za-z][A-Za-z0-9]*-?\d[\w.]*|\b[A-Za-z]+-\d[\w.]*
 
 
 def collision_numbers(fact):
-    """Distinctive numbers of a required fact, ignoring digits inside model names (GPT-5.5, Qwen3)."""
+    """Distinctive numbers of a required fact, ignoring digits inside model names (Sensor-5.5, Zeta3)."""
     return {n for n in extract_numbers(_MODEL_NAME.sub(" ", fact)) if distinctive(n)}
 
 
@@ -474,6 +474,18 @@ def check_parts(r, where, locs, raw):
     for l in locs:
         if l["role"] == "equivalent" and l["part"] is not None and l["part"] not in nums:
             r.err(where, "equivalent in section %d names part %d, which no 'part' item has" % (l["index"], l["part"]))
+    if None in nums:
+        return
+    # An equivalent can replace a part on its own, so a section that holds some location of every part
+    # answers the whole item even when the 'part' quotes sit in different sections.
+    by_part = {}
+    for l in locs:
+        if l["part"] in nums:
+            by_part.setdefault(l["part"], set()).add(l["key"])
+    common = set.intersection(*by_part.values()) if len(by_part) >= 2 else set()
+    if common:
+        r.err(where, "cross_section: top-level section %s covers every part (via parts or equivalents); "
+                     "one section answers it" % sorted(common))
 
 
 _NOTE_WORDS = re.compile(r"derived|computed|difference|sum|ratio|rounded|implied", re.I)

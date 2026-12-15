@@ -26,7 +26,7 @@ Split: dev for 2611.32917 and 2610.34887; heldout for 2608.12875, 2610.12083, 26
 | `category` | see below |
 | `question` | what a user would type |
 | `answer_key` | 1-4 sentences |
-| `required` | list of atomic facts a correct answer must contain. Numbers exactly as printed, with unit (`"73.9%"`, `"1,431x"`) |
+| `required` | list of atomic facts a correct answer must contain. Numbers exactly as printed, with unit (`"42.5%"`, `"3,271x"`) |
 | `forbidden` | list of specific plausible errors (a wrong number from a nearby cell, a flipped sign, the other method) |
 | `gold_locations` | see below |
 | `partial_credit` | `"none"` or a rule, e.g. `"2 of 3 required facts = partial"` |
@@ -46,9 +46,9 @@ Each item: `{"section_index": int, "section_title": str, "table": "Table N"|null
 - `section_index` is 0-based into `sections` and is canonical (titles repeat). `section_title` must equal that section's title exactly.
 - `quote` is an exact substring of that section's `text`, 20-400 chars, no leading/trailing whitespace. For tables, quote the row (copy it from the `- col = value; ...` line) with enough to identify it, and set `table`.
 - `primary`: alone fully answers. Exactly one per question (except cross_section and not_in_paper).
-- `equivalent`: another place that also fully answers (the same number in a table AND the prose AND the abstract). Search the whole paper for these and list them all. If the same figure is printed in different units or forms elsewhere (8,706 ms vs 8.7 seconds, 0.75 vs 75%), code cannot detect it: you must list those places as equivalents yourself.
+- `equivalent`: another place that also fully answers (the same number in a table AND the prose AND the abstract). Search the whole paper for these and list them all. If the same figure is printed in different units or forms elsewhere (4,250 ms vs 4.25 seconds, 0.75 vs 75%), code cannot detect it: you must list those places as equivalents yourself.
 - `part`: needed together with the other parts. cross_section only: 2+ parts from different top-level sections.
-- cross_section has no `primary`. Every location carries `"part": n`. The role-`part` items have distinct numbers 1..n. An `equivalent` carries the number of the part it can replace on its own and must fully cover that part, not just overlap it. The `part` field is forbidden in other categories. Unnumbered sub-headings (e.g. "Value.") belong to the preceding numbered section, so 3.1 and an unnumbered heading under 3 are the SAME top-level section. Appendices: Appendix B and B.1 are one, Appendix B and C differ.
+- cross_section has no `primary`. Every location carries `"part": n`. The role-`part` items have distinct numbers 1..n. An `equivalent` carries the number of the part it can replace on its own and must fully cover that part, not just overlap it. The `part` field is forbidden in other categories. Unnumbered sub-headings (e.g. "Setup.") belong to the preceding numbered section, so 3.1 and an unnumbered heading under 3 are the SAME top-level section. Appendices: Appendix B and B.1 are one, Appendix B and C differ. No single top-level section may cover every part, counting equivalents: if an equivalent for one part sits in the same top-level section as another part, one section answers the item.
 - not_in_paper: `gold_locations` is `[]`, `cited_single` false. false_premise: cite the location that contradicts the premise as `primary`.
 - table_lookup primary must have `table` set; single_fact primary must be main-text prose; appendix_only locations (all of them) must be in `appendix: true` sections. Other categories: `table` may be set when the answer is a cell.
 
@@ -77,14 +77,14 @@ ids `f01`..`f03`. Turn 2 is a real follow-up ("why?", "what about the other one?
 - `forbidden` entries are concrete and must not be able to trip a correct answer (no entry that a correct answer could contain).
 - Do not quote section or table numbers in questions unless a user would naturally do so.
 - Do not copy the quote's wording into a paraphrased question; change the nouns and verbs.
-- Warnings you will see: a required number also appears in sections you did not list (add them as `equivalent` or make the question more specific; for cross_section this is checked per part; bare years and digits inside model names like GPT-5.5 are ignored); appendix_only numbers appear in main text; `paraphrased` true despite high word overlap; near-duplicate questions.
+- Warnings you will see: a required number also appears in sections you did not list (add them as `equivalent` or make the question more specific; for cross_section this is checked per part; bare years and digits inside model names like Sensor-5.5 are ignored); appendix_only numbers appear in main text; `paraphrased` true despite high word overlap; near-duplicate questions.
 
 ## Warnings added by review (fix or be sure they are fine)
 
 - An `equivalent` must hold the required numbers it replaces: none of them is an error (a derivation `note` downgrades it), only some is a warning. A `part` quote with none of them is a warning. In cross_section, an equivalent for a part whose own quote carries none of the required numbers is checked by people only; the validator gives a warning.
 - table_lookup: when the required number sits in a row with 3+ other numbers, the warning names the matching column. Check that the question pins that column.
 - A `forbidden` entry that contains all numbers of a required fact is a warning: a correct answer could trip it. Phrase forbidden items so they differ from the correct number.
-- A hyphen or dash with spaces on both sides, one after `%`, `+/-` and `±` are never read as a minus sign; `\$-\$5.6`, `-5.6` and a minus/en dash glued to the digits are.
+- A hyphen or dash with spaces on both sides, one after `%`, `+/-` and `±` are never read as a minus sign; `\$-\$4.2`, `-4.2` and a minus/en dash glued to the digits are.
 
 ## Section grouping (how "different top-level sections" is decided)
 
@@ -92,8 +92,8 @@ Numbered headings key on their first integer (`3.2` -> 3, `1.` -> 1), `Appendix 
 
 ## Freezing
 
-`python3 -I freeze.py` writes `data/MANIFEST.sha256` (sha256 of every file in `data/`); it refuses to overwrite an existing manifest without `--force`. `python3 -I freeze.py --check` fails on any edited, new (any extension) or missing file, any directory or symlink in `data/`, and unless all five papers' `<id>.json` are present. Changing a frozen golden means a deliberate `--force` re-freeze, logged in the commit message.
+`python3 -I freeze.py` writes `data/MANIFEST.sha256` (sha256 of every file in `data/`); it refuses to overwrite an existing manifest without `--force`. `python3 -I freeze.py --check` fails on any edited, new (any extension, except Finder's `.DS_Store`, which is ignored) or missing file, any directory or symlink in `data/`, and unless all five papers' `<id>.json` are present. Changing a frozen golden means a deliberate `--force` re-freeze, logged in the commit message.
 
 ## Checked by code (see validate.py)
 
-Schema and types, ids, split, counts, title/index match, exact quotes and lengths, table caption and row belong to the labelled table, roles, appendix flags, cross_section parts in distinct top-level sections, not_in_paper empty, paraphrased minimum, every required number in a gold quote. Not checkable by code, so you own it: unambiguity, absence of appendix_only answers from the main text, plausibility of not_in_paper, and every non-numeric required fact (only people check that those are supported by the quotes), and same figure in other units or words.
+Schema and types, ids, split, counts, title/index match, exact quotes and lengths, table caption and row belong to the labelled table, roles, appendix flags, cross_section parts in distinct top-level sections, not_in_paper empty, paraphrased minimum, every required number in a gold quote. Not checkable by code, so you own it: unambiguity, absence of appendix_only answers from the main text, plausibility of not_in_paper, and every non-numeric required fact (only people check that those are supported by the quotes), same figure in other units or words, and a required number matched only by digits inside a name or label (`Sensor-5.4`, `Table 3`, `Section 4`): the validator accepts it, so check that the quote states the figure itself.

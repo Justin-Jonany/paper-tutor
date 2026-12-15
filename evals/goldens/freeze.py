@@ -5,10 +5,12 @@
     python3 -I freeze.py [--dir DIR] --check   verify; exit 1 on any change
 
 DIR defaults to ./data next to this script. Every file in DIR (any
-extension) is covered. Writing refuses to overwrite an existing manifest without
---force. --check fails on a new, missing or modified file, on a directory or
-symlink in DIR, and unless all five papers' <id>.json are present. Any later change to a golden
-must be a deliberate re-freeze, logged in the commit message.
+extension) is covered, except .DS_Store (Finder creates it on its own), which is
+ignored. Writing refuses to overwrite an existing manifest without --force, and
+both modes refuse a manifest that is a symlink. --check fails on a new, missing
+or modified file, on a directory or symlink in DIR, and unless all five papers'
+<id>.json are present. Any later change to a golden must be a deliberate
+re-freeze, logged in the commit message.
 """
 import argparse
 import hashlib
@@ -76,6 +78,10 @@ def main(argv=None):
         return 2
     now, nonfiles = current(a.dir)
     mpath = os.path.join(a.dir, MANIFEST)
+    if os.path.islink(mpath):
+        # writing would follow the link out of DIR, and --check would read whatever it points at
+        print("ERROR %s: manifest is a symlink" % MANIFEST)
+        return 1
     for n in nonfiles:
         print("ERROR %s: not a regular file (directory or symlink); remove it" % n)
     if nonfiles:
