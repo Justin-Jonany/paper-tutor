@@ -323,6 +323,13 @@ def test_one_very_long_chat(store):
 
 
 # ---- listing and search ------------------------------------------------------------------
+def test_a_search_snippet_is_cut_around_the_match_even_when_casefolding_changes_lengths(store):
+    cid = store.create_chat(PAPER, "t")["id"]
+    turn(store, cid, None, "ß" * 200 + " the kiln was fired twice", "ok")
+    snippet = store.list_chats(q="kiln")[0]["match"]["snippet"]
+    assert "kiln" in snippet
+
+
 def test_two_hundred_chats_list_newest_first_and_search_quickly(store):
     ids = []
     for i in range(200):

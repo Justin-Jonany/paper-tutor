@@ -576,7 +576,10 @@ def _highlight(row):
 
 
 def _snippet(mid, content, needle, width=120):
-    i = max(0, content.casefold().find(needle))
+    # Found in the original text: casefolding can change lengths ("ß" becomes "ss"), so a position in the folded
+    # text is not one in `content`. If the SQL matched through another folding, show the start.
+    hit = re.search(re.escape(needle), content, re.IGNORECASE)
+    i = hit.start() if hit else 0
     start = max(0, i - width // 3)
     text = content[start:start + width]
     return {"message_id": mid, "snippet": ("..." if start else "") + text + ("..." if start + width < len(content) else "")}
