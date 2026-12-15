@@ -125,14 +125,15 @@ def test_selecting_text_shows_a_menu_that_puts_the_exact_text_in_the_box_as_a_qu
 
 def test_a_real_double_click_selects_a_word_and_add_to_chat_only_adds_the_chip(page, sel_srv, engine, watched):
     open_pdf(page, sel_srv)
-    at = page.evaluate("""() => {
+    # The spans exist before the page is drawn and then sit at 0,0; a reader can only click once the word has a place.
+    at = page.wait_for_function("""() => {
       const layer = document.querySelector('#viewer .page[data-page-number="1"] .textLayer');
       const w = document.createTreeWalker(layer, NodeFilter.SHOW_TEXT);
       for (let n = w.nextNode(); n; n = w.nextNode()) {
         const i = n.nodeValue.indexOf('kiln');
-        if (i >= 0) { const r = document.createRange(); r.setStart(n, i + 1); r.setEnd(n, i + 3); const b = r.getBoundingClientRect(); return [b.x + b.width / 2, b.y + b.height / 2]; }
+        if (i >= 0) { const r = document.createRange(); r.setStart(n, i + 1); r.setEnd(n, i + 3); const b = r.getBoundingClientRect(); return b.width > 0 && !layer.closest('.page').classList.contains('loading') ? [b.x + b.width / 2, b.y + b.height / 2] : null; }
       }
-    }""")
+    }""").json_value()
     page.mouse.dblclick(*at)
     expect(page.locator("#selmenu")).to_be_visible()
     page.click("#selmenu >> text=Add to chat")
