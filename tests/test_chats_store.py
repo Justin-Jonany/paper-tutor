@@ -380,6 +380,15 @@ def test_the_title_of_a_new_chat_comes_from_its_first_question_unless_it_was_nam
 
 
 # ---- highlights, counts, cascade ----------------------------------------------------------
+def test_deleting_a_paper_is_refused_inside_the_transaction_while_an_answer_is_written(store):
+    chat = store.create_chat(PAPER, "t")
+    store.begin_turn(chat["id"], None, "q", [], False)
+    with pytest.raises(chats.ChatsError) as e:
+        store.delete_paper(PAPER)
+    assert e.value.status == 409 and "being written" in str(e.value)
+    assert store.get_chat(chat["id"]) is not None
+
+
 def test_deleting_a_paper_removes_its_chats_images_and_highlights_only(store, tmp_path):
     keep, drop = store.create_chat("keep-paper")["id"], store.create_chat("drop-paper")["id"]
     drop2 = store.create_chat("drop-paper")["id"]

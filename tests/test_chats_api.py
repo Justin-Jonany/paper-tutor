@@ -626,6 +626,9 @@ def test_a_paper_with_an_answer_being_written_cannot_be_deleted(srv, engine):
     assert wait_for(lambda: ok(srv, "GET", f"/api/chats/{chat['id']}")["messages"][-1:] != [] and
                     ok(srv, "GET", f"/api/chats/{chat['id']}")["messages"][-1]["status"] == "generating")
     assert "being written" in ok(srv, "DELETE", f"/api/papers/{PAPER_ID}", status=409)["error"]
+    # refused before anything went: the paper is still in the library and the chat still there
+    assert PAPER_ID in [e["id"] for e in ok(srv, "GET", "/api/papers")]
+    assert ok(srv, "GET", f"/api/chats/{chat['id']}")["chat"]["id"] == chat["id"]
     gate.set()
     t.join()
     assert ok(srv, "DELETE", f"/api/papers/{PAPER_ID}")["chats"] == 1

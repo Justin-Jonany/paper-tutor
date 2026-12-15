@@ -369,6 +369,10 @@ class ChatStore:
     def delete_paper(self, paper_id):
         """Every chat (with its images) and highlight of a paper. Returns how many chats and highlights went."""
         with self._tx() as db:
+            # Checked again inside the transaction: a turn can begin between the caller's check and this delete.
+            if db.execute("SELECT 1 FROM messages m JOIN chats c ON c.id = m.chat_id "
+                          "WHERE c.paper_id = ? AND m.status = 'generating' LIMIT 1", (paper_id,)).fetchone():
+                raise ChatsError("an answer is being written in one of this paper's chats; stop it first", 409)
             ids = [r[0] for r in db.execute("SELECT id FROM chats WHERE paper_id = ?", (paper_id,))]
             db.execute("DELETE FROM chats WHERE paper_id = ?", (paper_id,))
             h = db.execute("DELETE FROM highlights WHERE paper_id = ?", (paper_id,)).rowcount
