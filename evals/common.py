@@ -153,6 +153,14 @@ _SCALE = re.compile(r"(\d+(?:\.\d+)?)\s*(thousand|million|billion)\b", re.I)
 _SCALE_X = {"thousand": Decimal(10) ** 3, "million": Decimal(10) ** 6, "billion": Decimal(10) ** 9}
 
 
+_SCALE_N = re.compile(r"(?<![\w.])(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)\s*(thousand|million|billion)\b", re.I)
+
+
+def expand_scale(text):
+    """'1.5 million' -> '1500000.0' (the same rule number_set applies to an answer), so a fact can be read like one."""
+    return _SCALE_N.sub(lambda m: format(Decimal(m.group(1).replace(",", "")) * _SCALE_X[m.group(2).lower()], "f"), text)
+
+
 def number_set(text):
     """Canonical numbers in a text, with '1.5 million' also read as 1500000."""
     out = {canon(n) for n in extract_numbers(text)}

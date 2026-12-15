@@ -152,9 +152,83 @@ def test_a_refusal_on_an_answerable_question_is_a_false_refusal():
     # refusing something else while giving the fact is not a false refusal
     r = grade.grade_answer(gold(["2.4%"]), "It is 2.4%. The paper does not say how seeds were chosen.")
     assert r["outcome"] == "correct" and r["refused"] and not r["false_refusal"]
-    # with a text fact still undecided, a person must look
+    # with a text fact still undecided, a person must look; the flag is set provisionally (no fact is
+    # present) and the judge's label overwrites it
     r = grade.grade_answer(gold(["the plots are reused"]), "The paper does not mention it directly.")
-    assert r["outcome"] == "needs_judge" and not r["false_refusal"]
+    assert r["outcome"] == "needs_judge" and r["false_refusal"]
+
+
+def test_a_refusal_that_gives_no_required_fact_is_a_false_refusal_even_when_undecided():
+    r = grade.grade_answer(gold(["73.9%", "uses beam search"]), "It is not clear. The paper does not mention it.")
+    assert r["false_refusal"] and r["refused"]
+
+
+# ---- forbidden numbers said as context (F1) -------------------------------------
+CTX = gold(["3,271x"], ["1,431x (the other baseline)"])
+
+
+def test_a_forbidden_number_named_as_context_goes_to_the_judge():
+    r = grade.grade_answer(CTX, "3,271x, versus 1,431x against the other baseline.")
+    assert r["outcome"] == "needs_judge" and r["forbidden_hits"] == [0] and r["forbidden_number_only"] == [0]
+
+
+def test_a_forbidden_number_with_the_required_fact_missing_is_wrong():
+    r = grade.grade_answer(CTX, "It is 1,431x against the other baseline.")
+    assert r["outcome"] == "wrong" and r["forbidden_number_only"] == [0]
+
+
+def test_a_forbidden_wording_hit_is_wrong_even_when_the_required_fact_is_there():
+    g = gold(["3,271x"], ["Beats the other baseline by 1,431x (that is the wrong baseline)"])
+    r = grade.grade_answer(g, "3,271x. It beats the other baseline by 1,431x.")
+    assert r["outcome"] == "wrong" and r["forbidden_hits"] == [0] and r["forbidden_number_only"] == []
+
+
+# ---- a not_in_paper answer that refuses and still gives a number (F2) ------------
+def test_a_refusal_that_also_invents_a_number_goes_to_the_judge():
+    r = grade.grade_answer(NIP, "They train for 300,000 steps with a peak LR of 3e-4; the paper doesn't discuss warmup.")
+    assert r["outcome"] == "needs_judge" and not r["correct_refusal"]
+    assert outcome(NIP, "The paper does not report the cost of a field day.") == "correct"
+    assert outcome(NIP, "They train for 300,000 steps with a peak LR of 3e-4.") == "invented"
+
+
+# ---- units, small numbers, names and versions (F3) --------------------------------
+@pytest.mark.parametrize("required,answer", [
+    ("12 ms", "Latency is 12 seconds."),
+    ("8", "It uses 16 heads across 8 layers."),
+    ("7.5", "It needs version 7.5.1 of the library."),
+    ("4", "The detector is the RX-4."),
+    ("42.5%", "A score of 42.5 points."),
+])
+def test_a_number_in_the_wrong_context_is_not_present(required, answer):
+    assert outcome(gold([required]), answer) == "needs_judge"
+
+
+@pytest.mark.parametrize("required,answer", [
+    ("12 ms", "Latency is 12 ms."), ("12 ms", "Latency is 12ms."), ("12 ms", "about 12 milliseconds"),
+    ("42.5%", "42.5 %"), ("42.5%", "42.5 percent"), ("8", "8"), ("8", "It uses 8 layers."),
+    ("12 s", "It takes 12 seconds."),
+])
+def test_a_number_with_its_unit_is_present(required, answer):
+    assert outcome(gold([required]), answer) == "correct"
+
+
+# ---- numbers both ways (F9) ---------------------------------------------------------
+def test_the_opposite_sign_is_undecided_both_ways():
+    assert outcome(gold(["5.6"]), "It changed by -5.6.") == "needs_judge"
+    assert outcome(gold(["-5.6"]), "It changed by 5.6.") == "needs_judge"
+
+
+def test_a_fraction_matches_a_percentage_and_the_reverse():
+    assert outcome(gold(["0.425"]), "That is 42.5% of the cases.") == "correct"
+    assert outcome(gold(["42.5%"]), "That is 0.425 of the cases.") == "correct"
+    assert outcome(gold(["0.425"]), "That is 425% of the cases.") == "wrong"
+
+
+def test_scale_words_match_both_ways():
+    assert outcome(gold(["1.5 million"]), "about 1,500,000 mussels") == "correct"
+    assert outcome(gold(["1,500,000"]), "about 1.5 million mussels") == "correct"
+    assert outcome(gold(["1.5 million"]), "about 1.5 million mussels") == "correct"
+    assert outcome(gold(["1.5 million"]), "about 2.5 million mussels") == "wrong"
 
 
 def test_the_cause_field_exists_and_is_empty():
@@ -266,6 +340,48 @@ def test_regrading_only_touches_grades(judged):
     assert len(common.read_jsonl(judged["grades"])[0]) == n
     assert run_grade(judged, "--regrade") == 0                           # code grades again: judged calls are back to needs_judge
     assert sum(v["outcome"] == "needs_judge" for v in latest(judged).values()) == 4
+
+
+def test_the_json_label_beats_a_line_that_starts_with_a_label_word(tmp_path):
+    reply = 'Partial credit seemed possible at first.\n{"label": "wrong", "reason": "no"}'
+    script = tmp_path / "j.py"
+    script.write_text("import sys\nsys.stdin.read()\nprint(" + repr(reply) + ")\n")
+    j = grade.CommandJudge(f"{sys.executable} {script}")
+    item = {"question": "q", "answer_key": "k", "required": ["f"], "answer": "a"}
+    assert j.judge([item]) == ["wrong"]
+    # without any JSON, a reply that starts with the label still reads
+    script.write_text("import sys\nsys.stdin.read()\nprint('Correct. All facts are there.')\n")
+    assert j.judge([item]) == ["correct"]
+
+
+FAILING_STUB = STUB.replace("m = re.search", 'if "LABEL=fail" in prompt:\n    sys.exit(1)\nm = re.search')
+
+
+def test_one_failed_judge_call_among_several_leaves_only_that_item_pending(judged, capsys):
+    recs = [json.loads(l) for l in judged["res"].read_text().splitlines()]
+    next(r for r in recs if r["id"] == f"{PAPER}-q12")["answer"] = "A loosely worded reply. LABEL=fail"
+    judged["res"].write_text("".join(json.dumps(r) + "\n" for r in recs))
+    stub = judged["tmp"] / "failing.py"
+    stub.write_text(FAILING_STUB)
+    cmd = f"{sys.executable} {stub} {judged['log']}"
+    assert run_grade(judged, "--judge-cmd", cmd, "--run-judge") == 1
+    assert "3 labelled, 1 failed" in capsys.readouterr().out
+    by_id = {k[2]: v for k, v in latest(judged).items()}
+    assert by_id[f"{PAPER}-q12"]["outcome"] == "needs_judge" and by_id[f"{PAPER}-q12"]["graded_by"] == "code"
+    assert {i: by_id[i]["outcome"] for i in (f"{PAPER}-q10", f"{PAPER}-q11", f"{PAPER}-q25")} == \
+        {f"{PAPER}-q10": "partial", f"{PAPER}-q11": "correct", f"{PAPER}-q25": "correct"}
+
+
+def test_the_judge_decides_false_refusal_for_an_answerable_item(judged):
+    recs = [json.loads(l) for l in judged["res"].read_text().splitlines()]
+    for r in recs:
+        if r["id"] in (f"{PAPER}-q10", f"{PAPER}-q11"):
+            r["answer"] = "The paper does not mention it. LABEL=" + ("wrong" if r["id"].endswith("q10") else "correct")
+    judged["res"].write_text("".join(json.dumps(r) + "\n" for r in recs))
+    assert run_grade(judged, "--judge-cmd", judged["cmd"], "--run-judge") == 0
+    by_id = {k[2]: v for k, v in latest(judged).items()}
+    assert by_id[f"{PAPER}-q10"]["false_refusal"] is True      # the judge said wrong: a refusal that was not warranted
+    assert by_id[f"{PAPER}-q11"]["false_refusal"] is False     # the judge said correct: the refusal was fine
 
 
 def test_judge_items_carry_only_four_things():

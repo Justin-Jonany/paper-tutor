@@ -36,7 +36,7 @@ CAUSES = ("bad parse", "fact not in the context", "not retrieved", "dropped for 
 #   claude -p --model sonnet --tools "" --no-session-persistence --output-format text
 # Check the flags against `claude --help` of the installed version before the first run.
 
-UNITS = set("ms s sec secs second seconds min mins minute minutes hour hours day days x percent pct pp kb mb gb "
+UNITS = set("ms millisecond milliseconds s sec secs second seconds min mins minute minutes hour hours day days x percent pct pp kb mb gb "
             "tokens token points point times fold".split())
 
 
@@ -66,43 +66,111 @@ def is_refusal(text):
 
 # ---------------------------------------------------------------- one fact
 
+# Words that name the same unit; a fact's unit must follow the number in the answer too.
+_UNIT_GROUPS = ("ms millisecond milliseconds", "s sec secs second seconds", "min mins minute minutes",
+                "hour hours", "day days", "x times fold", "pct percent %", "pp points point",
+                "kb", "mb", "gb", "token tokens")
+UNIT_OF = {w: g.split()[0] for g in _UNIT_GROUPS for w in g.split()}
+_TOKEN = re.compile(r"[a-z]+(?:'[a-z]+)?|%")
+_AFTER = re.compile(r"\s*(%|[a-z]+(?:'[a-z]+)?)")
+_VERSION = re.compile(r"\b\d+(?:\.\d+){2,}\b")   # 7.5.1 is a version, not 7.5
+
+
+def _words(text):
+    """Residual words of a fact: what is left once numbers, stop words and units are gone."""
+    rest = common.NUM_RE.sub(" ", common.normalize_math(text))
+    return [w for w in re.findall(r"[a-z]{2,}", rest.lower()) if w not in common.STOP and w not in UNITS]
+
+
 def split_fact(fact):
-    """(numbers, residual words) of a required fact. Digits inside model names (GPT-5.4) are text."""
+    """(numbers, residual words, percent?, has model name, unit groups) of a required fact. Digits
+    inside model names (Sensor-5.4) are text, and '1.5 million' is the number 1500000."""
     clean = common.MODEL_NAME.sub(" ", fact)
-    nums = common.extract_numbers(clean)
-    rest = common.NUM_RE.sub(" ", common.normalize_math(clean))
-    words = [w for w in re.findall(r"[a-z]{2,}", rest.lower()) if w not in common.STOP and w not in UNITS]
     has_model = clean != fact
-    return {common.canon(n) for n in nums}, words, "%" in fact, has_model
+    clean = common.expand_scale(common.normalize_math(clean))
+    nums = common.extract_numbers(clean)
+    rest = common.NUM_RE.sub(" ", clean).lower()
+    units = {UNIT_OF[t] for t in _TOKEN.findall(rest) if t in UNIT_OF}
+    return {common.canon(n) for n in nums}, _words(clean), "%" in fact, has_model, units
 
 
-def number_hit(n, answer_nums, percent):
-    """True / False / None (None: only the sign differs, which code cannot tell from wording)."""
+class Answer:
+    """An answer read once: its text, its numbers, and which unit follows each number. Digits inside
+    names (RX-4) and version strings (7.5.1) are not numbers; `nums_all` still has them, because
+    a fact may only be called absent when it is missing even there."""
+
+    def __init__(self, text):
+        raw = text or ""
+        self.text = norm(raw)
+        self.nums_all = common.number_set(raw)
+        clean = _VERSION.sub(" ", common.MODEL_NAME.sub(" ", re.sub(r"[*`]", "", raw)))
+        self.nums = common.number_set(clean)
+        self.units, self.pct = {}, set()
+        t = common.expand_scale(common.normalize_math(clean)).lower().replace("×", "x")
+        for m in common.NUM_RE.finditer(t):
+            num = m.group("num").replace(",", "")
+            n = common.canon("0" + num if num.startswith(".") else num)
+            tail = _AFTER.match(t, m.end())
+            tok = tail.group(1) if tail else ""
+            g = UNIT_OF.get(tok, tok)
+            self.units.setdefault(n, set()).add(g)
+            if g == "pct":
+                self.pct.add(n)
+
+
+def number_hit(n, answer_nums, percent, pct_nums=()):
+    """True / False / None (None: only the sign differs, which code cannot tell from wording).
+    A percentage may be written as a fraction (73.9% as 0.739), and a fraction as a percentage."""
     if n in answer_nums:
         return True
     if percent:   # 73.9% written as 0.739
         if common.canon(str(Decimal(n) / 100)) in answer_nums:
             return True
-    if n.startswith("-") and n[1:] in answer_nums:
+    elif common.canon(str(Decimal(n) * 100)) in pct_nums:   # 0.425 written as 42.5%
+        return True
+    other = n[1:] if n.startswith("-") else "-" + n
+    if other in answer_nums:
         return None
     return False
 
 
-def fact_status(fact, ans_text, ans_nums):
-    """present | absent | undecided for one required fact."""
-    nums, words, percent, has_model = split_fact(fact)
+def _unit_ok(nums, units, percent, ans):
+    for n in nums:
+        if units & ans.units.get(n.lstrip("-"), set()):
+            return True
+        if percent and "pct" in units and common.canon(str(Decimal(n) / 100)) in ans.nums:
+            return True
+    return False
+
+
+def fact_status(fact, ans, req_nums=None):
+    """present | absent | undecided for one required fact, against an Answer."""
+    nums, words, percent, has_model, units = split_fact(fact)
     f = norm(fact)
-    whole = f in ans_text
     if nums:
-        hits = [number_hit(n, ans_nums, percent) for n in nums]
+        hits = []
+        for n in nums:
+            h = number_hit(n, ans.nums, percent, ans.pct)
+            if h is False and number_hit(n, ans.nums_all, percent, ans.pct) is not False:
+                h = None   # the number is only inside a name or a version string
+            hits.append(h)
         if any(h is False for h in hits):
             return "absent"
         if None in hits:
             return "undecided"
-        if not words and not has_model:
+        if units and not _unit_ok(nums, units, percent, ans):
+            return "undecided"        # the number is there, with another unit or none
+        if words or has_model:
+            return "present" if f in ans.text else "undecided"
+        if units or any(common.distinctive(n) for n in nums):
             return "present"          # a pure number fact: every number is there
-        return "present" if whole else "undecided"
-    return "present" if whole else "undecided"
+        # Small bare numbers (8, 23 to 14) turn up in any answer: sure only when the answer
+        # says no number that is not asked for, or says the whole phrase of a two-number fact.
+        asked = (req_nums or set()) | nums
+        if not (ans.nums_all - asked) or (len(nums) > 1 and re.search(r"(?<![\w.])" + re.escape(f) + r"(?![\w.])", ans.text)):
+            return "present"
+        return "undecided"
+    return "present" if f in ans.text else "undecided"
 
 
 PARTIAL_WORDS = {"one": 1, "two": 2, "three": 3, "four": 4, "both": 2}
@@ -129,55 +197,66 @@ def outcome_for(count, n, k):
 
 
 def forbidden_hits(forbidden, ans_text, ans_nums, required_nums):
-    """Indexes of forbidden entries that the answer says. An entry counts when its wording is in
-    the answer, or when every number it names (none of them a correct number) is in the answer.
-    A parenthetical remark in the entry is explanation, not wording."""
-    hits = []
+    """(wording, number_only): indexes of forbidden entries that the answer says. Wording: the
+    entry's words (a parenthetical remark is explanation, not wording) are in the answer; an entry
+    that is only numbers and units counts as wording only when it names two numbers together
+    ("from 100 to 73 seconds"). Number only: every distinctive number the entry names (none of
+    them a correct number) is in the answer, which a correct answer may say as context."""
+    wording, number_only = [], []
     for i, f in enumerate(forbidden):
-        core = norm(re.sub(r"\(.*?\)", " ", f))
-        if core and core in ans_text:
-            hits.append(i)
+        core_raw = re.sub(r"\(.*?\)", " ", f)
+        core = norm(core_raw)
+        clean = common.MODEL_NAME.sub(" ", core_raw)
+        all_nums = common.extract_numbers(clean)
+        if core and core in ans_text and (_words(clean) or len(all_nums) >= 2):
+            wording.append(i)
             continue
-        nums = {common.canon(n) for n in common.extract_numbers(common.MODEL_NAME.sub(" ", re.sub(r"\(.*?\)", " ", f)))
-                if common.distinctive(n)}
+        nums = {common.canon(n) for n in all_nums if common.distinctive(n)}
         if nums and not (nums & required_nums) and all(n in ans_nums for n in nums):
-            hits.append(i)
-    return hits
+            number_only.append(i)
+    return wording, number_only
 
 
 # ------------------------------------------------------------ one answer
 
 def grade_answer(gold, answer):
-    text = norm(answer)
-    nums = common.number_set(answer or "")
-    refused = is_refusal(text)
+    ans = Answer(answer)
+    refused = is_refusal(ans.text)
     req_nums = set()
     for f in gold["required"]:
         req_nums |= split_fact(f)[0]
-    hits = forbidden_hits(gold["forbidden"], text, nums, req_nums)
+    wording, number_only = forbidden_hits(gold["forbidden"], ans.text, ans.nums_all, req_nums)
     g = {"refused": refused, "false_refusal": False, "correct_refusal": False, "facts": [],
-         "forbidden_hits": hits, "cause": "", "graded_by": "code", "rule_unparsed": False}
+         "forbidden_hits": sorted(wording + number_only), "forbidden_number_only": number_only,
+         "cause": "", "graded_by": "code", "rule_unparsed": False}
     if gold["category"] == "not_in_paper":
-        if hits:
+        # A number is invented only when nothing refuses; both together (a refusal that still gives a figure) is a person's call.
+        inv_all = any(common.distinctive(n) for n in ans.nums_all)
+        inv = any(common.distinctive(n) for n in ans.nums)
+        if wording:
             g["outcome"] = "invented"
-        elif refused:
-            g["outcome"], g["correct_refusal"] = "correct", True
-        elif any(common.distinctive(n) for n in nums):
+        elif refused and inv_all:
+            g["outcome"] = "needs_judge"
+        elif inv:
             g["outcome"] = "invented"   # a specific number, no refusal
+        elif refused and not inv_all:
+            g["outcome"], g["correct_refusal"] = "correct", True
         else:
             g["outcome"] = "needs_judge"
         return g
-    facts = [fact_status(f, text, nums) for f in gold["required"]]
+    facts = [fact_status(f, ans, req_nums) for f in gold["required"]]
     g["facts"] = facts
     n, present, unknown = len(facts), facts.count("present"), facts.count("undecided")
-    if hits:
+    g["false_refusal"] = refused and present == 0
+    if wording:
         g["outcome"] = "wrong"
+        return g
+    if number_only:   # a wrong number said as context may be fine; only a missing fact makes it certain
+        g["outcome"] = "wrong" if "absent" in facts else "needs_judge"
         return g
     k, parsed = partial_threshold(gold["partial_credit"])
     g["rule_unparsed"] = not parsed
     lo, hi = outcome_for(present, n, k), outcome_for(present + unknown, n, k)
-    if refused and present == 0 and unknown == 0:
-        g["false_refusal"] = True
     g["outcome"] = lo if lo == hi else "needs_judge"
     return g
 
@@ -211,7 +290,9 @@ If the key says the paper does not contain the answer and the answer says so wit
 
 Reply with one line of JSON and nothing else: {{"label": "<correct|partial|wrong|invented>", "reason": "<one short sentence>"}}"""
 
-_LABEL_RE = re.compile(r'"label"\s*:\s*"(correct|partial|wrong|invented)"|^\s*(correct|partial|wrong|invented)\b', re.I | re.M)
+# The JSON label wins over a line that merely starts with a label word ("Partial credit seemed possible...").
+_LABEL_JSON = re.compile(r'"label"\s*:\s*"(correct|partial|wrong|invented)"', re.I)
+_LABEL_LINE = re.compile(r"^\s*(correct|partial|wrong|invented)\b", re.I | re.M)
 
 
 class CommandJudge:
@@ -245,11 +326,12 @@ class CommandJudge:
             except (OSError, subprocess.TimeoutExpired):
                 self.errors += 1
                 return None
-        m = _LABEL_RE.search(r.stdout or "") if r.returncode == 0 else None
+        out = r.stdout or "" if r.returncode == 0 else ""
+        m = _LABEL_JSON.search(out) or _LABEL_LINE.search(out)
         if not m:
             self.errors += 1
             return None
-        return (m.group(1) or m.group(2)).lower()
+        return m.group(1).lower()
 
 
 def blind_item(item, answer):
@@ -334,8 +416,10 @@ def main(argv=None):
             if lab is None:
                 continue
             g = grades[k]
+            cat = gold[latest[k]["id"]]["category"]
             writer.append({**g, "outcome": lab, "needs_judge": False, "graded_by": "judge",
-                           "correct_refusal": gold[latest[k]["id"]]["category"] == "not_in_paper" and lab == "correct"})
+                           "correct_refusal": cat == "not_in_paper" and lab == "correct",
+                           "false_refusal": cat != "not_in_paper" and bool(g["refused"]) and lab == "wrong"})
             done += 1
         print(f"judge: {done} labelled, {judge.errors} failed (those stay needs_judge)")
         return 1 if judge.errors else 0
