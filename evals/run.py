@@ -6,8 +6,10 @@
     python3 evals/run.py ... --split heldout --final-run                                 # held-out, once, at the very end
 
 Each call goes through POST /api/chat as the web page sends it ({paper, messages}), plus a seed
-(base + repeat) and, with --temperature, a temperature, when GET /api/health shows the app accepts them;
-seed_sent / temperature_sent in each result line say what was really sent.
+(base + repeat) and, with --temperature, a temperature. A call whose GET /api/health has no
+temperature is recorded as an error ("no health") and retried on the next start, so no call is ever
+answered at the app's own sampling by accident; seed_sent / temperature_sent in each result line
+say what was sent.
 A two-turn follow-up sends turn 1, then turn 2 with turn 1's real answer in the history.
 One JSON line per finished call is appended to <out>/results.jsonl and fsynced. A call that
 finished (no error) is never repeated; a call with an error is retried on the next start.
@@ -30,6 +32,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import common  # noqa: E402
 
 RUNNER_VERSION = 1
+REPO_ROOT = common.HERE.parent   # the folder that contains evals/
 SAFE = str.maketrans({c: "_" for c in '/\\ :*?"<>|'})
 
 
@@ -59,6 +62,7 @@ def chat_turn(tutor_url, paper_key, messages, timeout, sampling=None):
         if resp.status != 200:
             out["error_kind"] = f"http {resp.status}"
             out["error"] = f"HTTP {resp.status}: {resp.read()[:300].decode('utf-8', 'replace')}"
+            out["total_s"] = time.monotonic() - t0
             return out
         for ev in parse_sse(resp):
             t = ev.get("type")
@@ -135,24 +139,25 @@ def failed_fields(kind, message, t0):
             "model": None, "seed_sent": False, "temperature_sent": False, "temperature": None}, False
 
 
-def run_call(tutor_url, keys, item, timeout, seed=None, temperature=None, app_temperature=None):
+def run_call(tutor_url, keys, item, timeout, seed=None, temperature=None):
     """Run every turn of an item. Returns (fields of the record, ok).
 
-    The seed (and the temperature, when one is asked for) is sent only if the app's /api/health
-    reports a temperature, which is how this runner knows the app accepts the two fields."""
+    /api/health must report a temperature: that is how this runner knows the app takes the seed and
+    the temperature fields. Without it the call is not sent, because it would be answered at the
+    app's own sampling with no seed and then recorded as finished for good."""
     t0 = time.monotonic()
     health = keys.get("health")
-    if not health:   # an app that answered once is not asked again; one that did not is retried
+    if not health:   # an app whose engine was ok once is not asked again; any other reply is retried
         health = app_health(tutor_url)
-        if "engine" in health:
+        if health.get("engine") == "ok":
             keys["health"] = health
-    supported = "temperature" in health
+    if "temperature" not in health:
+        return failed_fields("no health", "/api/health gave no temperature (app unreachable, or too old)", t0)
     sampling = {}
-    if supported:
-        if seed is not None:
-            sampling["seed"] = seed
-        if temperature is not None:
-            sampling["temperature"] = temperature
+    if seed is not None:
+        sampling["seed"] = seed
+    if temperature is not None:
+        sampling["temperature"] = temperature
     try:
         if not keys.get("map"):
             keys["map"] = app_papers(tutor_url)
@@ -184,8 +189,7 @@ def run_call(tutor_url, keys, item, timeout, seed=None, temperature=None, app_te
            any(str(c.get("result") or "").startswith("NOT RUN: the limit") for c in last["tool_calls"]),
            "model": health.get("model"), "seed_sent": "seed" in sampling,
            "temperature_sent": "temperature" in sampling,
-           "temperature": sampling["temperature"] if "temperature" in sampling else
-           health["temperature"] if supported else app_temperature,
+           "temperature": sampling["temperature"] if "temperature" in sampling else health["temperature"],
            "wall_s": time.monotonic() - t0,
            "turns": [{"answer": t["answer"], "error": t["error"], "ttft_s": t["ttft_s"], "total_s": t["total_s"],
                       "tool_calls": len(t["tool_calls"])} for t in turns]}
@@ -209,8 +213,8 @@ def now():
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
-def pilot_path(out_dir, label):
-    return out_dir / f"pilot-{label.translate(SAFE)}.json"
+def pilot_path(out_dir, label, condition):
+    return out_dir / f"pilot-{label.translate(SAFE)}-{condition.translate(SAFE)}.json"
 
 
 def fmt_dur(s):
@@ -221,7 +225,8 @@ def fmt_dur(s):
 def out_dir_for(out, split):
     p = Path(out)
     if split == "heldout":
-        return p.parent / "heldout" / p.name   # never mixed with dev results
+        # Always the git-ignored results/ of this repo, whatever --out says, so held-out answers cannot be committed.
+        return REPO_ROOT / "results" / "heldout" / p.name
     return p
 
 
@@ -258,14 +263,13 @@ def main(argv=None):
     ap.add_argument("--seed", type=int, default=0, help="base seed; call seed = base + repeat (sent when the app accepts it)")
     ap.add_argument("--temperature", type=float, help="temperature to send with every call, 0 to 2 "
                     "(default: not sent, the app's own is used and recorded from /api/health)")
-    ap.add_argument("--out", required=True, help="results folder, e.g. results/run1")
+    ap.add_argument("--out", required=True, help="results folder, e.g. results/run1 (held-out runs: only its last "
+                    "name is used, the folder is always results/heldout/<name> in the repo)")
     ap.add_argument("--pilot", nargs="?", type=int, const=10, default=None, metavar="N",
                     help="run N calls (default 10), print seconds per call and the full-run estimate, stop")
     ap.add_argument("--no-pilot", action="store_true", help="allow a full run without a completed pilot")
     ap.add_argument("--only", help="comma-separated item ids to run")
     ap.add_argument("--limit", type=int, help="run at most this many calls")
-    ap.add_argument("--app-temperature", type=float,
-                    help="temperature the app was started with; recorded only, for an app whose /api/health does not report it")
     ap.add_argument("--timeout", type=float, default=900, help="seconds the stream may stay silent")
     ap.add_argument("--max-consecutive-errors", type=int, default=20,
                     help="stop after this many failed calls in a row (the app is probably down); 0 = never")
@@ -287,6 +291,12 @@ def main(argv=None):
     if a.temperature is not None and not 0 <= a.temperature <= 2:
         print("--temperature must be from 0 to 2", file=sys.stderr)
         return 2
+    if a.seed < 0:
+        print("--seed must be 0 or more (llama.cpp reads a negative seed as random)", file=sys.stderr)
+        return 2
+    if a.split == "heldout" and Path(a.out).name in ("", ".", ".."):
+        print("--out needs a folder name, e.g. --out run1", file=sys.stderr)
+        return 2
     if a.split == "dev" and "heldout" in Path(a.out).parts:
         print("REFUSED: a dev run may not write into a heldout folder", file=sys.stderr)
         return 2
@@ -303,6 +313,8 @@ def main(argv=None):
         return 2
 
     out_dir = out_dir_for(a.out, a.split)
+    if a.split == "heldout":
+        print(f"held-out results go to {out_dir}")
     out_dir.mkdir(parents=True, exist_ok=True)
     lock = open(out_dir / ".lock", "w")
     try:
@@ -327,16 +339,17 @@ def main(argv=None):
         n = min(a.pilot, len(todo))
         todo = [todo[int(i * len(todo) / n)] for i in range(n)] if n else []   # spread over the whole list
     else:
-        pf = pilot_path(out_dir, a.model_label)
+        pf = pilot_path(out_dir, a.model_label, a.condition)
         ok_pilot = False
         if pf.exists():
             try:
                 p = json.loads(pf.read_text())
-                ok_pilot = p.get("model_label") == a.model_label and p.get("ok") == p.get("n") and p.get("n", 0) >= 1
+                ok_pilot = (p.get("model_label") == a.model_label and p.get("condition") == a.condition
+                            and p.get("ok") == p.get("n") and p.get("n", 0) >= 1)
             except ValueError:
                 pass
         if not ok_pilot and not a.no_pilot and todo:
-            print(f"REFUSED: no completed pilot for model label {a.model_label!r} in {out_dir}. "
+            print(f"REFUSED: no completed pilot for model label {a.model_label!r}, condition {a.condition!r} in {out_dir}. "
                   "Run with --pilot first, or pass --no-pilot.", file=sys.stderr)
             return 2
     if a.limit is not None:
@@ -347,12 +360,12 @@ def main(argv=None):
     try:
         for i, (it, rep) in enumerate(todo, 1):
             started = now()
-            fields, ok = run_call(a.tutor, keys, it, a.timeout, seed_for(a.seed, rep), a.temperature, a.app_temperature)
+            fields, ok = run_call(a.tutor, keys, it, a.timeout, seed_for(a.seed, rep), a.temperature)
             rec = {"runner_version": RUNNER_VERSION, "id": it["id"], "paper": it["paper"], "split": a.split,
                    "category": it["category"], "kind": it["kind"], "repeat": rep, "condition": a.condition,
                    "model_label": a.model_label, "seed": seed_for(a.seed, rep),
-                   "temperature_note": "temperature is the value sent, else the app's own setting (from /api/health "
-                                       "or --app-temperature); *_sent says which",
+                   "temperature_note": "temperature is the value sent, else the app's own setting from /api/health; "
+                                       "*_sent says which",
                    "started": started, **fields}
             writer.append(rec)
             if ok:
@@ -377,7 +390,7 @@ def main(argv=None):
                   f"~ {fmt_dur(per * total_calls)} (calls already done are not repeated)")
         complete = bool(todo) and len(walls) == len(todo)
         if complete:
-            pilot_path(out_dir, a.model_label).write_text(json.dumps(
+            pilot_path(out_dir, a.model_label, a.condition).write_text(json.dumps(
                 {"model_label": a.model_label, "condition": a.condition, "n": len(todo), "ok": len(walls),
                  "seconds_per_call": sum(walls) / len(walls), "total_calls": total_calls, "finished": now()}))
         else:

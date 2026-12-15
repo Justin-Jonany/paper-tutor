@@ -1,9 +1,12 @@
 """evals/run.py against the real tutor.py and the fake engine: no models, no real papers."""
+import http.server
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -48,7 +51,7 @@ def records(out):
 def test_a_small_run_records_everything(tutor_server, engine, tmp_path, capsys):
     engine.script(*[responder()] * 20)
     out = tmp_path / "r"
-    assert runner(tutor_server, out, "--no-pilot", "--only", ",".join(QS), "--app-temperature", "0.2") == 0
+    assert runner(tutor_server, out, "--no-pilot", "--only", ",".join(QS)) == 0
     recs = records(out)
     assert sorted(r["id"] for r in recs) == sorted(QS)
     r = next(r for r in recs if r["id"] == QS[0])
@@ -125,7 +128,7 @@ def test_app_down_stops_after_consecutive_failures(tmp_path):
     code = run.main(["--tutor", "http://127.0.0.1:9", "--model-label", "m1", "--goldens", str(GOLDENS),
                      "--out", str(out), "--no-pilot", "--max-consecutive-errors", "3"])
     recs = records(out)
-    assert code == 1 and len(recs) == 3 and all(r["error_kind"] == "connection" for r in recs)
+    assert code == 1 and len(recs) == 3 and all(r["error_kind"] == "no health" for r in recs)
 
 
 def test_a_stream_that_ends_early_is_an_error(tutor_server, engine, tmp_path):
@@ -228,6 +231,19 @@ def test_a_failed_pilot_does_not_unlock_the_full_run(tutor_server, engine, tmp_p
     assert runner(tutor_server, out, "--only", ",".join(QS)) == 2
 
 
+def test_a_pilot_for_one_condition_does_not_unlock_another(tutor_server, engine, tmp_path, capsys):
+    engine.script(*[responder()] * 20)
+    out = tmp_path / "r"
+    assert runner(tutor_server, out, "--pilot", "2", "--only", ",".join(QS), "--condition", "B") == 0
+    assert runner(tutor_server, out, "--only", ",".join(QS), "--condition", "A") == 2
+    assert "condition 'A'" in capsys.readouterr().err
+    assert runner(tutor_server, out, "--only", ",".join(QS), "--condition", "B") == 0
+    # an old-style pilot file (no condition in its name or body) is not accepted for any condition
+    pf = run.pilot_path(out, "m1", "C")
+    pf.write_text(json.dumps({"model_label": "m1", "n": 1, "ok": 1}))
+    assert runner(tutor_server, out, "--only", ",".join(QS), "--condition", "C") == 2
+
+
 # ---- held-out guard ------------------------------------------------------------
 @pytest.fixture
 def fake_heldout(monkeypatch):
@@ -253,16 +269,31 @@ def test_a_dev_run_refuses_a_heldout_paper(fake_heldout, tutor_server, engine, t
     assert "held-out paper" in capsys.readouterr().err
 
 
-def test_heldout_final_run_writes_to_a_separate_folder_and_warns(fake_heldout, tutor_server, engine, tmp_path, capsys):
+def test_heldout_final_run_always_writes_to_results_heldout_of_the_repo(fake_heldout, tutor_server, engine, tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(run, "REPO_ROOT", tmp_path / "repo")   # the real repo's results/ is never touched by tests
     engine.script(*[responder()] * 5)
-    out = tmp_path / "results" / "run1"
+    out = tmp_path / "elsewhere" / "run1"                       # whatever --out says
     assert runner(tutor_server, out, "--split", "heldout", "--final-run", "--no-pilot", "--only", QS[0]) == 0
     cap = capsys.readouterr()
     assert "HELD-OUT RUN" in cap.err
-    assert not out.exists()
-    recs = records(tmp_path / "results" / "heldout" / "run1")
+    assert not out.exists() and not (tmp_path / "elsewhere").exists()
+    dest = tmp_path / "repo" / "results" / "heldout" / "run1"
+    assert f"held-out results go to {dest}" in cap.out
+    recs = records(dest)
     assert len(recs) == 1 and recs[0]["split"] == "heldout"
     assert BY_ID[QS[0]]["turns"][0] not in cap.out + cap.err
+
+
+def test_the_heldout_folder_is_git_ignored():
+    git = shutil.which("git")
+    if not git:
+        pytest.skip("git is not available")
+    path = run.out_dir_for("run1", "heldout") / "results.jsonl"
+    r = subprocess.run([git, "check-ignore", "-q", str(path)], cwd=ROOT, capture_output=True)
+    if r.returncode not in (0, 1):
+        pytest.skip("not a git checkout")
+    assert r.returncode == 0, "held-out results would not be ignored by git"
+    assert path.resolve().is_relative_to(ROOT.resolve() / "results" / "heldout")
 
 
 def test_final_run_without_heldout_is_refused(tutor_server, tmp_path):
@@ -286,16 +317,36 @@ def test_seed_and_temperature_are_sent_when_the_app_supports_them(tutor_server, 
     assert all(c["body"]["temperature"] == 0 for c in engine.chat_requests())
 
 
-def test_an_app_without_the_new_fields_gets_nothing_extra_and_the_record_says_so(tutor_server, engine, tmp_path, monkeypatch):
-    # an old app: /api/health has no temperature, and 'done' has no totals or cap_hit
+def test_a_call_without_a_health_temperature_is_an_error_and_is_not_sent(tutor_server, engine, tmp_path, monkeypatch):
     real = run.app_health
-    monkeypatch.setattr(run, "app_health", lambda url, timeout=30: {k: v for k, v in real(url).items()
-                                                                   if k not in ("temperature", "model")})
+    monkeypatch.setattr(run, "app_health", lambda url, timeout=30: {})     # a transient /api/health failure
+    engine.script(*[responder()] * 5)
+    out = tmp_path / "r"
+    assert runner(tutor_server, out, "--no-pilot", "--only", QS[1]) == 1
+    r = records(out)[0]
+    assert r["error_kind"] == "no health" and r["error"] and r["answer"] == "" and r["seed_sent"] is False
+    assert len(engine.chat_requests()) == 0                                  # nothing reached the model
+    monkeypatch.setattr(run, "app_health", real)                             # the app is back: the call is retried
+    assert runner(tutor_server, out, "--no-pilot", "--only", QS[1]) == 0
+    assert [bool(r["error"]) for r in records(out)] == [True, False]
+    assert records(out)[-1]["seed_sent"] is True and len(engine.chat_requests()) == 1
+
+
+def test_only_a_health_reply_with_a_working_engine_is_kept_for_the_run(monkeypatch):
+    replies = [{"engine": "down", "temperature": 0.2, "model": "m"}, {"engine": "ok", "temperature": 0.2, "model": "m"}]
+    monkeypatch.setattr(run, "app_health", lambda url, timeout=30: replies.pop(0))
+    monkeypatch.setattr(run, "app_papers", lambda url: {})
+    keys = {}
+    run.run_call("http://x", keys, {"paper": "p", "turns": ["q"]}, 1)
+    assert "health" not in keys and len(replies) == 1                        # `down` is asked again next call
+    run.run_call("http://x", keys, {"paper": "p", "turns": ["q"]}, 1)
+    assert keys["health"]["engine"] == "ok" and replies == []
+
+
+def test_a_done_event_without_the_newer_fields_is_recorded_as_missing(tutor_server, engine, tmp_path, monkeypatch):
     real_chat = run.chat_turn
-    sent = []
 
     def chat(url, key, messages, timeout, sampling=None):
-        sent.append(sampling)
         t = real_chat(url, key, messages, timeout, sampling)
         for k in ("prompt_tokens_total", "completion_tokens_total", "gen_seconds", "engine_calls", "cap_hit"):
             t["done"].pop(k, None)
@@ -303,12 +354,29 @@ def test_an_app_without_the_new_fields_gets_nothing_extra_and_the_record_says_so
     monkeypatch.setattr(run, "chat_turn", chat)
     engine.script(call("search", query="plots"), responder())
     out = tmp_path / "r"
-    assert runner(tutor_server, out, "--no-pilot", "--only", QS[1], "--app-temperature", "0.3") == 0
+    assert runner(tutor_server, out, "--no-pilot", "--only", QS[1]) == 0
     r = records(out)[0]
-    assert sent and all(not x for x in sent)
-    assert r["seed_sent"] is False and r["temperature_sent"] is False and r["temperature"] == 0.3
-    assert r["model"] is None and r["gen_seconds"] is None and r["cap_hit"] is False
-    assert all("seed" not in c["body"] for c in engine.chat_requests())
+    assert r["gen_seconds"] is None and r["cap_hit"] is False
+
+
+def test_a_non_200_reply_still_has_a_total_time():
+    class Busy(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))   # unread input would reset the connection
+            self.send_response(503)
+            self.end_headers()
+            self.wfile.write(b"busy")
+
+        def log_message(self, *a):
+            pass
+    srv = http.server.HTTPServer(("127.0.0.1", 0), Busy)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        t = run.chat_turn(f"http://127.0.0.1:{srv.server_port}", "k", [{"role": "user", "content": "x"}], 10)
+    finally:
+        srv.shutdown()
+        srv.server_close()
+    assert t["error_kind"] == "http 503" and t["total_s"] is not None and t["total_s"] > 0
 
 
 def test_cap_hit_comes_from_the_app_when_it_reports_it(tutor_server, engine, tmp_path):
@@ -319,6 +387,11 @@ def test_cap_hit_comes_from_the_app_when_it_reports_it(tutor_server, engine, tmp
     r = records(out)[0]
     assert r["cap_hit"] is True and r["engine_calls"] == 2
     assert r["prompt_tokens_total"] > r["prompt_tokens"]   # the totals cover both engine calls
+
+
+def test_a_negative_seed_is_refused(tutor_server, engine, tmp_path):
+    assert runner(tutor_server, tmp_path / "r", "--no-pilot", "--seed", "-1") == 2
+    assert len(engine.chat_requests()) == 0 and not (tmp_path / "r").exists()
 
 
 def test_a_bad_temperature_argument_is_refused(tutor_server, tmp_path):
