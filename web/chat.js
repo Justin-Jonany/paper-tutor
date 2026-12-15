@@ -657,7 +657,9 @@ export const chat = {
     const prev = $("q").value;
     $("q").value = "Explain this passage.";
     await submit();
-    if (prev && !$("q").value) { $("q").value = prev; composer.fit(); }
+    // Sent: the box is empty. Refused (another answer running, too large): it still holds the fixed question, and the
+    // reader's own text must not be lost to it.
+    if (!$("q").value || $("q").value === "Explain this passage.") { $("q").value = prev; composer.fit(); }
   },
   // A rectangle cut from a page: kept with the chat (made now if this is a new one) and added as a chip.
   async addRegion(r) {

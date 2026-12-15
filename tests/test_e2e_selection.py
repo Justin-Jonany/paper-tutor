@@ -1,11 +1,13 @@
 """Selecting text or a region of the PDF and sending it to the chat: the exact text, the page and the right block."""
 import json
+import threading
+import time
 
 import pytest
 from playwright.sync_api import expect
 
 from conftest import FIX, make_package
-from fake_engine import say
+from fake_engine import Turn, say
 
 pytestmark = pytest.mark.e2e
 
@@ -154,6 +156,32 @@ def test_explain_sends_at_once_with_the_quote(page, sel_srv, engine, watched):
     assert msg["content"] == "Explain this passage."
     assert msg["meta"]["attachments"] == [{"type": "quote", "text": "Alpha line one", "block_id": "b1", "page": 1}]
     assert "Alpha line one" in engine.chat_requests()[-1]["body"]["messages"][-1]["content"]
+
+
+def test_explain_refused_because_another_answer_is_running_gives_the_typed_draft_back(page, sel_srv, engine, watched):
+    c, r = sel_srv.request("POST", "/api/chats", {"paper_id": SEL_ID})
+    cid = json.loads(r.read())["chat"]["id"]
+    c.close()
+    gate = threading.Event()
+    engine.script(Turn(text="a b c d", chunk_words=1, pause_after=1, gate=gate))
+    t = threading.Thread(target=lambda: sel_srv.chat({"chat_id": cid, "parent_id": None, "message": "from elsewhere"}))
+    t.start()
+    try:
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline and not json.loads(sel_srv.get(f"/api/chats/{cid}")[1])["messages"]:
+            time.sleep(0.1)
+        open_pdf(page, sel_srv)
+        expect(page.locator(".mrow.bot .badge")).to_contain_text("Still being written")
+        page.fill("#q", "my half-written thought")
+        select(page, (1, "Alpha line one"))
+        page.click("#selmenu >> text=Explain")
+        expect(page.locator("#chat-flash")).to_contain_text("still being written")
+        expect(page.locator("#q")).to_have_value("my half-written thought")
+        expect(chips(page)).to_have_count(1)   # the quote is kept for the next try
+    finally:
+        gate.set()
+        t.join(timeout=20)
+    assert [w for w in watched if "409" not in w] == []   # the refusal itself is logged by the browser
 
 
 def test_escape_closes_the_menu(page, sel_srv, watched):
