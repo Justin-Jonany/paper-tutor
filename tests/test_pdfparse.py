@@ -686,3 +686,71 @@ def test_cli_turns_any_exception_into_one_error_line(paper_pdf, tmp_path, capsys
     monkeypatch.setattr(pdfparse, "parse_pdf", boom)
     assert pdfparse.main(["pdfparse.py", str(paper_pdf), str(tmp_path / "o")]) == 1
     assert capsys.readouterr().err == "error: parsing failed: RuntimeError: boom with a second line\n"
+
+
+# ---- front matter of a two-column first page ----------------------------------------------
+GRID = [("Alex Rivera", "Riverside Institute of Hydrology", "alex.rivera@riverside.example", 72, 105),
+        ("Blake Moreno", "Northfield Polytechnic, Department of Ecology", "b.moreno@northfield.example", 318, 105),
+        ("Casey Tran", "Coastal Survey Office", "casey@coastal.example", 72, 165),
+        ("Drew Okafor", "Lakeside Research Centre", "https://lakeside.example/drew", 318, 165)]
+
+
+def two_column_first_page(path, acronym_lead=False):
+    """A title, a two-by-two grid of authors (name, institution, e-mail) across both columns, then an
+    abstract and the body in two columns, as on many conference papers."""
+    b = Builder()
+    b.new_page()
+    b.text(72, 50, 468, "Counting Mussels With Few Plots", size=18, font="hebo", h=40)
+    for name, inst, mail, x, y in GRID:
+        b.text(x, y, 222, name, size=12, h=20)
+        b.text(x, y + 14, 222, f"{inst}\n{mail}", size=10, h=40)
+    y = b.heading(72, 235, "Abstract", size=10)
+    y = b.para(72, y, 222, prose(5, 0), size=9)
+    y = b.heading(72, y + 6, "1 Introduction", size=10)
+    y = b.para(72, y, 222, prose(6, 1), size=9)
+    y = 235
+    if acronym_lead:
+        lead = "Reading facts from XBRL."
+        x = 318 + pymupdf.get_text_length(lead, fontname="hebo", fontsize=9) + 3
+        b.page.insert_text((318, y + 9), lead, fontsize=9, fontname="hebo")
+        b.page.insert_text((x, y + 9), "We describe how the", fontsize=9, fontname="tiro")
+        b.page.insert_text((318, y + 20), "filings are read in practice and why it matters.", fontsize=9, fontname="tiro")
+        b.page.insert_text((318, y + 31), "A last line of this short opening paragraph follows.", fontsize=9, fontname="tiro")
+        y += 50
+    for k in range(3):
+        y = b.para(318, y, 222, f"RIGHT{k} " + prose(5, k + 2), size=9)
+    return b.save(path)
+
+
+def test_author_and_affiliation_lines_of_a_two_column_first_page_stay_front_matter(tmp_path):
+    data = parse_pdf(two_column_first_page(tmp_path / "grid.pdf"), tmp_path / "pkg", "grid")
+    for name, inst, mail, _, _ in GRID:
+        hits = [b for b in data["blocks"] if name in b["text"] or inst in b["text"] or mail in b["text"]]
+        assert hits, name
+        assert all(b["type"] != "heading" and b["zone"] == "front" for b in hits), (name, [(b["type"], b["zone"]) for b in hits])
+    assert [s["title"] for s in data["sections"]][:2] == ["Abstract", "1 Introduction"]
+    texts = [b["text"] for b in data["blocks"]]
+    assert max(i for i, t in enumerate(texts) if any(g[0] in t for g in GRID)) < texts.index(next(t for t in texts if t == "Abstract"))
+    order = [t.split()[0] for t in texts if t.startswith("RIGHT")]
+    assert order == ["RIGHT0", "RIGHT1", "RIGHT2"]
+    assert all(b["type"] != "heading" for b in data["blocks"] if b["page"] == 1 and "@" in b["text"] + "http")
+
+
+def test_a_line_with_an_email_address_or_a_link_is_never_a_heading():
+    for text in ("Riverside Institute alex@riverside.example", "Lakeside Centre https://lakeside.example"):
+        blk = pdfparse.Blk([pdfparse.line_of(pymupdf.Rect(72, 100, 300, 112), text)], 1)
+        blk.size, blk.bold, blk.text, blk.words = 12, 1.0, text, len(text.split())
+        assert pdfparse.heading_candidate(blk, 9) is None
+
+
+def test_a_bold_lead_ending_in_an_acronym_is_a_run_in_heading_not_a_whole_heading(tmp_path):
+    data = parse_pdf(two_column_first_page(tmp_path / "x.pdf", acronym_lead=True), tmp_path / "pkg", "x")
+    titles = [s["title"] for s in data["sections"]]
+    assert "Reading facts from XBRL" in titles and not any("We describe" in t for t in titles)
+
+
+@pytest.mark.parametrize("line", ["1. Introduction", "A. Notation", "3.2. Experimental Setup", "II. Background"])
+def test_numbered_headings_still_pass_the_sentence_break_test(line):
+    blk = pdfparse.Blk([pdfparse.line_of(pymupdf.Rect(72, 100, 300, 112), line)], 1)
+    blk.size, blk.bold, blk.text, blk.words = 11, 1.0, line, len(line.split())
+    assert pdfparse.heading_candidate(blk, 9) == "strong"

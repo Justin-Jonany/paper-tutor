@@ -410,12 +410,18 @@ def split_runin(b):
     return h
 
 
+CONTACT = re.compile(r"\S+@\S+\.\w+|https?://")
+SENTENCE_BREAK = re.compile(r"[A-Za-z0-9)][.?!] [A-Z]")   # "... from XBRL. We": a capital or digit before the stop counts too
+
+
 def heading_candidate(b, body):
     """'strong' for numbered or generic section names, 'weak' for a short isolated bold/large line."""
     if b.nlines > 3 or b.words > 16 or len(b.text) > 160:
         return None
     t = b.text
-    if t[-1] in ",;" or not (t[0].isupper() or t[0].isdigit()) or re.search(r"[a-z)][.?!] [A-Z]", t):
+    if CONTACT.search(t):
+        return None            # an e-mail address or a link: an author or affiliation line
+    if t[-1] in ",;" or not (t[0].isupper() or t[0].isdigit()) or SENTENCE_BREAK.search(NUMBERING.sub("", t)):
         return None            # a sentence break inside the line: a bold lead-in, not a heading
     kind, _ = numbering_of(t)
     styled = b.size >= body + 0.8 or b.bold >= .8 or (kind is not None and b.ital >= .8)
@@ -699,15 +705,29 @@ def gutter_of(blocks):
     return x if crossing <= .25 * total and left >= .25 * total and right >= .25 * total else None
 
 
-def order_blocks(blocks):
+def order_blocks(blocks, body=None, first_page=False):
     """Reading order: top to bottom; on a two-column page, whatever crosses the gutter
     (a full-width heading, a wide figure) separates stretches in which the left column is
-    read before the right one."""
+    read before the right one. On the first page everything above the first body text of
+    either column is read row by row first: the author and affiliation grid of the front matter
+    spans both columns, and a column-wise reading would put its right-hand cells after the whole
+    left column, long after the front matter has ended."""
     x = gutter_of(blocks)
     ordered = sorted(blocks, key=lambda b: (b.y0, b.x0))
     if x is None:
         return ordered
-    out, left, right = [], [], []
+    out = []
+    if first_page and body:
+        def top(side):
+            ys = [b.y0 for b in blocks if b.nlines >= 2 and abs(b.size - body) <= 0.8 and side(b)]
+            return min(ys) if ys else None
+        is_left = lambda b: b.x1 <= x + 1 or (b.x0 + b.x1) / 2 < x
+        l, r = top(is_left), top(lambda b: not is_left(b))
+        if l is not None and r is not None:
+            start = min(l, r)   # the max would drag a column that starts higher (the other has a heading) into row order
+            out = [b for b in ordered if b.y0 < start]
+            ordered = [b for b in ordered if b.y0 >= start]
+    left, right = [], []
     for b in ordered:
         if b.x0 < x - 1 and b.x1 > x + 1:
             out += left + right + [b]
@@ -908,7 +928,7 @@ def process_page(page, lines, ctx, rotated):
     chars = sum(l.n for l in lines)
     if sum(l.bad for l in lines) >= max(10, .1 * chars) and chars >= 100:
         reasons.add("garbled_text")
-    out = order_blocks(blocks + special)
+    out = order_blocks(blocks + special, body, page.number == 0)
     sideways = rotated >= 200 and rotated >= .3 * (chars + rotated)
     for why, hit in (("low_text", scan and chars < 100), ("rotated_text", sideways)):
         if hit:
@@ -952,12 +972,18 @@ def assemble(pages, heights, body, metadata_title):
     flat = [b for p in pages for b in p]
     title_blocks = find_title(pages[0] if pages else [], heights[0], body)
     zone, numeric_seen, front = "front", False, True
+    ends = None                                  # (page, y) of the block that ended the front matter
     for b in flat:
         if b in title_blocks:
             b.zone = "front"
             continue
+        if ends and ends[0] == 1 and b.page == 1 and b.y1 <= ends[1] and b.type == "paragraph":
+            b.zone = "front"                     # wholly above where the front matter ended, however it was read
+            b.hc = None
+            continue
         if front and b.type == "paragraph" and (b.words >= 45 or re.match(r"abstract\b", b.text, re.I)):
             front, zone = False, "body"
+            ends = (b.page, b.y0)
         heading = b.type == "heading" or (b.type == "paragraph" and b.hc is not None
                                           and accept_heading(b, front, zone, numeric_seen, body))
         if heading:
@@ -967,6 +993,8 @@ def assemble(pages, heights, body, metadata_title):
         if heading:
             b.type = "heading"
             title = heading_title(b.text)
+            if front:
+                ends = (b.page, b.y0)
             front = False
             numeric_seen = numeric_seen or b.kind == "num"
             if REFERENCES_WORD.match(title):
