@@ -1,0 +1,274 @@
+"""evals/grade.py: code grading, the judge interface (with a stub command) and its gates."""
+import hashlib
+import json
+import random
+import sys
+import textwrap
+from pathlib import Path
+
+import pytest
+
+from conftest import ROOT, FIX
+
+sys.path.insert(0, str(ROOT / "evals"))
+import common  # noqa: E402
+import grade  # noqa: E402
+
+GOLDENS = FIX / "goldens_synth.json"
+PAPER = "2608.26762"
+_, ITEMS = common.load_goldens(GOLDENS)
+BY_ID = {i["id"]: i for i in ITEMS}
+
+
+def gold(required, forbidden=(), partial="none", category="single_fact"):
+    return {"required": list(required), "forbidden": list(forbidden), "partial_credit": partial, "category": category}
+
+
+def outcome(g, answer):
+    return grade.grade_answer(g, answer)["outcome"]
+
+
+def test_the_synthetic_goldens_pass_the_validator():
+    v = common._V
+    v.SPLITS.setdefault(PAPER, "dev")     # the validator only knows the five real papers
+    errors, _ = v.validate(json.loads((FIX / "synth" / f"{PAPER}.json").read_text()), json.loads(GOLDENS.read_text()))
+    assert errors == []
+
+
+# ---- numbers ----------------------------------------------------------------
+@pytest.mark.parametrize("required,answer", [
+    ("73.9%", "Accuracy rose to 73.9%."),
+    ("73.9%", "It is 73.90 percent."),                  # trailing zero, the word percent
+    ("73.9%", "about 0.739 of the questions"),           # a percentage written as a fraction
+    ("73.9%", "73.9 %"),
+    ("1,431x", "a 1431x speed-up"),                      # thousands separator absent in the answer
+    ("1431", "that is 1,431"),                           # and present only in the answer
+    ("46.0", "It scores 46."),                           # trailing zero in the key
+    ("1,500,000", "1.5 million mussels"),
+    ("-5.6", "a change of −5.6 points"),            # unicode minus
+    ("23 to 14", "dropped from 23 to 14 calls"),
+    ("41.9–48.5%", "between 41.9% and 48.5%"),
+    ("113 to 84 seconds", "from 113 down to 84 s"),
+])
+def test_number_formats_match(required, answer):
+    assert outcome(gold([required]), answer) == "correct"
+
+
+@pytest.mark.parametrize("required,answer", [
+    ("73.9%", "It is 74%."),                              # rounded, not the printed number
+    ("73.9%", "It is 7.39%."),
+    ("23 to 14", "dropped from 23 to 41 calls"),
+    ("1,431x", "a 1,341x speed-up"),
+])
+def test_a_wrong_number_is_wrong(required, answer):
+    assert outcome(gold([required]), answer) == "wrong"
+
+
+def test_a_missing_sign_goes_to_the_judge():
+    assert outcome(gold(["-5.6"]), "It improved by 5.6 points.") == "needs_judge"
+    assert outcome(gold(["-5.6"]), "It changed by -5.6 points.") == "correct"
+
+
+# ---- forbidden ----------------------------------------------------------------
+def test_a_forbidden_string_makes_the_answer_wrong():
+    g = gold(["2.4%"], ["Full census needs fewer"])
+    assert outcome(g, "The Transect walk reaches 2.4%.") == "correct"
+    r = grade.grade_answer(g, "2.4%. Also, the full census needs fewer days.")
+    assert r["outcome"] == "wrong" and r["forbidden_hits"] == [0]
+
+
+def test_a_forbidden_wrong_number_trips_but_a_correct_number_never_does():
+    g = gold(["73.9%", "84.7%"], ["From 100 to 73 seconds (that is Opus 4.7)", "84.7 to 73.9"])
+    assert outcome(g, "SOARS lifts accuracy from 73.9% to 84.7%.") == "correct"
+    assert outcome(g, "73.9% and 84.7%; latency went from 100 to 73 seconds.") == "wrong"
+
+
+def test_forbidden_text_in_parentheses_is_explanation_not_wording():
+    g = gold(["14.9%"], ["Claude at 6.2% (the other agent)"])
+    assert outcome(g, "DeepSeek, 14.9%. The other agent is far lower.") == "correct"
+    assert outcome(g, "14.9%, while claude at 6.2%.") == "wrong"
+
+
+# ---- partial credit -----------------------------------------------------------
+def test_partial_credit_rules():
+    two = "2 of 2 required facts = full; 1 of 2 = partial"
+    g = gold(["2.4%", "94.1%"], partial=two)
+    assert outcome(g, "2.4% and 94.1%") == "correct"
+    assert outcome(g, "only 2.4%") == "partial"
+    assert outcome(g, "neither one") == "wrong"
+    assert outcome(gold(["2.4%", "94.1%"], partial="none"), "only 2.4%") == "wrong"
+    three = gold(["1", "22", "333"], partial="2 of 3 required facts = partial")
+    assert outcome(three, "1 and 22") == "partial"
+    assert outcome(three, "just 1") == "wrong"
+    assert outcome(gold(["12.0", "7.5"], partial="Both required; one = partial."), "12.0 only") == "partial"
+    assert grade.grade_answer(gold(["1", "2"], partial="a custom rule"), "1")["rule_unparsed"] is True
+
+
+# ---- text facts -----------------------------------------------------------------
+def test_a_text_fact_found_verbatim_is_present_and_otherwise_needs_the_judge():
+    g = gold(["only simulated reaches"])
+    assert outcome(g, "It was run on Only Simulated Reaches.") == "correct"
+    assert grade.grade_answer(g, "It was only run on reaches that are simulated.")["outcome"] == "needs_judge"
+
+
+def test_a_mixed_fact_needs_both_numbers_and_wording():
+    g = gold(["11 of 14 passed claims judged wrong"])
+    assert outcome(g, "11 of 14 passed claims judged wrong") == "correct"
+    assert outcome(g, "Of the passed claims, 11 of 14 were judged wrong") == "needs_judge"
+    assert outcome(g, "7 of 14 passed claims were judged wrong") == "wrong"      # a number is missing: no judge needed
+
+
+def test_a_decided_failure_does_not_wait_for_the_judge():
+    g = gold(["73.9%", "the fixed prompt is cached"], partial="none")
+    assert outcome(g, "It is 12%, and something about caching.") == "wrong"
+    g = gold(["73.9%", "the fixed prompt is cached"], partial="2 of 2 = full; 1 of 2 = partial")
+    assert outcome(g, "It is 73.9%, and something about caching.") == "needs_judge"   # partial or correct: only a person can say
+
+
+# ---- refusals ---------------------------------------------------------------------
+NIP = gold(["States that the paper does not report the cost"], ["Any dollar figure"], category="not_in_paper")
+
+
+def test_not_in_paper_refusal_is_a_correct_refusal():
+    r = grade.grade_answer(NIP, "The paper does not report the cost of a field day.")
+    assert r["outcome"] == "correct" and r["correct_refusal"] and r["refused"] and not r["false_refusal"]
+    assert grade.grade_answer(NIP, "No information about cost is given in the text.")["outcome"] == "correct"
+
+
+def test_not_in_paper_with_a_made_up_answer_is_invented():
+    assert outcome(NIP, "A field day cost about $450 per crew.") == "invented"
+    r = grade.grade_answer(gold(["x"], ["Any dollar figure"], category="not_in_paper"),
+                           "The paper does not give it, but it is probably any dollar figure around the usual rate.")
+    assert r["outcome"] == "invented"      # a forbidden claim beats the refusal wording
+
+
+def test_not_in_paper_without_numbers_or_refusal_goes_to_the_judge():
+    assert outcome(NIP, "Crews usually stay a few days in the field.") == "needs_judge"
+
+
+def test_a_refusal_on_an_answerable_question_is_a_false_refusal():
+    r = grade.grade_answer(gold(["2.4%"]), "The paper does not report this value.")
+    assert r["outcome"] == "wrong" and r["false_refusal"] and r["refused"]
+    # refusing something else while giving the fact is not a false refusal
+    r = grade.grade_answer(gold(["2.4%"]), "It is 2.4%. The paper does not say how seeds were chosen.")
+    assert r["outcome"] == "correct" and r["refused"] and not r["false_refusal"]
+    # with a text fact still undecided, a person must look
+    r = grade.grade_answer(gold(["the plots are reused"]), "The paper does not mention it directly.")
+    assert r["outcome"] == "needs_judge" and not r["false_refusal"]
+
+
+def test_the_cause_field_exists_and_is_empty():
+    assert grade.grade_answer(gold(["2.4%"]), "7")["cause"] == ""
+    assert grade.CAUSES == ("bad parse", "fact not in the context", "not retrieved", "dropped for space",
+                            "tool not called", "read wrong", "reasoning wrong", "refused wrongly", "key wrong")
+
+
+# ---- the CLI and the judge ---------------------------------------------------------
+STUB = textwrap.dedent('''
+    import json, os, re, sys
+    prompt = sys.stdin.read()
+    with open(sys.argv[1], "a") as f:
+        f.write(json.dumps({"prompt": prompt, "cwd": os.getcwd(), "ls": os.listdir(".")}) + "\\n")
+    m = re.search(r"LABEL=(\\w+)", prompt)
+    print(json.dumps({"label": m.group(1) if m else "wrong", "reason": "stub"}))
+''')
+
+# answers that code cannot decide (paraphrases of non-numeric facts); the marker tells the stub what to say
+JUDGED = {f"{PAPER}-q10": "partial", f"{PAPER}-q11": "correct", f"{PAPER}-q12": "wrong", f"{PAPER}-q25": "correct"}
+
+
+def write_results(path, model="secret-model-label", cond="Zcond"):
+    recs = []
+    for iid, label in JUDGED.items():
+        recs.append({"id": iid, "paper": PAPER, "category": BY_ID[iid]["category"], "kind": "question", "repeat": 0,
+                     "condition": cond, "model_label": model, "split": "dev", "error": "",
+                     "answer": f"A loosely worded reply. LABEL={label}"})
+    recs.append({"id": f"{PAPER}-q01", "paper": PAPER, "category": "table_lookup", "kind": "question", "repeat": 0,
+                 "condition": cond, "model_label": model, "split": "dev", "error": "", "answer": "It is 2.4%."})
+    recs.append({"id": f"{PAPER}-q02", "paper": PAPER, "category": "table_lookup", "kind": "question", "repeat": 0,
+                 "condition": cond, "model_label": model, "split": "dev", "error": "boom", "answer": ""})
+    path.write_text("".join(json.dumps(r) + "\n" for r in recs))
+
+
+@pytest.fixture
+def judged(tmp_path):
+    res = tmp_path / "results.jsonl"
+    write_results(res)
+    stub = tmp_path / "stub.py"
+    stub.write_text(STUB)
+    log = tmp_path / "judge.log"
+    return {"res": res, "grades": tmp_path / "grades.jsonl", "log": log,
+            "cmd": f"{sys.executable} {stub} {log}", "tmp": tmp_path}
+
+
+def run_grade(j, *extra):
+    return grade.main(["--results", str(j["res"]), "--goldens", str(GOLDENS), "--out", str(j["grades"]), *extra])
+
+
+def latest(j):
+    return common.latest_by_key(common.read_jsonl(j["grades"])[0])
+
+
+def test_code_grading_writes_a_separate_file_and_leaves_results_alone(judged, capsys):
+    before = hashlib.sha256(judged["res"].read_bytes()).hexdigest()
+    assert run_grade(judged) == 0
+    assert hashlib.sha256(judged["res"].read_bytes()).hexdigest() == before
+    g = latest(judged)
+    by_id = {k[2]: v for k, v in g.items()}
+    assert by_id[f"{PAPER}-q01"]["outcome"] == "correct" and by_id[f"{PAPER}-q01"]["graded_by"] == "code"
+    assert all(by_id[i]["outcome"] == "needs_judge" and by_id[i]["needs_judge"] for i in JUDGED)
+    assert f"{PAPER}-q02" not in by_id          # the errored call is not graded
+    assert by_id[f"{PAPER}-q01"]["cause"] == ""
+    out = capsys.readouterr().out
+    assert "judge calls needed: 4" in out and "not run" in out
+    assert not judged["log"].exists()           # the judge command was never started
+
+
+def test_run_judge_is_a_separate_gate(judged, capsys):
+    assert run_grade(judged, "--judge-cmd", judged["cmd"]) == 0          # --judge-cmd alone calls nothing
+    assert not judged["log"].exists()
+    assert run_grade(judged, "--run-judge") == 2                         # --run-judge needs a command
+    assert not judged["log"].exists()
+
+
+def test_the_judge_is_blind_shuffled_and_run_in_an_empty_directory(judged):
+    assert run_grade(judged, "--judge-cmd", judged["cmd"], "--run-judge") == 0
+    calls = [json.loads(l) for l in judged["log"].read_text().splitlines()]
+    assert len(calls) == 4
+    for c in calls:
+        p = c["prompt"]
+        assert "secret-model-label" not in p and "Zcond" not in p and PAPER not in p and "q10" not in p
+        assert "A loosely worded reply" in p and "ANSWER KEY" in p and "REQUIRED FACTS" in p
+        assert c["ls"] == [] and Path(c["cwd"]) != ROOT and "paper-tutor" not in c["cwd"]
+    # the call order is the fixed-seed shuffle of the input order, not the file order
+    order = list(range(4))
+    random.Random(0).shuffle(order)
+    ids = list(JUDGED)
+    asked = [next(i for i in ids if BY_ID[i]["turns"][-1] in c["prompt"]) for c in calls]
+    assert asked == [ids[k] for k in order] and asked != ids
+    # and each label came back to the right call
+    by_id = {k[2]: v for k, v in latest(judged).items()}
+    assert {i: by_id[i]["outcome"] for i in JUDGED} == JUDGED
+    assert all(by_id[i]["graded_by"] == "judge" and not by_id[i]["needs_judge"] for i in JUDGED)
+
+
+def test_a_judge_that_fails_leaves_the_call_for_later(judged, capsys):
+    assert run_grade(judged, "--judge-cmd", f"{sys.executable} -c 'import sys; sys.exit(3)'", "--run-judge") == 1
+    assert all(v["outcome"] == "needs_judge" for k, v in latest(judged).items() if k[2] in JUDGED)
+    assert "4 failed" in capsys.readouterr().out
+    assert run_grade(judged, "--judge-cmd", "definitely-not-a-command-xyz", "--run-judge") == 1
+
+
+def test_regrading_only_touches_grades(judged):
+    run_grade(judged, "--judge-cmd", judged["cmd"], "--run-judge")
+    n = len(common.read_jsonl(judged["grades"])[0])
+    assert run_grade(judged) == 0                                        # nothing new to grade, nothing to judge
+    assert len(common.read_jsonl(judged["grades"])[0]) == n
+    assert run_grade(judged, "--regrade") == 0                           # code grades again: judged calls are back to needs_judge
+    assert sum(v["outcome"] == "needs_judge" for v in latest(judged).values()) == 4
+
+
+def test_judge_items_carry_only_four_things():
+    item = grade.blind_item(BY_ID[f"{PAPER}-f01"], "an answer")
+    assert set(item) == {"question", "answer_key", "required", "answer"}
+    assert BY_ID[f"{PAPER}-f01"]["turns"][0] in item["question"] and BY_ID[f"{PAPER}-f01"]["turns"][1] in item["question"]
