@@ -4,36 +4,36 @@ import re
 
 import pytest
 
-from conftest import ask, ev, run_turn
+from conftest import PAPER_ID, ask, ev, run_turn
 from fake_engine import Turn, call, calls, say
 
 
 # ---- search -----------------------------------------------------------------
 def test_search_finds_the_section_that_says_it(app):
-    out = app.tool_search({"query": "Snorkel count Transect walk"}, "main")
+    out = app.tool_search({"query": "Snorkel count Transect walk"}, PAPER_ID)
     assert out.startswith("[paper 2608.26762 | 2 Related Work |")
-    out = app.tool_search({"query": "flood year Reach C"}, "main")
+    out = app.tool_search({"query": "flood year Reach C"}, PAPER_ID)
     assert "Appendix B Extra results" in out.split("\n")[0]
 
 
 def test_search_returns_exactly_min_four_and_matches(app):
-    many = app.tool_search({"query": "Quadrat"}, "main")   # far more than four chunks mention it
+    many = app.tool_search({"query": "Quadrat"}, PAPER_ID)   # far more than four chunks mention it
     heads = re.findall(r"^\[(?:paper|notes)[^\]]*\]$", many, re.M)
     assert len(heads) == 4 and all("score" in h for h in heads)
-    assert len(re.findall(r"^\[(?:paper|notes)", app.tool_search({"query": "Snorkel"}, "main"), re.M)) == 1
-    assert len(re.findall(r"^\[(?:paper|notes)", app.tool_search({"query": "Snorkel flood"}, "main"), re.M)) == 2
+    assert len(re.findall(r"^\[(?:paper|notes)", app.tool_search({"query": "Snorkel"}, PAPER_ID), re.M)) == 1
+    assert len(re.findall(r"^\[(?:paper|notes)", app.tool_search({"query": "Snorkel flood"}, PAPER_ID), re.M)) == 2
 
 
 def test_search_scopes(app):
-    assert "No matches" in app.tool_search({"query": "Snorkel", "scope": "notes"}, "main")   # the notes never mention it
-    assert "[notes main/qa.md" in app.tool_search({"query": "proportional size", "scope": "notes"}, "main")
-    assert "[paper " in app.tool_search({"query": "Snorkel", "scope": "papers"}, "main")
-    assert "unknown scope" in app.tool_search({"query": "Snorkel", "scope": "everything"}, "main")
+    assert "No matches" in app.tool_search({"query": "Snorkel", "scope": "notes"}, PAPER_ID)   # the notes never mention it
+    assert "[notes main/qa.md" in app.tool_search({"query": "proportional size", "scope": "notes"}, PAPER_ID)
+    assert "[paper " in app.tool_search({"query": "Snorkel", "scope": "papers"}, PAPER_ID)
+    assert "unknown scope" in app.tool_search({"query": "Snorkel", "scope": "everything"}, PAPER_ID)
 
 
 def test_search_edge_cases(app):
-    assert app.tool_search({"query": "   "}, "main") == "search needs a query."
-    assert "No matches" in app.tool_search({"query": "zzyzx"}, "main")
+    assert app.tool_search({"query": "   "}, PAPER_ID) == "search needs a query."
+    assert "No matches" in app.tool_search({"query": "zzyzx"}, PAPER_ID)
 
 
 # ---- read_section -----------------------------------------------------------
@@ -43,30 +43,30 @@ def test_search_edge_cases(app):
     ("estimator", "3.2 Estimator"), ("results", "5 Results"), ("5 Results", "5 Results"),
 ])
 def test_read_section_resolves(app, ask_for, title):
-    out = app.tool_read_section({"section": ask_for}, "main")
+    out = app.tool_read_section({"section": ask_for}, PAPER_ID)
     assert out.splitlines()[0].startswith(f"[2608.26762 | {title}")
 
 
 def test_read_section_flags_appendix_and_lists_other_matches(app):
-    out = app.tool_read_section({"section": "estimator"}, "main")
+    out = app.tool_read_section({"section": "estimator"}, PAPER_ID)
     assert "Other sections that also matched: Appendix A Proof of the estimator" in out
-    assert "| appendix]" in app.tool_read_section({"section": "A.1"}, "main").splitlines()[0]
+    assert "| appendix]" in app.tool_read_section({"section": "A.1"}, PAPER_ID).splitlines()[0]
 
 
 def test_read_section_lists_titles_when_empty(app):
-    out = app.tool_read_section({"section": ""}, "main")
+    out = app.tool_read_section({"section": ""}, PAPER_ID)
     assert "- Abstract" in out and "- Appendix A Proof of the estimator (appendix)" in out
 
 
 def test_read_section_errors_are_text(app):
-    assert "No section matching 'zzz'" in app.tool_read_section({"section": "zzz"}, "main")
-    assert "unknown paper" in app.tool_read_section({"section": "3", "paper": "9999.99999"}, "main")
+    assert "No section matching 'zzz'" in app.tool_read_section({"section": "zzz"}, PAPER_ID)
+    assert "unknown paper" in app.tool_read_section({"section": "3", "paper": "9999.99999"}, PAPER_ID)
 
 
 @pytest.mark.xfail(strict=True, reason="An appendix letter alone ('B') is not a number the matcher knows, so it falls "
                    "back to a substring match and returns the Abstract.")
 def test_read_section_resolves_a_bare_appendix_letter(app):
-    assert app.tool_read_section({"section": "B"}, "main").splitlines()[0].startswith(
+    assert app.tool_read_section({"section": "B"}, PAPER_ID).splitlines()[0].startswith(
         "[2608.26762 | Appendix B Extra results")
 
 
@@ -74,12 +74,12 @@ def test_read_section_pagination_loses_nothing(big_app, engine):
     big_app.CFG["tool_cap"] = 600
     paper = big_app.load_paper("2608.26762")
     section = next(s for s in paper["sections"] if s["title"] == "Appendix C Long digression")
-    first = big_app.tool_read_section({"section": "Appendix C"}, "main")
+    first = big_app.tool_read_section({"section": "Appendix C"}, PAPER_ID)
     total = int(re.search(r"\[Part 1 of (\d+)\.", first).group(1))
     assert total > 2 and "Next: read_section(section='Appendix C Long digression'), part=2." in first
     seen = []
     for part in range(1, total + 1):
-        out = big_app.tool_read_section({"section": "Appendix C", "part": part}, "main")
+        out = big_app.tool_read_section({"section": "Appendix C", "part": part}, PAPER_ID)
         assert engine.count(out) <= 600
         lines = out.splitlines()
         assert lines[0] == "[2608.26762 | Appendix C Long digression | appendix]"
@@ -87,46 +87,46 @@ def test_read_section_pagination_loses_nothing(big_app, engine):
         seen += lines[1:-1]   # drop the head repeated on every part and the "[Part n of m]" footer
     # A long line is cut on word boundaries, so compare words rather than lines: none lost, none repeated.
     assert " ".join(seen).split() == section["text"].split()
-    assert "no part" in big_app.tool_read_section({"section": "Appendix C", "part": total + 1}, "main")
+    assert "no part" in big_app.tool_read_section({"section": "Appendix C", "part": total + 1}, PAPER_ID)
     assert "This is the last part." in last
 
 
 # ---- get_table --------------------------------------------------------------
 def test_get_table_by_number_in_any_spelling(app):
     for n in ("1", "Table 1", "table 1", "Table 1:", " 1 "):
-        out = app.tool_get_table({"number": n}, "main")
+        out = app.tool_get_table({"number": n}, PAPER_ID)
         assert out.startswith("[2608.26762 | 5 Results]\nTable 1: Relative error and effort on Creek-9")
         assert out.count("\n- ") == 3   # every row, nothing from Table 2
-        assert "Method = Quadrat; Accuracy / Error (%) = 2.7" in out
+        assert "Method = Quadrat; Error (%) = 2.7" in out   # the fixture's table has a single header row
 
 
 def test_get_table_appendix_number_and_group_label(app):
-    out = app.tool_get_table({"number": "B.1"}, "main")
+    out = app.tool_get_table({"number": "B.1"}, PAPER_ID)
     assert out.startswith("[2608.26762 | Appendix B Extra results]\nTable B.1: Per-reach")
     assert "- [Flood year] Reach = Reach C; Error (%) = 3.8" in out
 
 
 def test_get_table_row_filter(app):
-    out = app.tool_get_table({"number": "1", "rows": "transect"}, "main")
+    out = app.tool_get_table({"number": "1", "rows": "transect"}, PAPER_ID)
     assert "Transect walk" in out and "Quadrat;" not in out and "Table 1:" in out   # caption stays
-    assert "No row contains 'zzz'" in app.tool_get_table({"number": "1", "rows": "zzz"}, "main")
+    assert "No row contains 'zzz'" in app.tool_get_table({"number": "1", "rows": "zzz"}, PAPER_ID)
 
 
 def test_get_table_does_not_confuse_1_with_10(app):
     # Table 1 and Table 10 must not share a prefix match; only Table 1 exists here.
-    assert "not found" in app.tool_get_table({"number": "10"}, "main")
-    assert "not found" in app.tool_get_table({"number": "3"}, "main")
-    assert "needs a table number" in app.tool_get_table({"number": "Table"}, "main")
+    assert "not found" in app.tool_get_table({"number": "10"}, PAPER_ID)
+    assert "not found" in app.tool_get_table({"number": "3"}, PAPER_ID)
+    assert "needs a table number" in app.tool_get_table({"number": "Table"}, PAPER_ID)
 
 
 def test_get_table_pagination_repeats_caption_and_loses_no_row(big_app, engine):
     big_app.CFG["tool_cap"] = 500
-    first = big_app.tool_get_table({"number": "7"}, "main")
+    first = big_app.tool_get_table({"number": "7"}, PAPER_ID)
     total = int(re.search(r"\[Part 1 of (\d+)\.", first).group(1))
     assert total > 3
     rows = []
     for part in range(1, total + 1):
-        out = big_app.tool_get_table({"number": "7", "part": part}, "main")
+        out = big_app.tool_get_table({"number": "7", "part": part}, PAPER_ID)
         assert out.splitlines()[1].startswith("Table 7: Per-station errors")   # caption on every part
         assert "Note: errors are means of five seeds." in out                  # and the footnote
         assert engine.count(out) <= 500
@@ -136,16 +136,16 @@ def test_get_table_pagination_repeats_caption_and_loses_no_row(big_app, engine):
 
 def test_part_below_one_is_part_one(big_app):
     big_app.CFG["tool_cap"] = 600
-    first = big_app.tool_read_section({"section": "Appendix C"}, "main")
+    first = big_app.tool_read_section({"section": "Appendix C"}, PAPER_ID)
     for bad_part in (0, -3, "abc", None):
-        assert big_app.tool_read_section({"section": "Appendix C", "part": bad_part}, "main") == first
-        assert big_app.tool_get_table({"number": "7", "part": bad_part}, "main") == big_app.tool_get_table({"number": "7"}, "main")
+        assert big_app.tool_read_section({"section": "Appendix C", "part": bad_part}, PAPER_ID) == first
+        assert big_app.tool_get_table({"number": "7", "part": bad_part}, PAPER_ID) == big_app.tool_get_table({"number": "7"}, PAPER_ID)
 
 
 def test_unknown_tool_and_tool_exceptions_reach_the_model_as_text(app):
-    assert "unknown tool 'rm'" in app.run_tool("rm", {}, "main")
-    assert app.run_tool("read_section", {"section": "3", "part": "x"}, "main").startswith("[")   # bad part falls back to 1
-    assert app.run_tool("search", {"query": ["not", "a", "string"]}, "main")                     # no crash
+    assert "unknown tool 'rm'" in app.run_tool("rm", {}, PAPER_ID)
+    assert app.run_tool("read_section", {"section": "3", "part": "x"}, PAPER_ID).startswith("[")   # bad part falls back to 1
+    assert app.run_tool("search", {"query": ["not", "a", "string"]}, PAPER_ID)                     # no crash
 
 
 # ---- chat_turn tool loop ----------------------------------------------------

@@ -1,5 +1,6 @@
 """Shared fixtures. Nothing here touches the real papers/, models or notes:
 every test runs on tests/fixtures and a fake engine."""
+import hashlib
 import http.client
 import json
 import shutil
@@ -18,15 +19,47 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from fake_engine import FakeEngine  # noqa: E402
 
-# tutor.py hardcodes its paper ids, so the synthetic paper has to carry the id of "main".
+# The synthetic paper's package in the fixture library; its blocks.json is tests/fixtures/synth/blocks.json.
 PAPER_ID = "2608.26762"
 
 
-# The shipped notes lists are empty, so the tests give tutor.py a list that matches
+# No notes ship, so the tests give tutor.py a notes entry that matches
 # tests/fixtures/context: profile.md and absent.md do not exist, to exercise the
 # missing-file notices; qa.md is search-only.
 TEST_ALWAYS = ["system.md", "profile.md"]
-TEST_NOTES = {"loaded": ["map.md", "numbers.md", "absent.md"], "search_only": ["qa.md"]}
+TEST_NOTES = {"dir": "main", "loaded": ["map.md", "numbers.md", "absent.md"], "search_only": ["qa.md"]}
+
+# A 1x1 PNG, the stand-in for a figure crop.
+PNG = bytes.fromhex("89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c6360f8cfc000"
+                    "000301010018dd8db00000000049454e44ae426082")
+
+
+def make_pdf(pages=("A page of text.",)):
+    """A real, small PDF with one text line per page, made with PyMuPDF."""
+    import pymupdf
+    doc = pymupdf.open()
+    for text in pages:
+        doc.new_page().insert_text((72, 100), text)
+    data = doc.tobytes()
+    doc.close()
+    return data
+
+
+def make_package(root, pid, blocks=None, state="ready", pdf=None, **meta):
+    """Write a library package by hand: a ready one carries blocks.json and a figure crop."""
+    pkg = Path(root) / pid
+    pkg.mkdir(parents=True)
+    pdf = pdf or make_pdf()
+    (pkg / "paper.pdf").write_bytes(pdf)
+    if blocks is not None:
+        (pkg / "blocks.json").write_text(json.dumps(blocks))
+        (pkg / "figures").mkdir()
+        (pkg / "figures" / "b3.png").write_bytes(PNG)
+    full = {"id": pid, "title": (blocks or {}).get("title") or pid, "source": "upload", "filename": f"{pid}.pdf",
+            "sha256": hashlib.sha256(pdf).hexdigest(), "added": "2026-01-01T00:00:00+00:00", "pages": 4,
+            "state": state, "progress": None, "error": None, "low_quality": False, "flagged_pages": 0, **meta}
+    (pkg / "meta.json").write_text(json.dumps(full))
+    return pkg
 
 
 def free_port():
@@ -58,9 +91,10 @@ def _clean_engine(request):
 
 
 @pytest.fixture(scope="session")
-def papers_dir(tmp_path_factory):
-    d = tmp_path_factory.mktemp("papers")
-    shutil.copy(FIX / "synth" / f"{PAPER_ID}.json", d)
+def data_dir(tmp_path_factory):
+    """A data dir whose library holds the synthetic paper and nothing else. Tests that change a library use their own."""
+    d = tmp_path_factory.mktemp("data")
+    make_package(d / "library", PAPER_ID, json.loads((FIX / "synth" / "blocks.json").read_text()))
     return d
 
 
@@ -72,16 +106,16 @@ def context_dir(tmp_path_factory):
 
 
 @pytest.fixture
-def app(engine, papers_dir, context_dir, monkeypatch):
+def app(engine, data_dir, context_dir, monkeypatch):
     """tutor.py imported in-process, pointed at the fake engine and the fixtures, with clean caches."""
     import tutor
     from collections import Counter
-    monkeypatch.setattr(tutor, "CFG", {**tutor.CFG, "engine": engine.url, "papers_dir": papers_dir,
+    monkeypatch.setattr(tutor, "CFG", {**tutor.CFG, "engine": engine.url, "data_dir": data_dir,
                                        "context_dir": context_dir})
     monkeypatch.setattr(tutor, "ALWAYS", TEST_ALWAYS)
-    monkeypatch.setattr(tutor, "PAPERS", {**tutor.PAPERS, "main": {**tutor.PAPERS["main"], **TEST_NOTES}})
+    monkeypatch.setattr(tutor, "NOTES", {PAPER_ID: TEST_NOTES})
     monkeypatch.setattr(tutor, "_tok_cache", {})
-    monkeypatch.setattr(tutor, "_paper_cache", {})
+    monkeypatch.setattr(tutor, "_lib", None)
     monkeypatch.setattr(tutor, "_index", {"sig": None, "docs": [], "df": Counter(), "avg": 1})
     return tutor
 
@@ -133,33 +167,33 @@ class Tutor:
 
 
 def ask(question, history=()):
-    return {"paper": "main", "messages": [*history, {"role": "user", "content": question}]}
+    return {"paper": PAPER_ID, "messages": [*history, {"role": "user", "content": question}]}
 
 
-# Runs tutor.py's main() with the fixture notes lists, since a separate process cannot be monkeypatched.
+# Runs tutor.py's main() with the fixture notes, since a separate process cannot be monkeypatched.
 LAUNCH = """
 import json, sys
 sys.path.insert(0, sys.argv[1])
 import tutor
-always, notes = json.loads(sys.argv[2])
+always, pid, notes = json.loads(sys.argv[2])
 tutor.ALWAYS[:] = always
-tutor.PAPERS["main"].update(notes)
+tutor.NOTES[pid] = notes
 sys.argv = ["tutor.py", *sys.argv[3:]]
 tutor.main()
 """
 
 
 @pytest.fixture(scope="session")
-def start_tutor(engine, papers_dir, context_dir):
+def start_tutor(engine, data_dir, context_dir):
     procs = []
 
-    def start(*extra, engine_url=None, port_tries=3):
+    def start(*extra, engine_url=None, port_tries=3, data=None):
         for attempt in range(port_tries):
             port = free_port()
             proc = subprocess.Popen(
-                [sys.executable, "-c", LAUNCH, str(ROOT), json.dumps([TEST_ALWAYS, TEST_NOTES]),
+                [sys.executable, "-c", LAUNCH, str(ROOT), json.dumps([TEST_ALWAYS, PAPER_ID, TEST_NOTES]),
                  "--engine", engine_url or engine.url, "--port", str(port),
-                 "--papers-dir", str(papers_dir), "--context-dir", str(context_dir), "--quiet", *extra],
+                 "--data-dir", str(data or data_dir), "--context-dir", str(context_dir), "--quiet", *extra],
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
             procs.append(proc)
             for _ in range(100):
@@ -194,23 +228,26 @@ def tutor_server(start_tutor):
 
 
 @pytest.fixture(scope="session")
-def big_papers_dir(tmp_path_factory):
-    """The synthetic paper plus a long section and a long table, for cutting and pagination."""
-    d = tmp_path_factory.mktemp("big_papers")
-    paper = json.loads((FIX / "synth" / f"{PAPER_ID}.json").read_text())
+def big_data_dir(tmp_path_factory):
+    """A library with the synthetic paper plus a long section and a long table, for cutting and pagination."""
+    d = tmp_path_factory.mktemp("big_data")
+    blocks = json.loads((FIX / "synth" / "blocks.json").read_text())
     sents = [f"Sentence number {i} records mussel count {i * 7 + 3} at reach {i % 9}." for i in range(400)]
     rows = [f"- Station = S{i:03d}; Error (%) = {i % 10}.{(i * 3) % 10}; Effort (days) = {i + 1}.0" for i in range(250)]
     table = ("Table 7: Per-station errors on the invented long run.\n" + "\n".join(rows)
              + "\nNote: errors are means of five seeds.")
+    title = "Appendix C Long digression"
     # An appendix, so it stays out of the fixed prompt and is reachable only through the tools.
-    paper["sections"].append({"title": "Appendix C Long digression", "text": " ".join(sents) + "\n\n" + table,
-                              "appendix": True})
-    paper["chunks"].append({"section": "Appendix C Long digression", "text": " ".join(sents[:20])})
-    (d / f"{PAPER_ID}.json").write_text(json.dumps(paper))
+    blocks["sections"].append({"id": "s99", "title": title, "level": 1, "zone": "appendix", "page": 4, "parent": None})
+    for i, (typ, text) in enumerate([("heading", title), ("paragraph", " ".join(sents)), ("paragraph", table)]):
+        blocks["blocks"].append({"id": f"b{900 + i}", "type": typ, "zone": "appendix", "section": "s99", "page": 4,
+                                 "bbox": [72, 100, 540, 130], "text": text, "label": None, "caption": None,
+                                 "crop": None, "flags": []})
+    make_package(d / "library", PAPER_ID, blocks)
     return d
 
 
 @pytest.fixture
-def big_app(app, big_papers_dir, monkeypatch):
-    monkeypatch.setitem(app.CFG, "papers_dir", big_papers_dir)
+def big_app(app, big_data_dir, monkeypatch):
+    monkeypatch.setitem(app.CFG, "data_dir", big_data_dir)
     return app
