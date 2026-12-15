@@ -175,12 +175,86 @@ def test_followup_turn2_locations_are_mapped():
     assert map_gold.map_goldens(g, doc(blk(1, Q)))[0]["item"] == f"{PAPER}-f01"
 
 
+def test_a_row_without_the_leading_dash_needs_two_cells():
+    assert map_gold.parse_row("Method = Quadrat; Error (%) = 2.7") == [("method", "Quadrat"), ("error (%)", "2.7")]
+    assert map_gold.parse_row("- Method = Quadrat") == [("method", "Quadrat")]
+    assert map_gold.parse_row("Method = Quadrat") is None          # a plain 'x = 3' is not a row
+    assert map_gold.parse_row("no cells here") is None
+
+
+def test_a_cell_value_with_a_semicolon_or_nothing_in_it_still_parses():
+    assert map_gold.parse_row("- Site = north; south reach; Count = 4; Notes = ") == [
+        ("site", "north; south reach"), ("count", "4"), ("notes", "")]
+    assert map_gold.parse_row("- Count = 4; Notes =") == [("count", "4"), ("notes", "")]
+
+
+def test_latex_in_a_column_name_is_ignored_when_comparing_columns():
+    assert map_gold.parse_row("- $\\alpha_{1}$ = 3.5; Site = A")[0] == ("alpha1", "3.5")
+
+
+def test_reworded_columns_match_when_they_share_half_their_words():
+    assert map_gold.same_column("mean error (%)", "error (%)")                  # one inside the other
+    assert map_gold.same_column("plots per day", "plots each day")             # 2 of 3 words shared
+    assert not map_gold.same_column("plots per day", "error rate")
+
+
+def test_a_row_matches_in_a_table_that_the_parser_read_the_other_way():
+    # the PDF's rows are the quote's columns: no PDF row holds the quote's cells together
+    pdf = "\n".join(["- Metric = Error; Run A = 2.41; Run B = 3.17; Run C = 4.05",
+                    "- Metric = Coverage; Run A = 91.2; Run B = 88.6; Run C = 85.3"])
+    row = "- Error = 2.41; Coverage = 91.2"
+    d = doc(blk(1, pdf, type_="table", label="Table 4"))
+    e = one(d, loc(row, table="Table 4"))
+    assert (e["method"], e["via"], e["blocks"]) == ("fuzzy", "table", ["b1"]) and e["score"] == 1.0
+
+
+def test_a_merged_pdf_cell_still_holds_the_quotes_numbers():
+    pdf = "- Method = Quadrat; Scores = 0.81 0.77 0.69 0.64"
+    row = "- Method = Quadrat; Top = 0.81; Mid = 0.77; Low = 0.69"
+    assert one(doc(blk(1, pdf, type_="table")), loc(row))["via"] == "table"
+
+
+def test_a_whole_table_match_needs_distinctive_numbers_and_prefers_the_named_table():
+    small = "- Item = a; Count = 4\n- Item = b; Count = 7"
+    assert one(doc(blk(1, small, type_="table")), loc("- Run = x; Item = a; Count = 7"))["method"] == "none"
+    pdf = ("- Metric = Error; Run A = 2.41; Run B = 3.17\n- Metric = Coverage; Run A = 91.2; Run B = 88.6\n"
+           "- Metric = Recall; Run A = 77.7; Run B = 70.1")
+    row = "- Error = 2.41; Coverage = 91.2; Recall = 77.7; Extra = 5.55"
+    other = pdf + "\n- Metric = Extra; Run A = 5.55; Run B = 1.0"
+    d = doc(blk(1, pdf, type_="table", label="Table 1"), blk(2, other, type_="table", label="Table 9"))
+    assert one(d, loc(row, table="Table 1"))["blocks"] == ["b1"]       # 3 of 4 cells, but the right table beats 4 of 4
+    assert one(d, loc(row, table="Table 9"))["blocks"] == ["b2"]
+
+
+def test_unmatched_quotes_are_counted_by_what_they_are():
+    d = doc(blk(1, "nothing relevant here at all"))
+    es = map_gold.map_goldens(goldens(loc("- Run = x; Count = 123.5; Other = 77.25"), loc("$$a+b$$ stays unmatched here"),
+                                      loc("A plain sentence that is not in the paper anywhere at all.")), d)
+    c = map_gold.count(es)
+    assert c["none_by"] == {"table row": 1, "math": 1, "text": 1} and c["table_row"] == 0
+
+
+def test_a_library_id_in_blocks_json_is_not_a_paper_mismatch(tmp_path, capsys):
+    out = tmp_path / "m.json"
+    b = json.loads(BLOCKS.read_text())
+    b["paper_id"] = "upload-1a2b3c4d"
+    f = tmp_path / "b.json"
+    f.write_text(json.dumps(b))
+    assert map_gold.main(["--goldens", str(GOLDENS), "--blocks", str(f), "--out", str(out)]) == 0
+    assert "different paper id" not in capsys.readouterr().err
+    b["paper_id"] = "2601.00001"
+    f.write_text(json.dumps(b))
+    map_gold.main(["--goldens", str(GOLDENS), "--blocks", str(f), "--out", str(out)])
+    assert "different paper id" in capsys.readouterr().err
+
+
 # ---- the command, on the synthetic paper -------------------------------------------
 def test_the_synthetic_paper_end_to_end(tmp_path, capsys):
     out = tmp_path / "map.json"
     assert map_gold.main(["--goldens", str(GOLDENS), "--blocks", str(BLOCKS), "--out", str(out)]) == 0
     m = json.loads(out.read_text())
-    assert m["counts"] == {"exact": 25, "cross": 2, "fuzzy": 1, "none": 1, "none_with_math": 0, "total": 29}
+    assert m["counts"] == {"exact": 25, "cross": 2, "fuzzy": 1, "none": 1, "none_with_math": 0, "table_row": 4,
+                           "none_by": {"table row": 0, "math": 0, "text": 1}, "total": 29}
     by = {(e["item"], e["loc"]): e for e in m["locations"]}
     assert by[(f"{PAPER}-q10", 0)]["method"] == "exact"           # a hyphenated line break in the block text
     assert by[(f"{PAPER}-q06", 0)]["method"] == "exact"           # a ligature in the block text
@@ -190,7 +264,8 @@ def test_the_synthetic_paper_end_to_end(tmp_path, capsys):
     assert by[(f"{PAPER}-q15", 0)]["method"] == "none"            # its section is missing from the blocks
     assert by[(f"{PAPER}-q16", 0)]["blocks"] and by[(f"{PAPER}-q16", 0)]["pages"]
     text = capsys.readouterr().out
-    assert "matched exactly:       25" in text and "matched across blocks: 2" in text and "unmatched:             1" in text
+    assert "matched exactly:       25  (of which table rows by cell: 4)" in text and "matched across blocks: 2" in text
+    assert "unmatched:             1  (table row 0, math 0, text 1)" in text
     assert f"{PAPER}-q15[0]" in text
     # ids and counts only: no quote text in the printed report or in the map file
     for q in json.loads(GOLDENS.read_text())["questions"]:

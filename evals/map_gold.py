@@ -11,6 +11,7 @@ For every gold location it looks for the block id(s) that hold the quote, in thi
   fuzzy  the best window of a block (or of two adjacent blocks) is at least FUZZY_THRESHOLD similar
          (difflib ratio); table rows count when at least ROW_THRESHOLD of their cells match.
   none   nothing reaches the threshold. Math is expected to dominate: HTML keeps LaTeX, the PDF does not.
+         The report labels each unmatched quote "table row", else "math", else "text".
 The printed report gives ids and counts only, never quote text.
 
 blocks.json follows schema 1: {"schema": 1, "sections": [{"id", "title", ...}],
@@ -29,6 +30,7 @@ import common  # noqa: E402
 
 FUZZY_THRESHOLD = 0.85
 ROW_THRESHOLD = 0.75
+MIN_DISTINCT = 2     # a whole-table match needs this many distinctive numbers among its matched cells
 PAIR_MARGIN = 0.02   # a pair of blocks must beat the best single block by this much to be preferred
 MAX_ALT = 5
 
@@ -58,18 +60,30 @@ def words(s):
 
 # ---------------------------------------------------------------- table rows
 
+CELL_RX = re.compile(r"(.*?) =(?: (.*))?$", re.S)
+CELL_SPLIT = re.compile(r"; (?=[^;]*? =(?: |$))")   # a "; " inside a value is not a boundary: the next cell has a name and " ="
+
+
 def parse_row(line):
-    """[(column, value)] of a '- Col = v; Col = v' line, else None."""
+    """[(column, value)] of a 'Col = v; Col = v' line, with or without the leading '- ', else None.
+    Without the dash at least two cells are needed, so a plain 'x = 3' sentence is not taken for a row."""
     line = line.strip()
-    if not line.startswith("- ") or " = " not in line:
+    dash = line.startswith("- ")
+    parts = CELL_SPLIT.split(line[2:] if dash else line)
+    if len(parts) < (1 if dash else 2):
         return None
     cells = []
-    for part in line[2:].split("; "):
-        col, sep, val = part.partition(" = ")
-        if not sep:
+    for part in parts:
+        m = CELL_RX.match(part)
+        if not m:
             return None
-        cells.append((norm(col), val.strip()))
+        cells.append((norm(unmath(m[1])), (m[2] or "").strip()))
     return cells
+
+
+def unmath(s):
+    """Column names with LaTeX markup lose the markup, so $\\alpha_{1}$ and a PDF's "alpha1" meet."""
+    return re.sub(r"[$\\{}_^]", "", s)
 
 
 def same_value(a, b):
@@ -80,7 +94,33 @@ def same_value(a, b):
 
 
 def same_column(a, b):
-    return a == b or (a and b and (a in b or b in a))
+    """Equal, one inside the other, or sharing at least half the words of the shorter name (headers get
+    reworded and merged between the HTML and the PDF)."""
+    if a == b or (a and b and (a in b or b in a)):
+        return True
+    wa, wb = set(a.split()), set(b.split())
+    return bool(wa and wb) and len(wa & wb) / min(len(wa), len(wb)) >= 0.5
+
+
+def distinctive(value):
+    """A value a wrong table is unlikely to share by chance: a decimal or a number of three digits or more."""
+    return any("." in n or len(n.lstrip("-")) >= 3 for n in re.findall(r"-?\d+(?:\.\d+)?", value))
+
+
+def value_in(a, b):
+    """The value `a` is the value `b`, or its numbers are among those of `b`: the parser may merge neighbouring
+    columns into one cell."""
+    na = common.number_set(a)
+    return same_value(a, b) or (bool(na) and na <= common.number_set(b) and not re.search(r"[A-Za-z]{3,}", a))
+
+
+def table_score(quote_cells, rows):
+    """Fraction of the quote's cells whose value is in some cell of the table, in any row or column, and how many
+    of the matched ones are distinctive. For a quote read along the other axis of the table than the PDF's rows,
+    or one whose cells the parser merged."""
+    vals = [v for row in rows for _, v in row]
+    hits = [v for _, v in quote_cells if any(value_in(v, o) for o in vals)]
+    return len(hits) / len(quote_cells), sum(distinctive(v) for v in hits)
 
 
 def row_score(quote_cells, row_cells):
@@ -158,7 +198,19 @@ def find_location(paper, loc):
             # every row with the top score is a candidate; the right table label and section decide, as for exact matches
             top = max(sc for sc, _ in part)
             r = rank(paper, sorted({i for sc, i in part if sc == top}), loc)
-            best_row = (top, r[0], r[1:])
+            best_row = (top, r[0], r[1:], "cells")
+        else:
+            # The quote's cells may be a column of the PDF's table, not a row: look at the whole table.
+            tab = [(sc, i) for i, rows in enumerate(paper.rows) if rows
+                   for sc, nd in [table_score(qrow, rows)] if sc >= ROW_THRESHOLD and nd >= MIN_DISTINCT]
+            # a table of the right label that clears the bar beats a better score in another table: appendix
+            # tables repeat the numbers of the main ones
+            if loc.get("table"):
+                tab = [t for t in tab if paper.blocks[t[1]].get("label") == loc["table"]] or tab
+            if tab:
+                top = max(sc for sc, _ in tab)
+                r = rank(paper, sorted({i for sc, i in tab if sc == top}), loc)
+                best_row = (top, r[0], r[1:], "table")
     cross = [i for i in range(len(paper.sq) - 1) if q_sq in paper.sq[i] + paper.sq[i + 1]]
     if cross:
         r = rank(paper, [(i, i + 1) for i in cross], loc)
@@ -185,7 +237,7 @@ def find_location(paper, loc):
         for i in range(len(paper.nm) - 1):
             consider((i, i + 1), paper.nm[i] + " " + paper.nm[i + 1], max(0.0, single + PAIR_MARGIN - best[0]))
     if best_row and best_row[0] >= best[0]:
-        return {"method": "fuzzy", "via": "cells", "score": round(best_row[0], 3), "idxs": [best_row[1]], "alt": best_row[2]}
+        return {"method": "fuzzy", "via": best_row[3], "score": round(best_row[0], 3), "idxs": [best_row[1]], "alt": best_row[2]}
     if best[0] >= FUZZY_THRESHOLD:
         return {"method": "fuzzy", "via": "text", "score": round(best[0], 3), "idxs": list(best[1]), "alt": []}
     return {"method": "none", "via": "", "score": round(best[0], 3), "idxs": [], "alt": []}
@@ -209,7 +261,8 @@ def map_goldens(goldens, blocks_json):
             e = {"item": item, "loc": n, "role": loc["role"], "section_index": loc["section_index"],
                  "table": loc.get("table"), "method": m["method"], "via": m["via"], "score": m["score"],
                  "blocks": [b["id"] for b in blocks], "pages": sorted({b.get("page") for b in blocks if b.get("page")}),
-                 "alternatives": [paper.blocks[i]["id"] for i in m["alt"][:MAX_ALT]], "math": has_math(loc["quote"])}
+                 "alternatives": [paper.blocks[i]["id"] for i in m["alt"][:MAX_ALT]], "math": has_math(loc["quote"]),
+                 "row": parse_row(loc["quote"]) is not None}
             if "part" in loc:
                 e["part"] = loc["part"]
             entries.append(e)
@@ -221,6 +274,12 @@ def count(entries):
     for e in entries:
         c[e["method"]] += 1
     c["none_with_math"] = sum(e["method"] == "none" and e["math"] for e in entries)
+    c["table_row"] = sum(e["method"] == "exact" and e["via"] == "cells" for e in entries)   # part of "exact"
+    # what the unmatched quotes are, one label each: a table row, else math markup, else plain text
+    c["none_by"] = {"table row": 0, "math": 0, "text": 0}
+    for e in entries:
+        if e["method"] == "none":
+            c["none_by"]["table row" if e.get("row") else "math" if e["math"] else "text"] += 1
     c["total"] = len(entries)
     return c
 
@@ -241,7 +300,9 @@ def main(argv=None):
     if not isinstance(blocks, dict) or blocks.get("schema") != 1 or not isinstance(blocks.get("blocks"), list):
         print("blocks.json is not schema 1 (needs \"schema\": 1 and a \"blocks\" list)", file=sys.stderr)
         return 2
-    if blocks.get("paper_id") not in (None, goldens.get("paper")):
+    # a library package's paper_id is its library id, not the arXiv id: only another arXiv id is a real mismatch
+    pid = blocks.get("paper_id")
+    if pid not in (None, goldens.get("paper")) and re.fullmatch(r"[0-9]{4}\.[0-9]{4,5}", str(pid)):
         print("note: blocks.json is for a different paper id than the goldens file", file=sys.stderr)
     entries = map_goldens(goldens, blocks)
     c = count(entries)
@@ -250,10 +311,11 @@ def main(argv=None):
            "counts": c, "locations": entries}
     Path(a.out).write_text(json.dumps(out, indent=1))
     print(f"paper {goldens.get('paper')}: {c['total']} gold locations")
-    print(f"  matched exactly:       {c['exact']}")
+    print(f"  matched exactly:       {c['exact']}  (of which table rows by cell: {c['table_row']})")
     print(f"  matched across blocks: {c['cross']}")
     print(f"  fuzzy (>= {FUZZY_THRESHOLD}):       {c['fuzzy']}")
-    print(f"  unmatched:             {c['none']}  (quote has math markup: {c['none_with_math']})")
+    print(f"  unmatched:             {c['none']}  (table row {c['none_by']['table row']}, math {c['none_by']['math']}, "
+          f"text {c['none_by']['text']})")
     miss = [f"{e['item']}[{e['loc']}]" for e in entries if e["method"] == "none"]
     if miss:
         print("  unmatched ids: " + ", ".join(miss))
