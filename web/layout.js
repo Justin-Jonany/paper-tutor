@@ -3,13 +3,15 @@ import { $, clamp, store } from "./util.js";
 
 const DEF = { lib: 270, chat: 440 };
 const MIN = { lib: 190, chat: 300 };
-const MAX = { lib: 520 };
+const MAX = { lib: 520, chat: 900 };   // wider than this the chat is not easier to read, and the PDF would be squeezed
 const MIN_PDF = 380;   // below this the PDF is not worth reading; the library gives way first
 const DIV = 6;
 
 const saved = store.get("layout", {}) || {};
-const num = (v, d) => (Number.isFinite(v) ? Math.round(v) : d);
-const st = { lib: num(saved.lib, DEF.lib), chat: num(saved.chat, DEF.chat), libCollapsed: !!saved.libCollapsed, chatCollapsed: !!saved.chatCollapsed };
+// A stored width is only a hint: out of range or not a number, it is pulled back inside the limits the dividers use.
+const num = (v, d, lo, hi) => (Number.isFinite(v) ? clamp(Math.round(v), lo, hi) : d);
+const st = { lib: num(saved.lib, DEF.lib, MIN.lib, MAX.lib), chat: num(saved.chat, DEF.chat, MIN.chat, MAX.chat),
+  libCollapsed: saved.libCollapsed === true, chatCollapsed: saved.chatCollapsed === true };
 let forceLib = false;   // the reader opened the library on a window too narrow for it: shrink the chat instead
 let eff = { lib: 0, chat: 0 };
 let app;
@@ -53,6 +55,8 @@ export function applyLayout() {
 
 function toggle(which) {
   const c = compute();
+  // The library is closed only for lack of room: hiding the chat must not make it pop open in the space that frees up.
+  if (which === "chat" && c.chatOpen && !c.libOpen && !st.libCollapsed && !forceLib) st.libCollapsed = true;
   if (which === "lib") {
     if (c.libOpen) { st.libCollapsed = true; forceLib = false; }
     else { st.libCollapsed = false; forceLib = false;
@@ -67,7 +71,7 @@ function dragger(divider, which) {
   const set = (px) => {
     const W = app.clientWidth, c = compute();
     if (which === "lib") st.lib = clamp(Math.round(px), MIN.lib, Math.max(MIN.lib, Math.min(MAX.lib, W - c.chat - MIN_PDF - 2 * DIV)));
-    else st.chat = clamp(Math.round(px), MIN.chat, Math.max(MIN.chat, W - c.lib - MIN_PDF - 2 * DIV));
+    else st.chat = clamp(Math.round(px), MIN.chat, Math.max(MIN.chat, Math.min(MAX.chat, W - c.lib - MIN_PDF - 2 * DIV)));
     applyLayout();
   };
   divider.addEventListener("pointerdown", (e) => {
@@ -108,7 +112,7 @@ export function initLayout() {
   $("toggle-chat").addEventListener("click", () => toggle("chat"));
   // Alt+1 / Alt+2: by key code, because Alt changes the character on a Mac.
   document.addEventListener("keydown", (e) => {
-    if (!e.altKey || e.ctrlKey || e.metaKey) return;
+    if (!e.altKey || e.ctrlKey || e.metaKey || e.target.closest?.("input, textarea")) return;
     if (e.code === "Digit1") { e.preventDefault(); toggle("lib"); }
     else if (e.code === "Digit2") { e.preventDefault(); toggle("chat"); }
   });

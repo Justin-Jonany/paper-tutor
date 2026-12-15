@@ -81,6 +81,37 @@ def test_the_list_is_polled_while_a_paper_is_being_read_and_then_stops(page, tut
     assert watched == []
 
 
+def test_the_could_not_reach_note_goes_when_the_server_answers_again_with_the_same_list(page, tutor_server):
+    queued = [entry("kiln-log", "Kiln log", state="queued")]   # a queued paper keeps the list polling
+    calls = []
+
+    def handle(route):
+        if route.request.method != "GET":
+            return route.continue_()
+        calls.append(1)
+        if len(calls) == 2:
+            return route.fulfill(status=500, json={"error": "down"})
+        route.fulfill(json=queued)
+    page.route("**/api/papers", handle)
+    page.goto(tutor_server.base)
+    expect(page.locator("#libnote")).to_contain_text("Could not reach the server")
+    expect(page.locator("#libnote")).to_have_text("", timeout=10000)   # the next poll succeeded with an unchanged list
+    assert len(calls) >= 3
+
+
+def test_a_dropped_link_or_text_is_cancelled_everywhere_except_in_a_text_field(page, tutor_server, watched):
+    page.goto(tutor_server.base)
+    expect(page.locator(".paper")).to_have_count(1)
+    probe = """([sel, type]) => { const dt = new DataTransfer(); dt.setData('text/uri-list', 'https://kiln.test/');
+      const e = new DragEvent(type, { dataTransfer: dt, bubbles: true, cancelable: true });
+      document.querySelector(sel).dispatchEvent(e); return e.defaultPrevented; }"""
+    for sel in ("#library", "#reader", "#log"):
+        for kind in ("dragover", "drop"):
+            assert page.evaluate(probe, [sel, kind]), (sel, kind)   # else the browser would leave the page
+    assert not page.evaluate(probe, ["#q", "drop"])   # text dropped into the box is wanted
+    assert watched == []
+
+
 def test_a_paper_that_is_still_being_read_opens_in_the_viewer_with_the_chat_off(page, viewer_like, watched):
     srv, pid = viewer_like
     real = [e for e in json.loads(page.request.get(srv.base + "/api/papers").text())]

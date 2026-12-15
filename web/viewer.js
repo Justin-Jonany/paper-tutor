@@ -34,6 +34,19 @@ function setup(libs) {
   linkService.setViewer(viewer);
   pv = { eventBus, linkService, findController, viewer, FindState: libs.FindState };
   wire();
+  // The pane changes width without the window changing (divider, collapsing a panel): PDF.js only refits on a window
+  // resize, so a fit-to-width page would otherwise stay as wide as before and scroll sideways.
+  let refit = 0;
+  new ResizeObserver(() => {
+    if (refit) return;
+    refit = requestAnimationFrame(() => {
+      refit = 0;
+      if (!cur?.doc) return;
+      const v = viewer.currentScaleValue;
+      if (v === "page-width" || v === "page-fit" || v === "auto") viewer.currentScaleValue = v;
+      else viewer.update();
+    });
+  }).observe($("vcontainer"));
   return pv;
 }
 
@@ -69,17 +82,22 @@ function zoomLabel(evt) {
 
 function remember() {
   clearTimeout(saveTimer);
+  if (!cur || !pv) return;
+  const id = cur.id;   // the paper this change belongs to, not whichever is open when the timer fires
   saveTimer = setTimeout(() => {
-    if (!cur || !pv) return;
-    store.set("view." + cur.id, { page: pv.viewer.currentPageNumber, zoom: pv.viewer.currentScaleValue });
+    if (cur?.id !== id) return;
+    store.set("view." + id, { page: pv.viewer.currentPageNumber, zoom: pv.viewer.currentScaleValue });
   }, 250);
 }
+
+const ZOOM_WORDS = ["page-width", "page-fit", "auto"];
+const goodZoom = (z) => typeof z === "string" && (ZOOM_WORDS.includes(z) || (/^\d*\.?\d+$/.test(z) && z >= 0.25 && z <= 10));
 
 function wire() {
   const { eventBus, viewer, findController, FindState } = pv;
   eventBus.on("pagesinit", () => {
     const saved = store.get("view." + cur.id, {}) || {};
-    viewer.currentScaleValue = typeof saved.zoom === "string" && saved.zoom ? saved.zoom : "page-width";
+    viewer.currentScaleValue = goodZoom(saved.zoom) ? saved.zoom : "page-width";
     if (Number.isInteger(saved.page) && saved.page > 1 && saved.page <= viewer.pagesCount) viewer.currentPageNumber = saved.page;
     $("v-pages").textContent = "/ " + viewer.pagesCount;
     $("v-page").max = viewer.pagesCount;
@@ -200,6 +218,7 @@ async function showOutline(doc, mine) {
 export async function openPdf(id) {
   const mine = ++epoch;
   closeDoc();
+  clearTimeout(saveTimer);
   cur = { id };
   toolbarReset();
   $("vempty").hidden = true;
@@ -255,6 +274,7 @@ function closeDoc() {
 export function closePdf() {
   epoch++;
   closeDoc();
+  clearTimeout(saveTimer);
   cur = null;
   toolbarReset();
   msg("");

@@ -74,13 +74,14 @@ export function createLibrary({ onOpen, onPapers, onRemoved }) {
   }
 
   function draw(force) {
+    // Before the unchanged-list return: a poll that succeeds must also clear "Could not reach the server".
+    $("libnote").textContent = loaded && !papers.length ? "No papers yet. Drop PDF files here or add arXiv ids." : "";
     const sig = JSON.stringify([papers, selected, confirming]);
     if (sig === shown && !force) return;
     shown = sig;
     const list = $("papers");
     const keep = document.activeElement?.closest?.("#papers li")?.dataset.id;
     list.replaceChildren(...papers.map(row));
-    $("libnote").textContent = loaded && !papers.length ? "No papers yet. Drop PDF files here or add arXiv ids." : "";
     if (keep) list.querySelector(`li[data-id="${CSS.escape(keep)}"] button`)?.focus();
   }
 

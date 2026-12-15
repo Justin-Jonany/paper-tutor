@@ -116,6 +116,62 @@ def test_the_library_collapses_by_itself_on_a_narrow_window(page, tutor_server, 
     assert watched == []
 
 
+def test_the_page_refits_when_the_pdf_pane_changes_width(page, tutor_server, watched):
+    page.set_viewport_size({"width": 1600, "height": 900})
+    open_ready(page, tutor_server)
+    expect(page.locator("#v-next")).to_be_enabled()   # the pages are laid out
+    fits = """() => { const c = document.getElementById('vcontainer'), p = document.querySelector('.page');
+      return p.getBoundingClientRect().width <= c.clientWidth && c.scrollWidth <= c.clientWidth; }"""
+    page_w = "() => document.querySelector('.page').getBoundingClientRect().width"
+    wide = page.evaluate(page_w)
+    page.set_viewport_size({"width": 1000, "height": 800})   # a window resize: the pane shrinks
+    page.wait_for_function(fits)
+    narrow = page.evaluate(page_w)
+    assert narrow < wide
+    page.click("#toggle-chat")   # no window resize at all: only the pane grows
+    page.wait_for_function(f"() => ({page_w})() > {narrow} + 100")
+    page.wait_for_function(fits)
+    assert watched == []
+
+
+def test_hiding_the_chat_does_not_open_a_library_that_was_closed_for_lack_of_room(page, tutor_server, watched):
+    page.set_viewport_size({"width": 900, "height": 800})
+    open_ready(page, tutor_server)
+    expect(page.locator("#library")).to_be_hidden()
+    page.click("#toggle-chat")
+    expect(page.locator("#chat")).to_be_hidden()
+    expect(page.locator("#library")).to_be_hidden()
+    page.click("#toggle-lib")   # the reader can still ask for it
+    expect(page.locator("#library")).to_be_visible()
+    assert watched == []
+
+
+def test_stored_sizes_and_flags_that_make_no_sense_are_pulled_back(page, tutor_server, watched):
+    page.set_viewport_size({"width": 1600, "height": 900})
+    page.add_init_script("""localStorage.setItem('pt.layout', JSON.stringify({lib: -500, chat: 99999, libCollapsed: 'false'}));
+      localStorage.setItem('pt.view.2608.26762', JSON.stringify({page: 'x', zoom: 'abc'}));""")
+    open_ready(page, tutor_server)
+    expect(page.locator("#v-next")).to_be_enabled()
+    expect(page.locator("#library")).to_be_visible()
+    assert 189 <= width(page, "#library") <= 521
+    assert width(page, "#reader") >= 379 and width(page, "#chat") >= 299
+    expect(page.locator("#v-page")).to_have_value("1")
+    expect(page.locator("#v-zoom option:checked")).to_contain_text("Fit width")
+    assert watched == []
+
+
+def test_alt_digit_shortcuts_are_ignored_while_typing(page, tutor_server, watched):
+    page.set_viewport_size({"width": 1600, "height": 900})
+    open_ready(page, tutor_server)
+    page.focus("#q")
+    page.keyboard.press("Alt+1")
+    expect(page.locator("#library")).to_be_visible()
+    page.locator("#toggle-chat").focus()   # a button, not a text field
+    page.keyboard.press("Alt+1")
+    expect(page.locator("#library")).to_be_hidden()
+    assert watched == []
+
+
 WIDE_TABLE = "| " + " | ".join(f"column{i}" for i in range(40)) + " |\n| " + " | ".join("---" for _ in range(40)) + " |\n| " + " | ".join(f"value{i}x" for i in range(40)) + " |\n"
 LONG_MATH = "$$" + " + ".join(f"a_{{{i}}} x^{{{i}}}" for i in range(120)) + "$$"
 INLINE_MATH = "Inline: $" + " + ".join(f"b_{{{i}}}" for i in range(150)) + "$ end."

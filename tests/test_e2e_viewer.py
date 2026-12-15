@@ -145,7 +145,9 @@ def test_page_and_zoom_are_remembered_per_paper(page, viewer_server, watched):
     expect(page.locator('.page[data-page-number="9"] canvas')).to_be_in_viewport()   # scrolled there and drawn
     page.select_option("#v-zoom", "1.5")
     expect(page.locator("#v-zoom option:checked")).to_have_text("150%")
-    page.wait_for_timeout(500)   # the viewer saves a moment after the last change
+    # the viewer saves a moment after the last change
+    page.wait_for_function("""() => { try { const v = JSON.parse(localStorage.getItem('pt.view.kiln-log'));
+      return v && v.page === 9 && v.zoom === '1.5'; } catch { return false; } }""")
     page.reload()
     expect(page.locator("#v-pages")).to_have_text("/ 30")
     expect(page.locator("#v-page")).to_have_value("9")
