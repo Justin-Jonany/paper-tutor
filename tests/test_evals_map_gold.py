@@ -130,6 +130,39 @@ def test_the_row_of_the_right_table_label_wins():
     assert one(d, loc(ROW, table="Table 1"))["blocks"] == ["b2"]
 
 
+def test_equal_fuzzy_rows_in_two_tables_are_ranked_by_the_table_label():
+    near = "- Method = Transect walk; Error (%) = 2.5; Coverage (%) = 94.1; Effort (days) = 12.0"
+    d = doc(blk(1, near, type_="table", label="Table 1"), blk(2, near, type_="table", label="Table 2"))
+    e = one(d, loc(ROW, table="Table 2"))
+    assert (e["method"], e["via"], e["score"]) == ("fuzzy", "cells", 0.75)
+    assert e["blocks"] == ["b2"] and e["alternatives"] == ["b1"]
+    e = one(d, loc(ROW, table="Table 1"))
+    assert e["blocks"] == ["b1"] and e["alternatives"] == ["b2"]
+
+
+def test_a_better_later_pair_beats_an_earlier_pair(monkeypatch):
+    text = lambda n: f"the estimate scales m{n} plot counts here"
+    d = doc(blk(1, text(1)), blk(2, text(2)), blk(3, text(3)))
+
+    def ratio(q, t):   # single blocks 0.80; the pair (1, 2) 0.84; the pair (2, 3) 0.88
+        marks = {m for m in ("m1", "m2", "m3") if m in t.split()}
+        return {frozenset({"m1"}): 0.80, frozenset({"m2"}): 0.80, frozenset({"m3"}): 0.80,
+                frozenset({"m1", "m2"}): 0.84, frozenset({"m2", "m3"}): 0.88}[frozenset(marks)]
+    monkeypatch.setattr(map_gold, "window_ratio", ratio)
+    e = one(d, loc("The estimate scales the plot counts for the whole reach."))
+    assert (e["method"], e["score"], e["blocks"]) == ("fuzzy", 0.88, ["b2", "b3"])
+
+
+def test_a_pair_that_only_ties_a_single_block_does_not_win(monkeypatch):
+    text = lambda n: f"the estimate scales m{n} plot counts here"
+    d = doc(blk(1, text(1)), blk(2, text(2)))
+    scores = {frozenset({"m1"}): 0.90, frozenset({"m2"}): 0.89, frozenset({"m1", "m2"}): 0.91}
+    monkeypatch.setattr(map_gold, "window_ratio",
+                        lambda q, t: scores[frozenset(m for m in ("m1", "m2") if m in t.split())])
+    e = one(d, loc("The estimate scales the plot counts for the whole reach."))
+    assert e["blocks"] == ["b1"]       # 0.91 is less than 0.02 above the best single block, 0.90
+
+
 def test_cross_section_parts_are_kept():
     g = {"paper": PAPER, "questions": [{"id": f"{PAPER}-q01", "gold_locations": [
         {**loc(Q), "role": "part", "part": 1}, {**loc(Q), "role": "equivalent", "part": 1}]}], "followups": []}

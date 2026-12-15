@@ -155,7 +155,10 @@ def find_location(paper, loc):
             return {"method": "exact", "via": "cells", "score": 1.0, "idxs": [r[0]], "alt": r[1:]}
         part = [(s, i) for s, i in scored if s >= ROW_THRESHOLD]
         if part:
-            best_row = max(part, key=lambda t: (t[0], -t[1]))
+            # every row with the top score is a candidate; the right table label and section decide, as for exact matches
+            top = max(sc for sc, _ in part)
+            r = rank(paper, sorted({i for sc, i in part if sc == top}), loc)
+            best_row = (top, r[0], r[1:])
     cross = [i for i in range(len(paper.sq) - 1) if q_sq in paper.sq[i] + paper.sq[i + 1]]
     if cross:
         r = rank(paper, [(i, i + 1) for i in cross], loc)
@@ -176,12 +179,13 @@ def find_location(paper, loc):
         for i, text in enumerate(paper.nm):
             consider((i,), text, 0.0)
         single = best[0]
-        # pairs only win when clearly better than any single block, so a quote inside one block
-        # is not reported as split just because a pair's windows happened to line up better
+        # a pair only wins when it beats the best single block by PAIR_MARGIN, so a quote inside one block
+        # is not reported as split just because a pair's windows happened to line up better; among
+        # pairs the bar is the best so far, so a later, better pair still wins
         for i in range(len(paper.nm) - 1):
-            consider((i, i + 1), paper.nm[i] + " " + paper.nm[i + 1], max(PAIR_MARGIN, best[0] - single + PAIR_MARGIN))
+            consider((i, i + 1), paper.nm[i] + " " + paper.nm[i + 1], max(0.0, single + PAIR_MARGIN - best[0]))
     if best_row and best_row[0] >= best[0]:
-        return {"method": "fuzzy", "via": "cells", "score": round(best_row[0], 3), "idxs": [best_row[1]], "alt": []}
+        return {"method": "fuzzy", "via": "cells", "score": round(best_row[0], 3), "idxs": [best_row[1]], "alt": best_row[2]}
     if best[0] >= FUZZY_THRESHOLD:
         return {"method": "fuzzy", "via": "text", "score": round(best[0], 3), "idxs": list(best[1]), "alt": []}
     return {"method": "none", "via": "", "score": round(best[0], 3), "idxs": [], "alt": []}
