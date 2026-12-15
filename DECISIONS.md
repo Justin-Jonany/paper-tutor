@@ -70,6 +70,12 @@ The owner had the three untracked personal notes files (`context/justin.md`, `co
 ### 2026-12-15 — CI off, checks run locally
 GitHub Actions is disabled for the repo: the account's Actions billing is blocked, so the runs on PR #3 failed in seconds without running a test. `.github/workflows/tests.yml` stays as the definition of the checks. The checks are run locally before every push and their real output goes in the PR body.
 
+### 2026-12-15 — Paper packages live in the data folder
+One folder per paper under `DATA_DIR/library/<id>/` with the PDF, `meta.json`, `blocks.json` and figure crops. `papers/` stays the developer's stash of test PDFs and arXiv-HTML reference files and is not read by the app. Decided by the lead session; the owner can overturn it.
+
+### 2026-12-15 — Fast parser: PyMuPDF
+The fast parser is PyMuPDF (`pymupdf`, pinned), the app's first runtime dependency; the app now needs Python 3.11 or later and runs through uv. PyMuPDF is AGPL-3.0 (or a paid licence), which is fine for a private personal tool and must be revisited if the repo is ever published or distributed. Decided by the lead session; the owner can overturn it.
+
 ## Status log
 
 - 2026-12-02: repo created (private), initial commit pushed, plan written. The three profile files, models, papers, logs and data are ignored by git.

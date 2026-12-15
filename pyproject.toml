@@ -1,6 +1,6 @@
-# tutor.py stays standard-library only; ingest.py carries its own inline
-# dependency. pdfparse.py is the first runtime dependency (PyMuPDF, listed
-# below). The dev group is test tooling only.
+# The app's only runtime dependency is PyMuPDF (pdfparse.py, reached through
+# library.py and tutor.py); ingest.py carries its own inline dependency. The
+# dev group is test tooling only.
 [project]
 name = "paper-tutor"
 version = "0.0.0"
