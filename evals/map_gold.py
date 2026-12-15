@@ -283,7 +283,6 @@ def count(entries):
     c = {"exact": 0, "cross": 0, "fuzzy": 0, "none": 0}
     for e in entries:
         c[e["method"]] += 1
-    c["none_with_math"] = sum(e["method"] == "none" and e["math"] for e in entries)
     c["table_row"] = sum(e["method"] == "exact" and e["via"] == "cells" for e in entries)   # part of "exact"
     # what the unmatched quotes are, one label each: a table row, else math markup, else plain text
     c["none_by"] = {"table row": 0, "math": 0, "text": 0}
@@ -310,9 +309,10 @@ def main(argv=None):
     if not isinstance(blocks, dict) or blocks.get("schema") != 1 or not isinstance(blocks.get("blocks"), list):
         print("blocks.json is not schema 1 (needs \"schema\": 1 and a \"blocks\" list)", file=sys.stderr)
         return 2
-    # a library package's paper_id is its library id, not the arXiv id: only another arXiv id is a real mismatch
+    # a library package's paper_id is its library id, not the arXiv id: only another arXiv id is a real mismatch.
+    # Same pattern as library.ARXIV_RX, not imported: that would load the PDF parser into this script.
     pid = blocks.get("paper_id")
-    if pid not in (None, goldens.get("paper")) and re.fullmatch(r"[0-9]{4}\.[0-9]{4,5}", str(pid)):
+    if pid not in (None, goldens.get("paper")) and re.fullmatch(r"[0-9]{4}\.[0-9]{4,5}(?:v[0-9]{1,3})?", str(pid)):
         print("note: blocks.json is for a different paper id than the goldens file", file=sys.stderr)
     entries = map_goldens(goldens, blocks)
     c = count(entries)

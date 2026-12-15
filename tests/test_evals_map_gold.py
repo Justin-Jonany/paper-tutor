@@ -100,7 +100,7 @@ def test_math_in_the_quote_is_unmatched_and_counted_as_math():
     little = "We show that the estimate is unbiased up to a factor of $1+\\epsilon$ for every site."
     d = doc(blk(1, "We show that the estimate is unbiased up to a factor of 1 + \u03b5 for every site."))
     assert one(d, loc(little))["method"] == "fuzzy"
-    assert map_gold.count(map_gold.map_goldens(goldens(loc(math_q), loc(Q)), d))["none_with_math"] == 1
+    assert map_gold.count(map_gold.map_goldens(goldens(loc(math_q), loc(Q)), d))["none_by"]["math"] == 1
 
 
 TABLE = "\n".join(["- Method = Full census; Error (%) = 0.0; Coverage (%) = 100.0; Effort (days) = 930.0",
@@ -273,6 +273,10 @@ def test_a_library_id_in_blocks_json_is_not_a_paper_mismatch(tmp_path, capsys):
     f.write_text(json.dumps(b))
     map_gold.main(["--goldens", str(GOLDENS), "--blocks", str(f), "--out", str(out)])
     assert "different paper id" in capsys.readouterr().err
+    b["paper_id"] = "2601.00001v2"      # a versioned arXiv id is still an arXiv id
+    f.write_text(json.dumps(b))
+    map_gold.main(["--goldens", str(GOLDENS), "--blocks", str(f), "--out", str(out)])
+    assert "different paper id" in capsys.readouterr().err
 
 
 # ---- the command, on the synthetic paper -------------------------------------------
@@ -280,7 +284,7 @@ def test_the_synthetic_paper_end_to_end(tmp_path, capsys):
     out = tmp_path / "map.json"
     assert map_gold.main(["--goldens", str(GOLDENS), "--blocks", str(BLOCKS), "--out", str(out)]) == 0
     m = json.loads(out.read_text())
-    assert m["counts"] == {"exact": 25, "cross": 2, "fuzzy": 1, "none": 1, "none_with_math": 0, "table_row": 4,
+    assert m["counts"] == {"exact": 25, "cross": 2, "fuzzy": 1, "none": 1, "table_row": 4,
                            "none_by": {"table row": 0, "math": 0, "text": 1}, "total": 29}
     by = {(e["item"], e["loc"]): e for e in m["locations"]}
     assert by[(f"{PAPER}-q10", 0)]["method"] == "exact"           # a hyphenated line break in the block text
