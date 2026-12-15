@@ -82,6 +82,9 @@ The fast parser is PyMuPDF (`pymupdf`, pinned), the app's first runtime dependen
 ### 2026-12-15 — Codex is no longer used
 The owner's Codex subscription ran out, so Codex is no longer used. The cross-check of the answer key on two papers was finished before that, and no further Codex runs are planned. A later second-opinion check needs another route and the owner's OK. Decided by the owner.
 
+### 2026-12-15 — Saved chats
+Chats are saved on disk in one SQLite file in the data folder (`<DATA_DIR>/chats.db`, with region-selection images under `<DATA_DIR>/chat-images/`). Messages form a tree: editing a question or regenerating an answer adds a sibling and never deletes the old branch, and a chat shows the path to its active leaf. Highlights live in the same file. Deleting a paper deletes its chats, their images and its highlights, and the page says how many before it asks. A region the reader selects in the PDF reaches the model as the text of the blocks under it, with a note that it was a region, until the app can send images to a model; the crop itself is stored so the page can show it. Decided by the lead session; the owner can overturn it.
+
 ## Status log
 
 - 2026-12-02: repo created (private), initial commit pushed, plan written. The three profile files, models, papers, logs and data are ignored by git.

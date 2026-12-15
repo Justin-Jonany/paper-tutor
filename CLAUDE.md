@@ -4,8 +4,9 @@ paper-tutor is a local, offline research-paper reader: a PDF viewer beside a cha
 
 ## Where code lives
 
-- `tutor.py` (~1100 lines): the HTTP server and everything behind it: settings (`CFG`, the notes: `ALWAYS` and the per-paper `NOTES`, empty), engine access, the fixed prompt and its token budget (`build_fixed`), the BM25 search index, the tools (`search`, `read_section`, `get_table`), the number check, the chat turn (`chat_turn`), the library endpoints (`/api/papers...`) and the request handler. Its papers are the `ready` ones in the library, addressed by id.
+- `tutor.py` (~1100 lines): the HTTP server and everything behind it: settings (`CFG`, the notes: `ALWAYS` and the per-paper `NOTES`, empty), engine access, the fixed prompt and its token budget (`build_fixed`), the BM25 search index, the tools (`search`, `read_section`, `get_table`), the number check, the chat turn (`chat_turn`), the library endpoints (`/api/papers...`), the saved-chat endpoints (`/api/chats...`, the saved form of `POST /api/chat`, highlights, paper rename) and the request handler. Its papers are the `ready` ones in the library, addressed by id.
 - `library.py`: the paper library, one package per paper in `<DATA_DIR>/library/<id>/` (`paper.pdf`, `meta.json`, `blocks.json`, `figures/`); adds PDFs and arXiv ids, parses them one at a time on a worker thread (each in a child process running `pdfparse.py`, with a time limit and an owner lock on `<library>/.lock`), and turns `blocks.json` into the sections and chunks `tutor.py` reads (`load_paper`). CLI: `uv run python library.py add papers/*.pdf`, `uv run python library.py list`.
+- `chats.py`: saved chats and highlights in one SQLite file, `<DATA_DIR>/chats.db` (standard library only; schema version in `PRAGMA user_version`, one function per step in `MIGRATIONS`). Messages form a tree (an edited question or a regenerated answer is a sibling, nothing is deleted); a chat shows the path to its active leaf. An answer is written to the file while it streams, and a row still `generating` at start-up becomes `partial`. An unreadable file is moved aside (`chats.db.corrupt-<time>`) and reported by `/api/health`; a file from a newer version is refused untouched. Region-crop images live in `<DATA_DIR>/chat-images/<chat id>/`. Also the pure helpers for what a request may carry (attachments, highlights, image checks), the prompt text for quoted passages and regions, and the Markdown export.
 - `pdfparse.py`: the fast parser (PyMuPDF, rules only): a PDF into `blocks.json` plus figure and table crops. `evals/parse_quality.py` measures it against the arXiv-HTML reference.
 - `ingest.py`: converts arXiv HTML (`papers/<id>.html`) into `papers/<id>.json`; a developer tool for the parse-quality reference, no longer read by the app.
 - `start.sh`: starts `llama-server` on a Qwen model plus `tutor.py` (through `uv`, so PyMuPDF is there) and opens the browser.
@@ -14,7 +15,7 @@ paper-tutor is a local, offline research-paper reader: a PDF viewer beside a cha
 - `context/system.md`: the shared tutor instructions, always loaded.
 - `tests/`: pytest + Playwright suite on a fake engine and fixtures (`tests/fixtures/`); it needs no models, papers or personal files.
 - `.github/workflows/tests.yml`: the definition of the checks. GitHub Actions is off for this repo, so nothing runs it; see Checks.
-- `papers/`, `models/`, `logs/`, `data/` are git-ignored local folders. `papers/` is the developer's stash of test PDFs and arXiv-HTML reference files; the app does not read it. `data/` holds the library (`data/library/`) and later the saved chats. The goldens live on the `goldens` branch (PR #2) until it is merged.
+- `papers/`, `models/`, `logs/`, `data/` are git-ignored local folders. `papers/` is the developer's stash of test PDFs and arXiv-HTML reference files; the app does not read it. `data/` holds the library (`data/library/`), the saved chats (`data/chats.db`) and their region images (`data/chat-images/`). The goldens live on the `goldens` branch (PR #2) until it is merged.
 
 ## Which doc to open
 
@@ -24,7 +25,7 @@ paper-tutor is a local, offline research-paper reader: a PDF viewer beside a cha
 ## Reading rules
 
 - Start from this map and `DECISIONS.md`.
-- `tutor.py` is ~1100 lines and `pdfparse.py` ~1300: grep, then read line ranges.
+- `tutor.py` is ~1500 lines and `pdfparse.py` ~1300: grep, then read line ranges.
 - Don't search inside `web/vendor/`.
 
 ## Keeping the map true
