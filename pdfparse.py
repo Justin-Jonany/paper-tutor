@@ -1303,20 +1303,29 @@ def summary(data, seconds):
 
 def main(argv):
     args = argv[1:]
+    show = "--progress" in args
+    if show:
+        args.remove("--progress")
     pid = None
     if "--id" in args:
         i = args.index("--id")
         pid = args[i + 1] if i + 1 < len(args) else None
         del args[i:i + 2]
     if len(args) != 2 or pid == "":
-        print("usage: python pdfparse.py <pdf> <out_dir> [--id ID]", file=sys.stderr)
+        print("usage: python pdfparse.py <pdf> <out_dir> [--id ID] [--progress]", file=sys.stderr)
         return 2
     pdf, out = args
+
+    def progress(done, total):   # library.py reads these lines from the child's stdout
+        print(f"progress {done} {total}", flush=True)
     t = time.time()
     try:
-        data = parse_pdf(pdf, out, pid or Path(pdf).stem)
+        data = parse_pdf(pdf, out, pid or Path(pdf).stem, progress=progress if show else None)
     except PdfError as e:
         print(f"error: {e}", file=sys.stderr)
+        return 1
+    except Exception as e:   # one line for the parent to show; the type tells what went wrong
+        print(f"error: parsing failed: {type(e).__name__}: {' '.join(str(e).split())[:200]}", file=sys.stderr)
         return 1
     print(summary(data, time.time() - t))
     return 0

@@ -221,6 +221,7 @@ def test_delete_removes_a_paper(server):
 def test_delete_while_parsing_is_a_409(server):
     entry = json.loads(upload(server, make_pdf(["a"]), "a.pdf")[2])
     server.lib._update(entry["id"], state="parsing")
+    server.lib._current = entry["id"]   # the worker is parsing it
     status, _, body = api(server, "DELETE", f"/api/papers/{entry['id']}")
     assert status == 409 and "being parsed" in json.loads(body)["error"] and (server.lib.root / entry["id"]).is_dir()
 

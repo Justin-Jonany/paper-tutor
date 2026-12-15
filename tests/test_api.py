@@ -161,9 +161,19 @@ def test_a_foreign_origin_cannot_post_a_chat(tutor_server, engine, origin):
     assert engine.chat_requests() == []
 
 
-@pytest.mark.parametrize("origin", ["http://localhost:8765", "http://127.0.0.1:3000"])
-def test_a_local_origin_may_post_a_chat(tutor_server, origin):
+@pytest.mark.parametrize("host", ["localhost", "127.0.0.1"])
+def test_the_servers_own_origin_may_post_a_chat(tutor_server, host):
+    origin = f"http://{host}:{tutor_server.port}"
     assert tutor_server.chat(ask("x"), headers={"Origin": origin})[1][-1]["type"] == "done"
+
+
+@pytest.mark.parametrize("origin", ["http://localhost:8765", "http://127.0.0.1:3000", "http://localhost", "http://127.0.0.1"])
+def test_another_local_origin_cannot_post_a_chat(tutor_server, engine, origin):
+    # a page served by another program on this machine is as foreign as any website (8765 is not this test server's port)
+    assert tutor_server.port != 8765
+    status, body = tutor_server.chat(ask("x"), headers={"Origin": origin})
+    assert status == 403 and body == {"error": "bad origin"}
+    assert engine.chat_requests() == []
 
 
 # ---- path traversal ---------------------------------------------------------

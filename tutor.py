@@ -1126,6 +1126,7 @@ def main():
         print("\nstopped", flush=True)
     finally:
         srv.server_close()
+        lib().stop()   # ends a parse in progress, so no child process outlives the app
 
 
 if __name__ == "__main__":

@@ -665,3 +665,24 @@ def test_a_page_with_too_many_pieces_skips_figure_detection_and_is_flagged(tmp_p
     data = parse_pdf(pdf, tmp_path / "out", "dust")
     assert data["quality"]["flagged_pages"] == [{"page": 1, "reasons": ["too_many_graphics"]}]
     assert not [b for b in data["blocks"] if b["type"] == "figure"]
+
+
+# ---- the command line the library runs in a child process -----------------------------
+def test_cli_progress_prints_one_flushed_line_per_page(paper_pdf, tmp_path, capsys):
+    assert pdfparse.main(["pdfparse.py", str(paper_pdf), str(tmp_path / "o"), "--id", "x", "--progress"]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    n = json.loads((tmp_path / "o" / "blocks.json").read_text())["pages"].__len__()
+    assert lines[:n] == [f"progress {i} {n}" for i in range(1, n + 1)] and len(lines) == n + 1   # then the summary line
+
+
+def test_cli_prints_no_progress_without_the_flag(paper_pdf, tmp_path, capsys):
+    assert pdfparse.main(["pdfparse.py", str(paper_pdf), str(tmp_path / "o")]) == 0
+    assert "progress" not in capsys.readouterr().out.split("\n", 1)[0]
+
+
+def test_cli_turns_any_exception_into_one_error_line(paper_pdf, tmp_path, capsys, monkeypatch):
+    def boom(*a, **k):
+        raise RuntimeError("boom\nwith a second line")
+    monkeypatch.setattr(pdfparse, "parse_pdf", boom)
+    assert pdfparse.main(["pdfparse.py", str(paper_pdf), str(tmp_path / "o")]) == 1
+    assert capsys.readouterr().err == "error: parsing failed: RuntimeError: boom with a second line\n"
