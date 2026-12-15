@@ -184,6 +184,59 @@ def test_explain_refused_because_another_answer_is_running_gives_the_typed_draft
     assert [w for w in watched if "409" not in w] == []   # the refusal itself is logged by the browser
 
 
+def test_a_quote_added_while_the_paper_is_still_being_read_is_still_there_when_it_becomes_ready(page, sel_srv, watched):
+    real = json.loads(sel_srv.get("/api/papers")[1])
+    state = {"ready": False}
+
+    def handle(route):
+        if route.request.method != "GET":
+            return route.continue_()
+        route.fulfill(json=real if state["ready"] else [{**e, "state": "parsing", "progress": {"done": 1, "total": 2}} for e in real])
+    page.route("**/api/papers", handle)
+    page.set_viewport_size({"width": 1600, "height": 1000})
+    page.goto(sel_srv.base)
+    expect(page.locator(".paper")).to_have_attribute("data-state", "parsing")
+    page.locator(".paper .open").click()
+    expect(page.locator("#v-pages")).to_have_text("/ 2")
+    expect(page.locator('.page[data-page-number="1"] .textLayer span').first).to_be_attached()
+    expect(page.locator("#q")).to_be_disabled()
+    select(page, (1, "glaze tests"))
+    page.click("#selmenu >> text=Add to chat")
+    expect(chips(page)).to_have_count(1)
+    state["ready"] = True   # the next poll of the library finds it ready
+    expect(page.locator("#q")).to_be_enabled()
+    expect(chips(page)).to_have_count(1)
+    assert watched == []
+
+
+def test_a_region_cut_just_as_the_reader_opens_another_paper_is_not_filed_under_it(page, start_tutor, tmp_path, watched):
+    make_selection_package(tmp_path)
+    make_package(tmp_path / "library", "second-paper", json.loads((FIX / "synth" / "blocks.json").read_text()), title="Second paper")
+    srv = start_tutor(data=tmp_path)
+    posts = []
+    page.on("request", lambda r: posts.append(r.url) if r.method == "POST" and "/api/chats" in r.url else None)
+    open_pdf(page, srv)
+    # Hold the picture's encoding, as a slow machine would, so the paper can change while the region waits for it.
+    page.evaluate("""() => {
+      const orig = HTMLCanvasElement.prototype.toBlob;
+      window.__held = [];
+      HTMLCanvasElement.prototype.toBlob = function (cb, type, q) { window.__held.push([this, cb, type, q]); };
+      window.__release = () => Promise.all(window.__held.splice(0).map(([c, cb, type, q]) =>
+        new Promise((done) => orig.call(c, (b) => { cb(b); setTimeout(done, 0); }, type, q))));
+    }""")
+    page.click("#v-region")
+    drag_region(page, 1, 60, 85, 360, 135)
+    expect(page.locator("#v-region")).to_have_attribute("aria-pressed", "true")
+    assert page.evaluate("window.__held.length") == 1
+    page.locator(".paper", has_text="Second paper").locator(".open").click()
+    expect(page.locator("#chat-title")).to_have_text("Second paper")
+    page.evaluate("window.__release()")   # resolves once the page has handled the finished picture
+    expect(page.locator("#q-chips .qchip.region")).to_have_count(0)
+    assert posts == []   # no chat was made and nothing uploaded for the paper that is open now
+    assert json.loads(srv.get("/api/chats")[1])["chats"] == []
+    assert watched == []
+
+
 def test_escape_closes_the_menu(page, sel_srv, watched):
     open_pdf(page, sel_srv)
     select(page, (1, "Gamma"))
@@ -204,6 +257,9 @@ def test_a_selection_across_two_blocks_becomes_one_quote_per_block(page, sel_srv
     stored = chat_of(sel_srv)["messages"][0]["meta"]["attachments"]
     assert [(a["block_id"], a["page"], a["text"]) for a in stored] == [("b1", 1, "Beta line two about glaze tests."), ("b2", 1, "Gamma line three")]
     assert page.locator(".atts .qt").count() == 2
+    sent = engine.chat_requests()[-1]["body"]["messages"][-1]["content"]   # what the model was given
+    assert "Beta line two about glaze tests." in sent and "Gamma line three" in sent
+    assert "block b1" in sent and "block b2" in sent
 
 
 def test_new_chat_in_the_chats_tab_while_the_chat_is_new_keeps_the_typed_text_and_the_quote(page, sel_srv, watched):
@@ -408,7 +464,7 @@ def test_a_dragged_region_arrives_as_an_image_of_that_part_of_the_page(page, sel
     status, png = sel_srv.get(f"/api/chats/{cid}/images/{a['image']}")
     assert status == 200 and png[:8] == b"\x89PNG\r\n\x1a\n"
     w, h, dark = png_info(png)
-    assert abs(w - 300 * k * 1.0) < 8 and abs(h - 50 * k) < 8 or abs(w / h - 6) < 0.4   # about the size of what was dragged
+    assert abs(w - 300 * k) < 8 and abs(h - 50 * k) < 8 and abs(w / h - 6) < 0.4   # about the size of what was dragged
     assert dark > 20   # there is text in it
     # a second region over an empty part of the page: the image is blank and no block lies under it
     drag_region(page, 1, 60, 400, 300, 460)
@@ -419,8 +475,8 @@ def test_a_dragged_region_arrives_as_an_image_of_that_part_of_the_page(page, sel
     expect(page.locator(".msg.bot")).to_have_text(["A pair of lines.", "Nothing there."])
     (b,) = chat_of(sel_srv)["messages"][2]["meta"]["attachments"]
     assert b["text"] == "" and b["page"] == 1
-    _, blank = (sel_srv.get(f"/api/chats/{cid}/images/{b['image']}")[0], sel_srv.get(f"/api/chats/{cid}/images/{b['image']}")[1])
-    assert png_info(blank)[2] == 0
+    status, blank = sel_srv.get(f"/api/chats/{cid}/images/{b['image']}")
+    assert status == 200 and png_info(blank)[2] == 0
     assert watched == []
 
 

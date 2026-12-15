@@ -73,6 +73,7 @@ function item(m) {
   const dot = h("span", { class: "hdot" });
   swatch(dot, m.colour);
   const pick = h("select", { "aria-label": "Colour", onchange: (e) => change(m, { colour: e.target.value }) },
+    ...(COLOURS.includes(m.colour) ? [] : [h("option", { value: m.colour, text: m.colour, selected: true })]),   // a stored #rrggbb is shown as it is
     ...COLOURS.map((c) => h("option", { value: c, text: c, ...(c === m.colour ? { selected: true } : {}) })));
   const note = h("input", { type: "text", class: "hnote", "aria-label": "Note", placeholder: "Add a note", value: m.note || "", maxlength: "5000" });
   const save = () => { if (note.value !== (m.note || "")) change(m, { note: note.value }); };

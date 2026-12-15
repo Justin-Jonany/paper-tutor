@@ -129,6 +129,19 @@ def test_a_highlight_can_get_a_colour_and_a_note_and_be_deleted(page, hl_srv, wa
     assert watched == []
 
 
+def test_a_highlight_with_a_stored_hex_colour_shows_that_colour_in_the_picker(page, hl_srv, watched):
+    c, r = hl_srv.request("POST", f"/api/papers/{SEL_ID}/highlights",
+                          {"page": 1, "rects": [[72, 100, 200, 114]], "text": "Alpha line one", "block_id": "b1", "colour": "#12ab9f"})
+    assert r.status == 201
+    c.close()
+    open_pdf(page, hl_srv)
+    page.click("#stab-marks")
+    expect(page.locator("#hl-list li select")).to_have_value("#12ab9f")
+    expect(page.locator("#hl-list li select option:checked")).to_have_text("#12ab9f")
+    expect(page.locator(".hl")).to_have_css("background-color", "rgb(18, 171, 159)")
+    assert watched == []
+
+
 def test_keys_that_turn_pages_do_nothing_while_typing_in_a_note_or_the_chat_box(page, hl_srv, watched):
     open_pdf(page, hl_srv)
     highlight(page, (1, "Alpha line one"))

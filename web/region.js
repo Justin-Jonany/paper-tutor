@@ -51,6 +51,7 @@ export function initRegion({ onRegion, onProblem }) {
   cap.addEventListener("pointerup", async (e) => {
     if (!drag) return;
     const d = drag;
+    const paper = currentPaper();   // before any await: the reader may open another paper while the crop is encoded
     drag = null;
     box.hidden = true;
     d.x1 = clamp(e.clientX, d.r.left, d.r.right);
@@ -76,7 +77,7 @@ export function initRegion({ onRegion, onProblem }) {
     const sc = view.viewport.scale, pr = d.el.getBoundingClientRect();
     // The rectangle in block units, as the blocks' bounding boxes are given.
     const boxUnits = [(x0 - pr.left) / sc, (y0 - pr.top) / sc, (x1 - pr.left) / sc, (y1 - pr.top) / sc].map((v) => Math.round(v * 10) / 10);
-    onRegion({ paper: currentPaper(), page, box: boxUnits, blob, thumb: thumb.toDataURL("image/png") });
+    onRegion({ paper, page, box: boxUnits, blob, thumb: thumb.toDataURL("image/png") });
   });
   return { leave: () => set(false), get active() { return on; } };
 }

@@ -641,7 +641,9 @@ export const chat = {
     }
     if (oldId === null && newId !== null) S.keepBox = true;
     S.paper = entry || null;
-    if (newId !== oldId || (S.paper && (S.paper.state === "ready") !== wasReady)) loadPaper();
+    const turned = newId === oldId && !!S.paper && (S.paper.state === "ready") !== wasReady;
+    if (turned) saveDraft();   // the reload below starts from the saved draft, so what was added meanwhile must be in it
+    if (newId !== oldId || turned) loadPaper();
     controls();
   },
   // The library list has arrived: only now can a missing paper be told from one not yet known.
