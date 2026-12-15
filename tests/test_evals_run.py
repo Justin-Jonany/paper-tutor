@@ -74,6 +74,24 @@ def test_a_small_run_records_everything(tutor_server, engine, tmp_path, capsys):
         assert BY_ID[q]["turns"][0] not in log and BY_ID[q]["gold"]["required"][0] not in log
 
 
+def test_a_slow_model_name_lookup_does_not_blank_the_model_for_the_whole_run(tutor_server, engine, tmp_path):
+    engine.script(*[responder()] * 20)
+    engine.models_delays = [2.6]      # the app waits 2 s for the model name: the first health reply has none
+    out = tmp_path / "r"
+    assert runner(tutor_server, out, "--no-pilot", "--only", ",".join(QS)) == 0
+    recs = records(out)
+    assert recs[0]["model"] is None and not recs[0]["error"]
+    assert [r["model"] for r in recs[1:]] == ["fake-model-q4"] * (len(QS) - 1)
+
+
+def test_a_seed_that_would_pass_the_engine_limit_is_refused_at_start(tutor_server, tmp_path, capsys):
+    top = 2 ** 32 - 1
+    assert runner(tutor_server, tmp_path / "r", "--seed", str(top), "--repeats", "2") == 2
+    assert "2**32" in capsys.readouterr().err and not (tmp_path / "r").exists()
+    assert runner(tutor_server, tmp_path / "r2", "--seed", str(top), "--repeats", "1", "--no-pilot",
+                  "--only", QS[0]) == 0           # the last allowed seed is fine
+
+
 def test_tool_calls_are_recorded(tutor_server, engine, tmp_path):
     engine.script(call("search", query="plots per site"), responder())
     out = tmp_path / "r"

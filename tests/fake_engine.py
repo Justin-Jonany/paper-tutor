@@ -61,6 +61,7 @@ class FakeEngine:
             self.n_ctx = self.default_ctx
             self.model = "fake-model-q4"
             self.health_status = 200
+            self.models_delays = []                       # seconds to hold the next /v1/models answers, one entry per request
             self.disconnects = 0
             self.overflows = 0
 
@@ -147,6 +148,8 @@ class _Handler(BaseHTTPRequestHandler):
         if self.path == "/props":
             return self._json(200, {"default_generation_settings": {"n_ctx": e.n_ctx}})
         if self.path == "/v1/models":
+            if e.models_delays:
+                time.sleep(e.models_delays.pop(0))
             return self._json(200, {"object": "list", "data": [{"id": e.model, "object": "model"}]})
         self._json(404, {"error": "not found"})
 

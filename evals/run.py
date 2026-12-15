@@ -149,7 +149,9 @@ def run_call(tutor_url, keys, item, timeout, seed=None, temperature=None):
     health = keys.get("health")
     if not health:   # an app whose engine was ok once is not asked again; any other reply is retried
         health = app_health(tutor_url)
-        if health.get("engine") == "ok":
+        # Without the model name (the app's lookup gave up after 2 s) the reply is not kept: caching it would
+        # record "model": null for the whole run.
+        if health.get("engine") == "ok" and health.get("model"):
             keys["health"] = health
     if "temperature" not in health:
         return failed_fields("no health", "/api/health gave no temperature (app unreachable, or too old)", t0)
@@ -293,6 +295,9 @@ def main(argv=None):
         return 2
     if a.seed < 0:
         print("--seed must be 0 or more (llama.cpp reads a negative seed as random)", file=sys.stderr)
+        return 2
+    if a.seed + a.repeats - 1 > 2 ** 32 - 1:
+        print("--seed + repeats - 1 must be at most 2**32 - 1: the engine rejects a larger seed with a 400", file=sys.stderr)
         return 2
     if a.split == "heldout" and Path(a.out).name in ("", ".", ".."):
         print("--out needs a folder name, e.g. --out run1", file=sys.stderr)
