@@ -10,6 +10,10 @@ Each call goes through POST /api/chat as the web page sends it ({paper, messages
 temperature is recorded as an error ("no health") and retried on the next start, so no call is ever
 answered at the app's own sampling by accident; seed_sent / temperature_sent in each result line
 say what was sent.
+Goldens are keyed by arXiv id, the app's library by its own id (an upload is <slug>-<hash>). Before the
+first call the runner maps each paper it needs to the library: by the sha256 of papers/<id>.pdf, else by
+arXiv id, else by the uploaded file's name, or as --paper-map says. A paper that is missing, ambiguous or not
+`ready` refuses the run (exit 2) naming the id; each result line records "paper" (arXiv id) and "library_id".
 A two-turn follow-up sends turn 1, then turn 2 with turn 1's real answer in the history.
 One JSON line per finished call is appended to <out>/results.jsonl and fsynced. A call that
 finished (no error) is never repeated; a call with an error is retried on the next start.
@@ -20,6 +24,7 @@ Logs print item ids only, never question or answer text.
 """
 import argparse
 import fcntl
+import hashlib
 import http.client
 import json
 import sys
@@ -102,7 +107,7 @@ def chat_turn(tutor_url, paper_key, messages, timeout, sampling=None):
 
 
 def app_papers(tutor_url, timeout=30):
-    """{arXiv id: app key} from GET /api/papers."""
+    """The library entries from GET /api/papers (a list of dicts)."""
     u = urllib.parse.urlparse(tutor_url)
     conn = http.client.HTTPConnection(u.hostname, u.port or 80, timeout=timeout)
     try:
@@ -111,9 +116,71 @@ def app_papers(tutor_url, timeout=30):
         data = r.read()
         if r.status != 200:
             raise OSError(f"HTTP {r.status}")
-        return {p["id"]: p["key"] for p in json.loads(data) if p.get("paper_json")}
+        entries = json.loads(data)
+        if not isinstance(entries, list):
+            raise ValueError("not a list")
+        return [e for e in entries if isinstance(e, dict) and isinstance(e.get("id"), str)]
     finally:
         conn.close()
+
+
+def file_sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def load_paper_map(path):
+    """--paper-map file: {golden paper id: library id}."""
+    try:
+        data = json.loads(Path(path).read_text())
+    except (OSError, ValueError) as e:
+        raise SystemExit(f"cannot read --paper-map {path}: {type(e).__name__}: {e}")
+    if not isinstance(data, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in data.items()):
+        raise SystemExit("--paper-map must be a JSON object of golden paper id -> library id")
+    return data
+
+
+def resolve_papers(entries, wanted, papers_dir, override=None):
+    """{golden paper id: library id} for every id in `wanted`, or SystemExit naming the ones that cannot be resolved.
+
+    Goldens are keyed by arXiv id; the library stores an upload under <slug>-<hash>. Tried in order, the first
+    rule that finds anything wins: the explicit map; the PDF bytes (sha256 of <papers_dir>/<id>.pdf equals the
+    library's); a paper added by arXiv id (its library id is the arXiv id); the uploaded file's name (<id>.pdf).
+    Two papers matching one rule is an error rather than a guess. A match must be `ready`."""
+    by_id = {e["id"]: e for e in entries}
+    out, problems = {}, []
+    for arxiv in sorted(wanted):
+        if override and arxiv in override:
+            hits = [by_id[override[arxiv]]] if override[arxiv] in by_id else []
+            how = f"--paper-map names {override[arxiv]!r}"
+        else:
+            hits, how = [], "no hash, arXiv id or file name matches"
+            pdf = Path(papers_dir) / f"{arxiv}.pdf"
+            rules = []
+            if pdf.is_file():
+                sha = file_sha256(pdf)
+                rules.append(lambda e: e.get("sha256") == sha)
+            rules.append(lambda e: e.get("source") == "arxiv" and e["id"] == arxiv)
+            rules.append(lambda e: isinstance(e.get("filename"), str) and Path(e["filename"]).name.lower() == f"{arxiv}.pdf")
+            for rule in rules:
+                hits = [e for e in entries if rule(e)]
+                if hits:
+                    break
+        if not hits:
+            problems.append(f"{arxiv}: not in the app's library ({how})")
+        elif len(hits) > 1:
+            problems.append(f"{arxiv}: matches {len(hits)} library papers ({', '.join(h['id'] for h in hits)}); "
+                            "name the right one with --paper-map")
+        elif hits[0].get("state") != "ready":
+            problems.append(f"{arxiv}: library paper {hits[0]['id']} is {hits[0].get('state')}, not ready")
+        else:
+            out[arxiv] = hits[0]["id"]
+    if problems:
+        raise SystemExit("cannot start, no call was made:\n  " + "\n  ".join(problems))
+    return out
 
 
 def app_health(tutor_url, timeout=30):
@@ -131,12 +198,12 @@ def app_health(tutor_url, timeout=30):
         conn.close()
 
 
-def failed_fields(kind, message, t0):
+def failed_fields(kind, message, t0, key=None):
     return {"answer": "", "tool_calls": [], "context": None, "error": message, "error_kind": kind,
             "ttft_s": None, "total_s": None, "prompt_tokens": None, "completion_tokens": None, "finish": None,
             "prompt_tokens_total": None, "completion_tokens_total": None, "gen_seconds": None, "engine_calls": None,
             "truncated": None, "unverified": None, "cap_hit": False, "wall_s": time.monotonic() - t0, "turns": [],
-            "model": None, "seed_sent": False, "temperature_sent": False, "temperature": None}, False
+            "model": None, "library_id": key, "seed_sent": False, "temperature_sent": False, "temperature": None}, False
 
 
 def run_call(tutor_url, keys, item, timeout, seed=None, temperature=None):
@@ -146,6 +213,7 @@ def run_call(tutor_url, keys, item, timeout, seed=None, temperature=None):
     the temperature fields. Without it the call is not sent, because it would be answered at the
     app's own sampling with no seed and then recorded as finished for good."""
     t0 = time.monotonic()
+    key = keys.get("library", {}).get(item["paper"])
     health = keys.get("health")
     if not health:   # an app whose engine was ok once is not asked again; any other reply is retried
         health = app_health(tutor_url)
@@ -154,18 +222,12 @@ def run_call(tutor_url, keys, item, timeout, seed=None, temperature=None):
         if health.get("engine") == "ok" and health.get("model"):
             keys["health"] = health
     if "temperature" not in health:
-        return failed_fields("no health", "/api/health gave no temperature (app unreachable, or too old)", t0)
+        return failed_fields("no health", "/api/health gave no temperature (app unreachable, or too old)", t0, key)
     sampling = {}
     if seed is not None:
         sampling["seed"] = seed
     if temperature is not None:
         sampling["temperature"] = temperature
-    try:
-        if not keys.get("map"):
-            keys["map"] = app_papers(tutor_url)
-        key = keys["map"].get(item["paper"])
-    except (OSError, ValueError, http.client.HTTPException) as e:
-        return failed_fields("connection", f"cannot list papers: {type(e).__name__}: {e}", t0)
     if key is None:
         return failed_fields("unknown paper", "the app has no parsed paper with this id", t0)
     messages, turns, last = [], [], None
@@ -177,7 +239,7 @@ def run_call(tutor_url, keys, item, timeout, seed=None, temperature=None):
             break
         messages.append({"role": "assistant", "content": last["answer"]})
     done = last["done"] or {}
-    rec = {"answer": last["answer"], "tool_calls": last["tool_calls"], "context": last["context"],
+    rec = {"library_id": key, "answer": last["answer"], "tool_calls": last["tool_calls"], "context": last["context"],
            "error": last["error"], "error_kind": last["error_kind"],
            "ttft_s": last["ttft_s"], "total_s": last["total_s"],
            "prompt_tokens": done.get("prompt_tokens"), "completion_tokens": done.get("completion_tokens"),
@@ -270,6 +332,9 @@ def main(argv=None):
     ap.add_argument("--pilot", nargs="?", type=int, const=10, default=None, metavar="N",
                     help="run N calls (default 10), print seconds per call and the full-run estimate, stop")
     ap.add_argument("--no-pilot", action="store_true", help="allow a full run without a completed pilot")
+    ap.add_argument("--paper-map", metavar="FILE", help="JSON {golden paper id: library id} for papers the automatic "
+                    "match (PDF hash, arXiv id, file name) cannot find or gets wrong")
+    ap.add_argument("--papers-dir", default=str(REPO_ROOT / "papers"), help="where <arXiv id>.pdf live, for the hash match")
     ap.add_argument("--only", help="comma-separated item ids to run")
     ap.add_argument("--limit", type=int, help="run at most this many calls")
     ap.add_argument("--timeout", type=float, default=900, help="seconds the stream may stay silent")
@@ -360,8 +425,23 @@ def main(argv=None):
     if a.limit is not None:
         todo = todo[:a.limit]
 
+    keys = {}
+    if todo:
+        # Before any call: a paper the app lacks would otherwise fail every one of its questions one by one.
+        try:
+            override = load_paper_map(a.paper_map) if a.paper_map else None
+            entries = app_papers(a.tutor)
+            keys["library"] = resolve_papers(entries, {it["paper"] for it, _ in todo}, a.papers_dir, override)
+        except SystemExit as e:
+            print(e, file=sys.stderr)
+            return 2
+        except (OSError, ValueError, http.client.HTTPException) as e:
+            print(f"cannot list the app's papers at {a.tutor}: {type(e).__name__}: {e}", file=sys.stderr)
+            return 2
+        print("papers: " + ", ".join(f"{k} -> {v}" for k, v in sorted(keys["library"].items())))
+
     writer = common.JsonlAppender(results)
-    keys, failed, streak, walls = {}, 0, 0, []
+    failed, streak, walls = 0, 0, []
     try:
         for i, (it, rep) in enumerate(todo, 1):
             started = now()

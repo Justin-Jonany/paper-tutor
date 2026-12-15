@@ -866,7 +866,8 @@ MAX_JSON = 1 << 16     # request bodies that are JSON
 MAX_CHAT = 1 << 22     # a chat request carries the whole conversation
 MAX_ARXIV_IDS = 20
 PAPER_ROUTE = re.compile(r"^/api/papers/([^/]+)(?:/(pdf|blocks)|/figures/([^/]+))?$")
-ENTRY_KEYS = ("id", "title", "state", "progress", "error", "pages", "low_quality", "flagged_pages", "source", "added")
+ENTRY_KEYS = ("id", "title", "state", "progress", "error", "pages", "low_quality", "flagged_pages", "source", "added",
+              "filename", "sha256")   # the last two let a client match a library paper to a file it holds
 
 
 def byte_range(header, size):

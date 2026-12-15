@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from conftest import ROOT, FIX
+from conftest import ROOT, FIX, make_package, make_pdf
 from fake_engine import Turn, call
 
 sys.path.insert(0, str(ROOT / "evals"))
@@ -40,8 +40,9 @@ def responder(delay=0.0, words=1):
 
 
 def runner(tutor, out, *extra, label="m1", goldens=GOLDENS):
+    # an empty papers folder, so the real papers/ never decides which library paper is meant
     return run.main(["--tutor", tutor.base, "--model-label", label, "--goldens", str(goldens),
-                     "--out", str(out), *extra])
+                     "--out", str(out), "--papers-dir", str(Path(out).parent / "no-pdfs"), *extra])
 
 
 def records(out):
@@ -145,8 +146,15 @@ def test_app_down_stops_after_consecutive_failures(tmp_path):
     out = tmp_path / "r"
     code = run.main(["--tutor", "http://127.0.0.1:9", "--model-label", "m1", "--goldens", str(GOLDENS),
                      "--out", str(out), "--no-pilot", "--max-consecutive-errors", "3"])
+    assert code == 2 and records(out) == []      # the paper list cannot be read: nothing is attempted
+
+
+def test_the_app_going_down_after_the_start_stops_after_consecutive_failures(tutor_server, tmp_path, monkeypatch):
+    monkeypatch.setattr(run, "app_health", lambda url, timeout=30: {})
+    out = tmp_path / "r"
+    assert runner(tutor_server, out, "--no-pilot", "--max-consecutive-errors", "3") == 1
     recs = records(out)
-    assert code == 1 and len(recs) == 3 and all(r["error_kind"] == "no health" for r in recs)
+    assert len(recs) == 3 and all(r["error_kind"] == "no health" and r["library_id"] == PAPER for r in recs)
 
 
 def test_a_stream_that_ends_early_is_an_error(tutor_server, engine, tmp_path):
@@ -414,3 +422,94 @@ def test_a_negative_seed_is_refused(tutor_server, engine, tmp_path):
 
 def test_a_bad_temperature_argument_is_refused(tutor_server, tmp_path):
     assert runner(tutor_server, tmp_path / "r", "--no-pilot", "--temperature", "3") == 2
+
+
+# ------------------------------------------------------------ mapping goldens papers to library papers
+
+def entry(pid, state="ready", source="upload", filename=None, sha256=None):
+    return {"id": pid, "state": state, "source": source, "filename": filename or f"{pid}.pdf", "sha256": sha256}
+
+
+def test_the_pdf_hash_beats_the_file_name(tmp_path):
+    (tmp_path / "2601.00001.pdf").write_bytes(b"%PDF-mine")
+    sha = run.file_sha256(tmp_path / "2601.00001.pdf")
+    entries = [entry("by-name-11111111", filename="2601.00001.pdf", sha256="x"),
+               entry("renamed-22222222", filename="scan.pdf", sha256=sha)]
+    assert run.resolve_papers(entries, {"2601.00001"}, tmp_path) == {"2601.00001": "renamed-22222222"}
+
+
+def test_an_arxiv_added_paper_and_an_uploaded_file_name_are_found_without_the_pdf(tmp_path):
+    entries = [entry("2601.00001", source="arxiv", filename="2601.00001.pdf"),
+               entry("my-copy-33333333", filename="2601.00002.PDF")]
+    assert run.resolve_papers(entries, {"2601.00001", "2601.00002"}, tmp_path) == {
+        "2601.00001": "2601.00001", "2601.00002": "my-copy-33333333"}
+
+
+def test_a_paper_that_is_missing_ambiguous_or_not_ready_stops_the_run_naming_each(tmp_path):
+    entries = [entry("a-11111111", filename="2601.00002.pdf"), entry("b-22222222", filename="2601.00002.pdf"),
+               entry("c-33333333", state="parsing", filename="2601.00003.pdf")]
+    with pytest.raises(SystemExit) as e:
+        run.resolve_papers(entries, {"2601.00001", "2601.00002", "2601.00003"}, tmp_path)
+    msg = str(e.value)
+    assert "2601.00001: not in the app's library" in msg
+    assert "2601.00002: matches 2 library papers" in msg
+    assert "2601.00003: library paper c-33333333 is parsing, not ready" in msg
+
+
+def test_a_paper_map_overrides_the_automatic_match(tmp_path):
+    entries = [entry("a-11111111", filename="2601.00001.pdf"), entry("z-99999999", filename="scan.pdf")]
+    assert run.resolve_papers(entries, {"2601.00001"}, tmp_path, {"2601.00001": "z-99999999"}) == {"2601.00001": "z-99999999"}
+    with pytest.raises(SystemExit, match="2601.00001: not in the app's library"):
+        run.resolve_papers(entries, {"2601.00001"}, tmp_path, {"2601.00001": "gone"})
+
+
+def test_a_paper_map_file_must_be_an_object_of_strings(tmp_path):
+    f = tmp_path / "m.json"
+    f.write_text('{"2601.00001": "z-1"}')
+    assert run.load_paper_map(f) == {"2601.00001": "z-1"}
+    for bad in ('["x"]', '{"a": 1}', "not json"):
+        f.write_text(bad)
+        with pytest.raises(SystemExit):
+            run.load_paper_map(f)
+    with pytest.raises(SystemExit):
+        run.load_paper_map(tmp_path / "absent.json")
+
+
+@pytest.fixture
+def uploaded_library(start_tutor, tmp_path):
+    """An app whose only paper was uploaded: its library id is <slug>-<hash>, not the golden paper's id."""
+    pdf = make_pdf(["the golden paper's own PDF"])
+    data = tmp_path / "data"
+    blocks = json.loads((FIX / "synth" / "blocks.json").read_text())
+    make_package(data / "library", "upload-1a2b3c4d", blocks, pdf=pdf, filename="renamed scan.pdf")
+    papers = tmp_path / "papers"
+    papers.mkdir()
+    (papers / f"{PAPER}.pdf").write_bytes(pdf)
+    return start_tutor(data=data), papers
+
+
+def test_goldens_are_run_against_the_library_id_and_both_ids_are_recorded(uploaded_library, engine, tmp_path):
+    srv, papers = uploaded_library
+    engine.script(*[responder()] * 5)
+    out = tmp_path / "r"
+    assert run.main(["--tutor", srv.base, "--model-label", "m1", "--goldens", str(GOLDENS), "--out", str(out),
+                     "--no-pilot", "--only", QS[0], "--papers-dir", str(papers)]) == 0
+    r = records(out)[0]
+    assert r["paper"] == PAPER and r["library_id"] == "upload-1a2b3c4d" and not r["error"]
+
+
+def test_a_golden_paper_the_library_lacks_stops_the_run_before_any_call(uploaded_library, engine, tmp_path, capsys):
+    srv, papers = uploaded_library
+    (papers / f"{PAPER}.pdf").write_bytes(b"%PDF-another file")   # no longer the library's bytes, and the name differs too
+    out = tmp_path / "r"
+    code = run.main(["--tutor", srv.base, "--model-label", "m1", "--goldens", str(GOLDENS), "--out", str(out),
+                     "--no-pilot", "--only", QS[0], "--papers-dir", str(papers)])
+    assert code == 2 and records(out) == [] and len(engine.chat_requests()) == 0
+    assert f"{PAPER}: not in the app's library" in capsys.readouterr().err
+    # the explicit map rescues it
+    pm = tmp_path / "map.json"
+    pm.write_text(json.dumps({PAPER: "upload-1a2b3c4d"}))
+    engine.script(responder())
+    assert run.main(["--tutor", srv.base, "--model-label", "m1", "--goldens", str(GOLDENS), "--out", str(out),
+                     "--no-pilot", "--only", QS[0], "--papers-dir", str(papers), "--paper-map", str(pm)]) == 0
+    assert records(out)[0]["library_id"] == "upload-1a2b3c4d"
