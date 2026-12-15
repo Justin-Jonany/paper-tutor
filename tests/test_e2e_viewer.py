@@ -158,25 +158,51 @@ def test_page_and_zoom_are_remembered_per_paper(page, viewer_server, watched):
     assert watched == []
 
 
+def on_page(page, n):
+    """The viewer shows page n, has scrolled to it and has stopped moving. PDF.js reports the new page number the moment it
+    is asked to move, scrolls a little later and only then updates the position it zooms around: under load a zoom
+    pressed in between jumps back to the old page."""
+    expect(page.locator("#v-page")).to_have_value(str(n))
+    page.wait_for_function("""async (n) => {
+      const c = document.getElementById("vcontainer");
+      const near = () => {
+        const top = document.querySelector(`.page[data-page-number="${n}"]`)?.getBoundingClientRect().top;
+        return top !== undefined && Math.abs(top - c.getBoundingClientRect().top) < 30;
+      };
+      let at = c.scrollTop, calm = 0;
+      while (calm < 6) {   // six quiet 50 ms steps in a row
+        await new Promise((r) => setTimeout(r, 50));
+        calm = c.scrollTop === at && near() ? calm + 1 : 0;
+        at = c.scrollTop;
+      }
+      return true;
+    }""", arg=n)
+
+
 def test_keyboard_shortcuts_page_and_zoom_only_while_reading(page, viewer_server, watched):
     open_paper(page, viewer_server, "Kiln log")
     expect(page.locator("#v-pages")).to_have_text("/ 30")
     page.locator("#vcontainer").focus()
     page.keyboard.press("n")
-    expect(page.locator("#v-page")).to_have_value("2")
+    on_page(page, 2)
     page.keyboard.press("p")
-    expect(page.locator("#v-page")).to_have_value("1")
+    on_page(page, 1)
     page.keyboard.press("End")
-    expect(page.locator("#v-page")).to_have_value("30")
+    on_page(page, 30)
     page.keyboard.press("Home")
+    on_page(page, 1)
     page.keyboard.press("+")
     expect(page.locator("#v-zoom option:checked")).not_to_contain_text("Fit width")
+    on_page(page, 1)
     page.keyboard.press("0")
     expect(page.locator("#v-zoom option:checked")).to_contain_text("Fit width")
+    on_page(page, 1)
     page.fill("#q", "")
     page.locator("#q").focus()
     page.keyboard.type("nnp")   # typing in the chat box never turns pages
-    expect(page.locator("#v-page")).to_have_value("1")
+    expect(page.locator("#q")).to_have_value("nnp")   # the keys arrived, so a page turn would have started by now
+    page.wait_for_timeout(500)   # nothing to wait on when nothing should happen
+    on_page(page, 1)
     assert watched == []
 
 
