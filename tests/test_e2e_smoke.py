@@ -56,7 +56,7 @@ def test_ask_a_question_and_see_the_streamed_answer_and_tool_log(page, tutor_ser
     expect(panel.locator("details summary")).to_contain_text("search")
     panel.locator("details summary").click()
     expect(panel.locator("details pre")).to_contain_text("scaled sum")   # the tool result is inspectable
-    expect(panel.locator("tr.missing").first).to_contain_text("MISSING")    # absent profile files are called out
+    expect(panel.locator("tr.missing").first).to_contain_text("MISSING")    # absent notes files are called out
     expect(page.locator("#send")).to_be_enabled()
     assert watched == []
 

@@ -5,7 +5,7 @@ models
 papers
 logs
 data
-# Personal profile notes; tutor.py reports them as missing when absent
+# Personal notes from the first use of the app; no longer read by tutor.py, kept ignored so they are never committed
 context/justin.md
 context/accesspoint.md
 context/ranker.md

@@ -70,10 +70,10 @@ def test_missing_notes_are_reported_not_fatal(app, engine):
     set_cfg(app, engine, ctx=12000, max_gen=100)
     events = run_turn(app, ask("hi"))
     items = {i["name"]: i["status"] for i in ev(events, "context")[0]["items"]}
-    assert items["justin.md"] == "missing"            # personal profile files are absent in CI
-    assert items["main/map.md"] == "loaded"
+    assert items["profile.md"] == "missing"            # listed in the test notes but not in the fixtures
+    assert items["main/map.md"] == "loaded" and items["main/absent.md"] == "missing"
     assert items["main/qa.md"] == "search-only"
-    assert "justin.md" in sent_messages(engine)[0]["content"].split("=== LOADING NOTICE ===")[1]
+    assert "profile.md" in sent_messages(engine)[0]["content"].split("=== LOADING NOTICE ===")[1]
     assert ev(events, "done")
 
 
