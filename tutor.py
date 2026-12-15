@@ -16,6 +16,7 @@ import json
 import math
 import os
 import re
+import sqlite3
 import sys
 import threading
 import time
@@ -25,6 +26,7 @@ from decimal import Decimal, InvalidOperation
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import chats
 import library
 
 HERE = Path(__file__).parent
@@ -644,6 +646,164 @@ def parse_text_tool_calls(answer):
     return calls
 
 
+# ---- saved chats ------------------------------------------------------------
+_chats = None
+_chats_lock = threading.Lock()
+
+
+def chat_store():
+    """The saved-chat store under the current data dir; a new one when the data dir has changed. Raises
+    ChatsError (503) when the file cannot be used, so the rest of the app keeps working without chats."""
+    global _chats
+    root = Path(CFG["data_dir"])
+    with _chats_lock:
+        if _chats is None or _chats.dir != root:
+            if _chats is not None:
+                _chats.close()
+                _chats = None
+            try:
+                _chats = chats.ChatStore(root)
+            except (chats.Unusable, sqlite3.Error, OSError) as e:
+                raise chats.ChatsError(f"saved chats are unavailable: {e}", 503) from e
+        return _chats
+
+
+def chats_health():
+    try:
+        return {"ok": True, "error": None, "recovered": chat_store().recovered}
+    except chats.ChatsError as e:
+        return {"ok": False, "error": str(e), "recovered": None}
+
+
+def paper_blocks(pid):
+    path = lib().blocks_path(pid)
+    try:
+        return (json.loads(path.read_text(encoding="utf-8")).get("blocks") or []) if path else []
+    except (OSError, ValueError, AttributeError):
+        return []
+
+
+def prepare_saved(payload):
+    """Check a saved-form chat request and return what the turn needs; ChatsError, with nothing written, if
+    anything is wrong. The history is never taken from the request: only a message and where it hangs."""
+    unknown = sorted(set(payload) - {"chat_id", "parent_id", "message", "attachments", "regenerate"})
+    if unknown:
+        raise chats.ChatsError(f"unknown field {unknown[0]!r}: the saved form takes chat_id, parent_id, message, "
+                               "attachments, regenerate")
+    store = chat_store()
+    chat = store.need_chat(payload.get("chat_id"))
+    parent = payload.get("parent_id")
+    if parent is not None and not chats.valid_id(parent):
+        raise chats.ChatsError("bad parent_id")
+    regenerate = payload.get("regenerate", False)
+    if not isinstance(regenerate, bool):
+        raise chats.ChatsError("regenerate must be true or false")
+    message = payload.get("message")
+    if regenerate:
+        if message is not None or payload.get("attachments"):
+            raise chats.ChatsError("a regenerated answer takes no message or attachments")
+    elif not isinstance(message, str) or not message.strip() or len(message) > chats.MAX_MESSAGE:
+        raise chats.ChatsError(f"message must be text of 1 to {chats.MAX_MESSAGE} characters")
+    meta = lib().get(chat["paper_id"])
+    if meta is None:
+        raise chats.ChatsError("the paper of this chat is no longer in the library", 404)
+    if meta["state"] != "ready":
+        raise chats.ChatsError(f"the paper is not ready, it is {meta['state']}", 409)
+    store.check_turn(chat["id"], parent, regenerate)
+    blocks = []
+
+    def region_text(page, box):
+        if not blocks:
+            blocks.append(paper_blocks(chat["paper_id"]))
+        return chats.region_text(blocks[0], page, box)
+
+    attachments = chats.normalize_attachments(payload.get("attachments"), region_text,
+                                              lambda name: store.image_path(chat["id"], name) is not None)
+    return {"chat": chat, "parent_id": parent, "message": message, "attachments": attachments,
+            "regenerate": regenerate}
+
+
+def saved_messages(store, chat_id, leaf):
+    """The model's view of the path from the first message to `leaf`: the user turns with their selected passages
+    in place. Only the tail that could fit the context is handed on; chat_turn trims it exactly."""
+    out = []
+    for role, content, attachments in store.history(chat_id, leaf):
+        if role == "user":
+            out.append({"role": "user", "content": chats.prompt_text(content, attachments)})
+        else:   # an answer that never got text keeps its place, so turns still alternate
+            out.append({"role": "assistant", "content": content or "[no answer was produced]"})
+    size, keep = 0, 0
+    for m in reversed(out):
+        size += len(m["content"])
+        keep += 1
+        if size > CFG["ctx"] * 6:
+            break
+    return out[-keep:]
+
+
+def saved_turn(turn, user, answer, emit):
+    """Run one saved turn: stream it as chat_turn does, keep the answer's row in step with the stream, and end
+    the row as complete, partial (the reader went away) or error (the engine failed). `emit` sends to the page."""
+    store, chat = chat_store(), turn["chat"]
+    aid = answer["id"]
+    st = {"text": "", "tools": [], "context": {}, "flushed": 0.0, "ended": False}
+
+    def end(status, extra, warnings=()):
+        ctx = st["context"]
+        if ctx.get("dropped_turns"):
+            warnings = [{"kind": "history_trimmed", "dropped_turns": len(ctx["dropped_turns"])}, *warnings]
+        st["ended"] = True
+        store.finish(aid, status, st["text"],
+                     {"tool_calls": st["tools"], "warnings": list(warnings), **extra,
+                      "context": {k: ctx[k] for k in ("fixed_tokens", "history_tokens", "kept_messages") if k in ctx}})
+
+    def on_event(ev):
+        kind = ev["type"]
+        if kind == "token":
+            st["text"] += ev["text"]
+            if time.monotonic() - st["flushed"] >= chats.FLUSH_SECONDS:
+                st["flushed"] = time.monotonic()
+                store.set_content(aid, st["text"])
+        elif kind == "tool_break":
+            st["text"] = ""
+        elif kind == "replace":
+            st["text"] = ev["text"]
+        elif kind == "tool_call":
+            st["tools"].append({k: ev[k] for k in ("n", "name", "args", "result", "tokens", "cut")})
+        elif kind == "context":
+            st["context"] = ev
+        elif kind == "done":
+            warnings = []
+            if ev.get("unverified"):
+                warnings.append({"kind": "unverified_numbers", "items": ev["unverified"]})
+            if ev.get("truncated"):
+                warnings.append({"kind": "truncated"})
+            # Saved before the page hears "done", so a reply the page saw finish is always on disk.
+            end("complete", {"usage": {"prompt_tokens": ev.get("prompt_tokens"),
+                                       "completion_tokens": ev.get("completion_tokens"),
+                                       "tool_calls": ev.get("tool_calls"), "finish": ev.get("finish")}}, warnings)
+            ev = {**ev, "status": "complete"}
+        emit({**ev, "chat_id": chat["id"], "message_id": aid})
+
+    try:
+        payload = {"paper": chat["paper_id"],
+                   "messages": saved_messages(store, chat["id"], user["id"] if user else turn["parent_id"])}
+        emit({"type": "saved", "chat_id": chat["id"], "message_id": aid, "user_message": user,
+              "assistant_message": answer})
+        chat_turn(payload, on_event)
+    except Closed:
+        if not st["ended"]:
+            end("partial", {"stopped": "the page closed the connection"})
+    except Exception as e:
+        reason = str(e) if isinstance(e, EngineError) else f"{type(e).__name__}: {e}"
+        if not st["ended"]:
+            end("error", {"error": reason})
+        try:
+            emit({"type": "error", "message": reason, "chat_id": chat["id"], "message_id": aid, "status": "error"})
+        except Closed:
+            pass
+
+
 # ---- chat turn --------------------------------------------------------------
 class Closed(Exception):
     pass
@@ -823,9 +983,13 @@ busy = threading.Lock()
 CHUNK = 1 << 16        # file bytes sent or read per step
 MAX_JSON = 1 << 16     # request bodies that are JSON
 MAX_CHAT = 1 << 22     # a chat request carries the whole conversation
+MAX_CHATS_JSON = 1 << 18   # the saved-chat and highlight requests: quotes and rectangles, not a conversation
 MAX_ARXIV_IDS = 20
+CHAT_ROUTE = re.compile(r"^/api/chats(?:/([^/]+)(?:/(export\.md|tree|images)(?:/([^/]+))?)?)?$")
+HL_ROUTE = re.compile(r"^/api/papers/([^/]+)/highlights(?:/([^/]+))?$")
+IMAGE_TYPES = {"png": "image/png", "jpg": "image/jpeg"}
 PAPER_ROUTE = re.compile(r"^/api/papers/([^/]+)(?:/(pdf|blocks)|/figures/([^/]+))?$")
-ENTRY_KEYS = ("id", "title", "state", "progress", "error", "pages", "low_quality", "flagged_pages", "source", "added")
+ENTRY_KEYS = ("id", "title", "auto_title", "title_custom", "state", "progress", "error", "pages", "low_quality", "flagged_pages", "source", "added")
 
 
 def byte_range(header, size):
@@ -941,7 +1105,10 @@ class Handler(BaseHTTPRequestHandler):
         self._expect_no_body()
         if not self._host_ok():
             return self._send(403, {"error": "bad host"})
-        path = urllib.parse.urlparse(self.path).path
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+        if self._chats_api("GET", parsed):
+            return
         if path == "/api/papers":
             return self._send(200, papers_info())
         m = PAPER_ROUTE.match(path)
@@ -960,9 +1127,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/health":
             try:
                 engine_json("/health", timeout=5)
-                return self._send(200, {"engine": "ok", "url": CFG["engine"], "ctx": engine_ctx()})
+                return self._send(200, {"engine": "ok", "url": CFG["engine"], "ctx": engine_ctx(), "chats": chats_health()})
             except EngineError as e:
-                return self._send(200, {"engine": "down", "url": CFG["engine"], "error": str(e)})
+                return self._send(200, {"engine": "down", "url": CFG["engine"], "error": str(e), "chats": chats_health()})
         rel = "index.html" if path == "/" else path.lstrip("/")
         f = (WEB / rel).resolve()
         if WEB.resolve() not in f.parents or not f.is_file():
@@ -976,15 +1143,31 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(403, {"error": "bad host"})
         if not self._origin_ok():
             return self._send(403, {"error": "bad origin"})
-        m = PAPER_ROUTE.match(urllib.parse.urlparse(self.path).path)
+        parsed = urllib.parse.urlparse(self.path)
+        if self._chats_api("DELETE", parsed):
+            return
+        m = PAPER_ROUTE.match(parsed.path)
         if not m or m[2] or m[3]:
             return self._send(404, {"error": "not found"})
         pid = urllib.parse.unquote(m[1])
         try:
-            lib().remove(pid)
+            # A paper's chats and highlights go with it. Refused first if chats are down or one is being written,
+            # so nothing is half-removed; the library goes before the chats, so a crash between leaves chats
+            # that a second DELETE of the same id clears.
+            summary = chat_store().paper_summary(pid)
+            if summary["generating"]:
+                return self._send(409, {"error": "an answer is being written in one of this paper's chats; stop it first"})
+            try:
+                lib().remove(pid)
+            except library.LibraryError as e:
+                if e.status != 404 or not (summary["chats"] or summary["highlights"]):
+                    raise
+            n, h = chat_store().delete_paper(pid)
         except library.LibraryError as e:
             return self._send(e.status, {"error": str(e)})
-        self._send(200, {"removed": pid})
+        except (chats.ChatsError, sqlite3.Error) as e:
+            return self._chats_failed(e)
+        self._send(200, {"removed": pid, "chats": n, "highlights": h})
 
     def _read_body(self, limit):
         """The whole request body, read in chunks, or None after an error response has been sent."""
@@ -1038,9 +1221,203 @@ class Handler(BaseHTTPRequestHandler):
                 results.append({"id": i, "error": str(e)})
         self._send(200, {"results": results})
 
+    def do_PATCH(self):
+        self.head_only = False
+        parsed = urllib.parse.urlparse(self.path)
+        if not self._chats_api("PATCH", parsed):
+            self._send(404, {"error": "not found"})
+
+    def _json_body(self, limit=MAX_CHATS_JSON):
+        """A request body that must be a JSON object, or None after an error response has been sent."""
+        data = self._read_body(limit)
+        if data is None:
+            return None
+        try:
+            body = json.loads(data)
+        except ValueError:
+            self._send(400, {"error": "bad json"})
+            return None
+        if not isinstance(body, dict):
+            self._send(400, {"error": "expected a JSON object"})
+            return None
+        return body
+
+    def _chats_failed(self, e):
+        if isinstance(e, chats.ChatsError):
+            return self._send(e.status, {"error": str(e)})
+        return self._send(500, {"error": f"saved chats storage error: {e}"})
+
+    def _chats_api(self, method, parsed):
+        """The saved-chat, highlight and paper-rename endpoints. False when the path is none of them; otherwise
+        the answer has been sent."""
+        path = parsed.path
+        cm, hm = CHAT_ROUTE.fullmatch(path), HL_ROUTE.fullmatch(path)
+        pm = PAPER_ROUTE.fullmatch(path) if method == "PATCH" else None
+        if pm and (pm[2] or pm[3]):
+            pm = None
+        if not (cm or hm or pm):
+            return False
+        if not self._host_ok():
+            self._send(403, {"error": "bad host"})
+        elif method != "GET" and not self._origin_ok():
+            self._send(403, {"error": "bad origin"})
+        else:
+            try:
+                self._chats_dispatch(method, parsed, cm, hm, pm)
+            except (chats.ChatsError, sqlite3.Error) as e:
+                self._chats_failed(e)
+            except library.LibraryError as e:
+                self._send(e.status, {"error": str(e)})
+        return True
+
+    def _chats_dispatch(self, method, parsed, cm, hm, pm):
+        un = urllib.parse.unquote
+        query = urllib.parse.parse_qs(parsed.query)
+        if pm:
+            if method != "PATCH":
+                return self._send(405, {"error": "method not allowed"})
+            body = self._json_body()
+            if body is None:
+                return
+            if set(body) != {"title"}:
+                return self._send(400, {"error": "expected {\"title\": text}"})
+            return self._send(200, paper_entry(lib().rename(un(pm[1]), body["title"])))
+        if hm:
+            return self._highlights(method, un(hm[1]), un(hm[2]) if hm[2] else None)
+        cid, sub, name = (un(x) if x else None for x in cm.groups())
+        store = chat_store()
+        if cid is None:
+            if method == "GET":
+                paper = query.get("paper", [None])[0]
+                if paper is not None and not library.valid_id(paper):
+                    return self._send(400, {"error": "bad paper id"})
+                return self._send(200, {"chats": store.list_chats(paper, query.get("q", [""])[0])})
+            if method == "POST":
+                body = self._json_body()
+                if body is None:
+                    return
+                if set(body) - {"paper_id", "title", "model"}:
+                    return self._send(400, {"error": "expected {paper_id, title?, model?}"})
+                for key in ("title", "model"):
+                    if body.get(key) is not None and not isinstance(body[key], str):
+                        return self._send(400, {"error": f"{key} must be text"})
+                if lib().get(body.get("paper_id")) is None:
+                    return self._send(404, {"error": "unknown paper"})
+                chat = store.create_chat(body["paper_id"], body.get("title"), body.get("model"))
+                return self._send(201, {"chat": chat, "messages": []})
+            return self._send(405, {"error": "method not allowed"})
+        store.need_chat(cid)
+        if name is not None and sub != "images":
+            return self._send(404, {"error": "not found"})
+        if sub is None:
+            if method == "GET":
+                return self._send(200, store.view(cid))
+            if method == "DELETE":
+                store.delete_chat(cid)
+                return self._send(200, {"removed": cid})
+            if method == "PATCH":
+                body = self._json_body()
+                if body is None:
+                    return
+                if not body or set(body) - {"title", "model", "active_leaf", "switch_to"}:
+                    return self._send(400, {"error": "expected one or more of title, model, active_leaf, switch_to"})
+                for key, value in body.items():
+                    if not isinstance(value, str):
+                        return self._send(400, {"error": f"{key} must be text"})
+                store.update_chat(cid, **body)
+                return self._send(200, store.view(cid))
+            return self._send(405, {"error": "method not allowed"})
+        if sub == "tree" and method == "GET":
+            return self._send(200, store.tree(cid))
+        if sub == "export.md" and method == "GET":
+            view = store.view(cid)
+            paper = lib().get(view["chat"]["paper_id"]) or {}
+            text = chats.export_markdown(view["chat"], paper.get("title") or view["chat"]["paper_id"], view["messages"])
+            return self._send(200, text, "text/markdown; charset=utf-8",
+                              [("Content-Disposition", f'attachment; filename="{chats.export_filename(view["chat"])}"'),
+                               ("X-Content-Type-Options", "nosniff")])
+        if sub == "images" and name is None and method == "POST":
+            if (self.headers.get("Content-Type") or "").split(";")[0].strip().lower() not in IMAGE_TYPES.values():
+                return self._refuse(415, "send the image as the body with Content-Type: image/png or image/jpeg")
+            data = self._read_body(chats.MAX_IMAGE_BYTES)
+            if data is None:
+                return
+            return self._send(201, {"image": store.save_image(cid, data)})
+        if sub == "images" and name is not None and method == "GET":
+            found = store.image_path(cid, name)
+            if found is None:
+                return self._send(404, {"error": "not found"})
+            return self._send_file(found, IMAGE_TYPES[found.suffix[1:]])
+        self._send(404 if sub not in ("tree", "export.md", "images") else 405,
+                   {"error": "not found" if sub not in ("tree", "export.md", "images") else "method not allowed"})
+
+    def _highlights(self, method, pid, hid):
+        store = chat_store()
+        if lib().get(pid) is None:
+            return self._send(404, {"error": "unknown paper"})
+        if hid is None:
+            if method == "GET":
+                return self._send(200, {"highlights": store.list_highlights(pid)})
+            if method == "POST":
+                body = self._json_body()
+                if body is None:
+                    return
+                return self._send(201, store.add_highlight(pid, **chats.check_highlight(body)))
+            return self._send(405, {"error": "method not allowed"})
+        if method == "PATCH":
+            body = self._json_body()
+            if body is None:
+                return
+            fields = chats.check_highlight(body, partial=True)
+            if not fields:
+                return self._send(400, {"error": "expected colour and/or note"})
+            return self._send(200, store.update_highlight(pid, hid, **fields))
+        if method == "DELETE":
+            store.delete_highlight(pid, hid)
+            return self._send(200, {"removed": hid})
+        if method == "GET":
+            found = store.get_highlight(pid, hid)
+            return self._send(200, found) if found else self._send(404, {"error": "unknown highlight"})
+        self._send(405, {"error": "method not allowed"})
+
+    def _post_saved_chat(self, payload):
+        """POST /api/chat in the saved form: the server holds the history. Errors that are the request's fault are
+        plain HTTP errors; once the stream has started they arrive as an `error` event."""
+        try:
+            turn = prepare_saved(payload)
+        except (chats.ChatsError, sqlite3.Error) as e:
+            return self._chats_failed(e)
+        if not busy.acquire(timeout=15):
+            return self._send(409, {"error": "another question is still running"})
+        try:
+            try:
+                user, answer = chat_store().begin_turn(turn["chat"]["id"], turn["parent_id"], turn["message"],
+                                                       turn["attachments"], turn["regenerate"])
+            except (chats.ChatsError, sqlite3.Error) as e:
+                return self._chats_failed(e)
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.close_connection = True
+
+            def emit(obj):
+                try:
+                    self.wfile.write(b"data: " + json.dumps(obj).encode() + b"\n\n")
+                    self.wfile.flush()
+                except (BrokenPipeError, ConnectionResetError, OSError) as e:
+                    raise Closed() from e
+
+            saved_turn(turn, user, answer, emit)
+        finally:
+            busy.release()
+
     def do_POST(self):
         self.head_only = False
         parsed = urllib.parse.urlparse(self.path)
+        if self._chats_api("POST", parsed):
+            return
         if not self._host_ok() or parsed.path not in ("/api/chat", "/api/papers", "/api/papers/arxiv"):
             return self._send(404, {"error": "not found"})
         if not self._origin_ok():
@@ -1056,6 +1433,8 @@ class Handler(BaseHTTPRequestHandler):
             payload = json.loads(data)
         except ValueError:
             return self._send(400, {"error": "bad json"})
+        if isinstance(payload, dict) and "chat_id" in payload:
+            return self._post_saved_chat(payload)
         if not busy.acquire(timeout=15):
             return self._send(409, {"error": "another question is still running"})
         self.send_response(200)
@@ -1090,9 +1469,14 @@ class Handler(BaseHTTPRequestHandler):
             busy.release()
 
 
-def paper_entry(meta):
-    """What the page needs to know about one paper; notes file states only matter once it is ready."""
+def paper_entry(meta, counts=None):
+    """What the page needs to know about one paper; notes file states only matter once it is ready. `chats` and
+    `highlights` say what deleting the paper would remove (null when saved chats are unavailable)."""
     entry = {k: meta.get(k) for k in ENTRY_KEYS}
+    entry["title_custom"] = bool(meta.get("title_custom"))
+    chat_counts, mark_counts = counts if counts is not None else paper_counts()
+    entry["chats"] = chat_counts.get(meta["id"], 0) if chat_counts is not None else None
+    entry["highlights"] = mark_counts.get(meta["id"], 0) if mark_counts is not None else None
     if meta.get("duplicate"):   # set by the library on an add only, so list entries never carry it
         entry["duplicate"] = True
     if meta.get("state") == "ready":
@@ -1104,8 +1488,16 @@ def paper_entry(meta):
     return entry
 
 
+def paper_counts():
+    try:
+        return chat_store().counts_by_paper()
+    except (chats.ChatsError, sqlite3.Error):
+        return None, None
+
+
 def papers_info():
-    return [paper_entry(m) for m in lib().list_papers()]
+    counts = paper_counts()
+    return [paper_entry(m, counts) for m in lib().list_papers()]
 
 
 def main():
@@ -1122,6 +1514,10 @@ def main():
     CFG.update(engine=a.engine.rstrip("/"), context_dir=Path(a.context_dir),
                data_dir=Path(a.data_dir), ctx=a.ctx, fixed_limit=a.fixed_limit, temperature=a.temperature)
     lib().start()
+    try:
+        chat_store()   # opened now so a file left by a crash is repaired before the first request
+    except chats.ChatsError as e:
+        print(f"[tutor] {e}", file=sys.stderr, flush=True)
     srv = ThreadingHTTPServer(("127.0.0.1", a.port), Handler)
     srv.daemon_threads = True
     print(f"tutor on http://127.0.0.1:{a.port}  engine {CFG['engine']}  context {CFG['context_dir']}", flush=True)
@@ -1132,6 +1528,8 @@ def main():
     finally:
         srv.server_close()
         lib().stop()   # ends a parse in progress, so no child process outlives the app
+        if _chats is not None:
+            _chats.close()
 
 
 if __name__ == "__main__":
