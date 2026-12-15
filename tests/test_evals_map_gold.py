@@ -231,6 +231,18 @@ def test_a_whole_table_match_needs_distinctive_numbers_and_prefers_the_named_tab
     assert one(d, loc(row, table="Table 9"))["blocks"] == ["b2"]
 
 
+def test_a_named_table_that_misses_the_bar_is_not_replaced_by_another_table():
+    pdf = ("- Metric = Error; Run A = 2.41; Run B = 3.17\n- Metric = Coverage; Run A = 91.2; Run B = 88.6\n"
+           "- Metric = Recall; Run A = 77.7; Run B = 70.1")
+    row = "- Error = 2.41; Coverage = 91.2; Recall = 77.7"
+    first = "- Metric = Error; Run A = 9.99; Run B = 3.17"      # the named table: its numbers do not hold the quote's
+    d = doc(blk(1, first, type_="table", label="Table 1"), blk(2, pdf, type_="table", label="Table 2"))
+    assert one(d, loc(row, table="Table 1"))["method"] == "none"
+    assert one(d, loc(row, table="Table 2"))["blocks"] == ["b2"]
+    # a name the paper does not have: the other tables still stand in
+    assert one(d, loc(row, table="Table 7"))["blocks"] == ["b2"]
+
+
 def test_a_prose_sentence_with_two_assignments_is_text_not_a_table_row():
     # "x = 0.1; y = 32" reads as two cells, but only a table block's lines are rows; the near-miss must go
     # through the text comparison, which a row-shaped quote would skip once the paper has any parsed rows

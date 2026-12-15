@@ -212,9 +212,11 @@ def find_location(paper, loc):
             tab = [(sc, i) for i, rows in enumerate(paper.rows) if rows
                    for sc, nd in [table_score(qrow, rows)] if sc >= ROW_THRESHOLD and nd >= MIN_DISTINCT]
             # a table of the right label that clears the bar beats a better score in another table: appendix
-            # tables repeat the numbers of the main ones
+            # tables repeat the numbers of the main ones; when the named table exists but misses the bar, another
+            # table is not a stand-in for it
             if loc.get("table"):
-                tab = [t for t in tab if paper.blocks[t[1]].get("label") == loc["table"]] or tab
+                named = [t for t in tab if paper.blocks[t[1]].get("label") == loc["table"]]
+                tab = named if named or any(b.get("label") == loc["table"] for b in paper.blocks) else tab
             if tab:
                 top = max(sc for sc, _ in tab)
                 r = rank(paper, sorted({i for sc, i in tab if sc == top}), loc)
