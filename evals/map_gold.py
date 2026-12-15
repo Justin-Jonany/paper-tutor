@@ -64,9 +64,11 @@ CELL_RX = re.compile(r"(.*?) =(?: (.*))?$", re.S)
 CELL_SPLIT = re.compile(r"; (?=[^;]*? =(?: |$))")   # a "; " inside a value is not a boundary: the next cell has a name and " ="
 
 
-def parse_row(line):
+def parse_row(line, lenient=False):
     """[(column, value)] of a 'Col = v; Col = v' line, with or without the leading '- ', else None.
-    Without the dash at least two cells are needed, so a plain 'x = 3' sentence is not taken for a row."""
+    Without the dash at least two cells are needed, so a plain 'x = 3' sentence is not taken for a row.
+    Lenient (for the lines of a parsed table): a part with no " =" is a cell whose column name the parser lost
+    (merged or sideways headers), kept with an empty name so its numbers still count for a whole-table match."""
     line = line.strip()
     dash = line.startswith("- ")
     parts = CELL_SPLIT.split(line[2:] if dash else line)
@@ -76,7 +78,10 @@ def parse_row(line):
     for part in parts:
         m = CELL_RX.match(part)
         if not m:
-            return None
+            if not lenient:
+                return None
+            cells.append(("", part.strip()))
+            continue
         cells.append((norm(unmath(m[1])), (m[2] or "").strip()))
     return cells
 
@@ -109,9 +114,12 @@ def distinctive(value):
 
 def value_in(a, b):
     """The value `a` is the value `b`, or its numbers are among those of `b`: the parser may merge neighbouring
-    columns into one cell."""
+    columns into one cell. Text values count when they appear whole inside `b`."""
     na = common.number_set(a)
-    return same_value(a, b) or (bool(na) and na <= common.number_set(b) and not re.search(r"[A-Za-z]{3,}", a))
+    if same_value(a, b) or (bool(na) and na <= common.number_set(b) and not re.search(r"[A-Za-z]{3,}", a)):
+        return True
+    # a row label merged into a neighbouring cell ("Name; 1.2 3.4"): the words of the label sit inside it
+    return bool(re.search(r"[A-Za-z]{3,}", a)) and re.search(r"(?<!\w)" + re.escape(norm(a)) + r"(?!\w)", norm(b)) is not None
 
 
 def table_score(quote_cells, rows):
@@ -156,7 +164,7 @@ class Paper:
         self.sq = [squash(b["text"]) for b in self.blocks]
         self.nm = [norm(b["text"]) for b in self.blocks]
         # only a table block's lines are rows: a sentence with two "name = value" parts is prose
-        self.rows = [[r for r in (parse_row(l) for l in b["text"].split("\n")) if r] if b.get("type") == "table" else []
+        self.rows = [[r for r in (parse_row(l, lenient=True) for l in b["text"].split("\n")) if r] if b.get("type") == "table" else []
                      for b in self.blocks]
 
     def section_key(self, b):

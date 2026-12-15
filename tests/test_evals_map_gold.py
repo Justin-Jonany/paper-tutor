@@ -311,3 +311,20 @@ def test_bad_inputs_exit_2(tmp_path, capsys):
     assert map_gold.main(["--goldens", str(GOLDENS), "--blocks", str(bad), "--out", str(out)]) == 2
     assert map_gold.main(["--goldens", str(GOLDENS), "--blocks", str(tmp_path / "nope.json"), "--out", str(out)]) == 2
     assert not out.exists()
+
+
+def test_a_table_row_whose_first_cells_lost_their_column_names_still_matches():
+    # sideways or merged headers: the leading cells have no "name =", and the row label sits in the first cell
+    pdf = "\n".join(["- [Group A] Method X; 4.1 5.2; 9.9; Set P = 7.7; 3.3; Set Q = 6.6; 2.2",
+                    "- [Group A] Method Y; 4.8 5.9; 9.1; Set P = 7.1; 3.9; Set Q = 6.1; 2.8"])
+    row = "- Method = Method Y; Set P / Left = 7.1; Set Q / Right = 2.8"
+    d = doc(blk(1, pdf, type_="table", label="Table 3"))
+    e = one(d, loc(row, table="Table 3"))
+    assert (e["method"], e["via"], e["blocks"]) == ("fuzzy", "table", ["b1"])
+    wrong = "- Method = Method Z; Set P / Left = 7.1; Set Q / Right = 2.8"
+    assert one(d, loc(wrong, table="Table 3"))["method"] == "none"
+
+
+def test_a_nameless_cell_is_kept_only_when_parsing_a_table_line():
+    assert map_gold.parse_row("- Method X; 4.1; Set P = 7.7") is None
+    assert map_gold.parse_row("- Method X; 4.1; Set P = 7.7", lenient=True) == [("", "Method X; 4.1"), ("set p", "7.7")]
