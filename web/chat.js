@@ -457,6 +457,12 @@ function route(s, ev) {
       if (here) {
         const parent = ev.user_message ? ev.user_message.parent_id : ev.assistant_message.parent_id;
         const at = parent ? S.cur.messages.findIndex((x) => x.id === parent) : -1;
+        if (parent && at < 0) {
+          // The question was written against a message that is not on screen now (an edit, then a switch to another
+          // version above it): the server has the right path, so show that instead of guessing one.
+          api("GET", "/api/chats/" + enc(ev.chat_id)).then((v) => { if (S.cur?.chat.id === ev.chat_id) { S.cur = adopt(v); renderLog(); } }).catch(() => {});
+          return;
+        }
         S.cur.messages = S.cur.messages.slice(0, at + 1);
         if (ev.user_message) S.cur.messages.push(ev.user_message);
         S.cur.messages.push(ev.assistant_message);

@@ -510,6 +510,31 @@ def test_edit_and_regenerate_make_branches_that_stay_switchable_after_a_restart(
     expect(page.locator(".msg.bot")).to_have_text(["A1 for the edited question"])
 
 
+def test_sending_an_edit_after_switching_the_version_of_an_earlier_answer_keeps_the_whole_chat(page, srv, engine, watched):
+    engine.script(say("A1"), say("A1 again"), say("A2"), say("A2 edited"))
+    open_page(page, srv)
+    ask(page, "Q1")
+    expect(page.locator(".msg.bot")).to_have_text("A1")
+    page.locator(".mrow.bot .regen").click()
+    expect(page.locator(".msg.bot")).to_have_text("A1 again")
+    page.locator(".mrow.bot .swp").click()
+    expect(page.locator(".msg.bot")).to_have_text("A1")
+    ask(page, "Q2")
+    expect(page.locator(".msg.bot")).to_have_text(["A1", "A2"])
+    expect(page.locator("#send")).to_be_enabled()
+    page.locator(".mrow.user").nth(1).locator(".edit").click()
+    page.locator(".mrow.bot").first.locator(".swx").click()   # the edit's parent (answer 1) is no longer on screen
+    expect(page.locator(".msg.bot")).to_have_text(["A1 again"])   # a list: it waits for the old branch to go
+    page.fill("#q", "Q2 edited")
+    page.press("#q", "Enter")
+    expect(page.locator(".msg.bot")).to_have_text(["A1", "A2 edited"])
+    expect(page.locator(".msg.user")).to_have_text(["Q1", "Q2 edited"])
+    expect(page.locator("#send")).to_be_enabled()
+    cid = jget(srv, "/api/chats")["chats"][0]["id"]
+    assert [m["content"] for m in jget(srv, f"/api/chats/{cid}")["messages"]] == ["Q1", "A1", "Q2 edited", "A2 edited"]
+    assert watched == []
+
+
 def test_cancelling_an_edit_puts_back_what_was_in_the_box(page, srv, engine, watched):
     engine.script(say("A1"))
     open_page(page, srv)
