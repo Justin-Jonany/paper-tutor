@@ -33,6 +33,10 @@ SCHEMA = 1
 ROW = "- "                 # table rows, same convention as ingest.py
 MAX_ZOOM = 2.0             # crops are rendered at up to 144 dpi, at most CROP_PX on a side
 CROP_PX = 2000
+MAX_CROP_PIXELS = 4_500_000   # CROP_PX squared is 4 million; a crop asking for more is skipped, not rendered
+MAX_PAGE_PT = 14400           # the PDF limit on a page side (200 inches)
+MAX_PAGES = 5000
+MAX_REGIONS = 2000            # images and drawing clusters on one page; beyond that figure detection is skipped
 TYPES = ("heading", "paragraph", "list", "table", "caption", "equation", "figure",
          "reference", "footnote")
 
@@ -406,12 +410,18 @@ def split_runin(b):
     return h
 
 
+CONTACT = re.compile(r"\S+@\S+\.\w+|https?://")
+SENTENCE_BREAK = re.compile(r"[A-Za-z0-9)][.?!] [A-Z]")   # "... from XBRL. We": a capital or digit before the stop counts too
+
+
 def heading_candidate(b, body):
     """'strong' for numbered or generic section names, 'weak' for a short isolated bold/large line."""
     if b.nlines > 3 or b.words > 16 or len(b.text) > 160:
         return None
     t = b.text
-    if t[-1] in ",;" or not (t[0].isupper() or t[0].isdigit()) or re.search(r"[a-z)][.?!] [A-Z]", t):
+    if CONTACT.search(t):
+        return None            # an e-mail address or a link: an author or affiliation line
+    if t[-1] in ",;" or not (t[0].isupper() or t[0].isdigit()) or SENTENCE_BREAK.search(NUMBERING.sub("", t)):
         return None            # a sentence break inside the line: a bold lead-in, not a heading
     kind, _ = numbering_of(t)
     styled = b.size >= body + 0.8 or b.bold >= .8 or (kind is not None and b.ital >= .8)
@@ -614,7 +624,8 @@ def find_tables(page, lines, drawings, body):
 # --- figures --------------------------------------------------------------
 
 def graphic_regions(page, drawings, tables, min_img=18):
-    """Rectangles of images and of clusters of vector drawings, each marked image-based or not."""
+    """Rectangles of images and of clusters of vector drawings, each marked image-based or not;
+    None for a page with more than MAX_REGIONS of them (a page of tiny pieces, not worth the time)."""
     rects = []
     for info in page.get_image_info():
         r = pymupdf.Rect(info["bbox"]) & upright(page)
@@ -628,19 +639,42 @@ def graphic_regions(page, drawings, tables, min_img=18):
             if any(inter_share(r, t) > .5 for t in tables):
                 continue
             rects.append([r, False])
-    merged = True
-    while merged:                                # touching pieces of one figure become one region
-        merged = False
-        for i in range(len(rects)):
-            for j in range(i + 1, len(rects)):
-                if (rects[i][0] + (-8, -8, 8, 8)).intersects(rects[j][0]):
-                    rects[i] = [rects[i][0] | rects[j][0], rects[i][1] or rects[j][1]]
-                    del rects[j]
-                    merged = True
-                    break
-            if merged:
-                break
-    return rects
+    if len(rects) > MAX_REGIONS:
+        return None
+    return merge_regions(rects)
+
+
+def merge_regions(items, gap=8):
+    """Touching pieces (closer than `gap` points) of one figure become one region, repeated until
+    no two regions touch, since a merged region is larger and can now touch another. Each round
+    is a sweep over x with union-find, so the cost is not cubic in the number of pieces."""
+    items = [([r.x0, r.y0, r.x1, r.y1], img) for r, img in items]
+    while True:
+        n = len(items)
+        parent = list(range(n))
+
+        def find(i):
+            while parent[i] != i:
+                parent[i] = parent[parent[i]]
+                i = parent[i]
+            return i
+        active = []
+        for i in sorted(range(n), key=lambda i: items[i][0][0]):
+            x0, y0, x1, y1 = items[i][0]
+            active = [j for j in active if items[j][0][2] + gap > x0]
+            for j in active:
+                b = items[j][0]
+                if y0 - gap < b[3] and b[1] < y1 + gap:
+                    parent[find(j)] = find(i)
+            active.append(i)
+        groups = {}
+        for i in range(n):                       # in index order, so regions keep their first piece's place
+            groups.setdefault(find(i), []).append(i)
+        if len(groups) == n:
+            return [[pymupdf.Rect(*box), img] for box, img in items]
+        items = [([min(items[i][0][0] for i in g), min(items[i][0][1] for i in g),
+                   max(items[i][0][2] for i in g), max(items[i][0][3] for i in g)],
+                  any(items[i][1] for i in g)) for g in groups.values()]
 
 
 def inter_share(a, b):
@@ -671,15 +705,29 @@ def gutter_of(blocks):
     return x if crossing <= .25 * total and left >= .25 * total and right >= .25 * total else None
 
 
-def order_blocks(blocks):
+def order_blocks(blocks, body=None, first_page=False):
     """Reading order: top to bottom; on a two-column page, whatever crosses the gutter
     (a full-width heading, a wide figure) separates stretches in which the left column is
-    read before the right one."""
+    read before the right one. On the first page everything above the first body text of
+    either column is read row by row first: the author and affiliation grid of the front matter
+    spans both columns, and a column-wise reading would put its right-hand cells after the whole
+    left column, long after the front matter has ended."""
     x = gutter_of(blocks)
     ordered = sorted(blocks, key=lambda b: (b.y0, b.x0))
     if x is None:
         return ordered
-    out, left, right = [], [], []
+    out = []
+    if first_page and body:
+        def top(side):
+            ys = [b.y0 for b in blocks if b.nlines >= 2 and abs(b.size - body) <= 0.8 and side(b)]
+            return min(ys) if ys else None
+        is_left = lambda b: b.x1 <= x + 1 or (b.x0 + b.x1) / 2 < x
+        l, r = top(is_left), top(lambda b: not is_left(b))
+        if l is not None and r is not None:
+            start = min(l, r)   # the max would drag a column that starts higher (the other has a heading) into row order
+            out = [b for b in ordered if b.y0 < start]
+            ordered = [b for b in ordered if b.y0 >= start]
+    left, right = [], []
     for b in ordered:
         if b.x0 < x - 1 and b.x1 > x + 1:
             out += left + right + [b]
@@ -809,6 +857,9 @@ def process_page(page, lines, ctx, rotated):
             reasons.add("table_lost")
 
     regions = graphic_regions(page, drawings, [t[0] for t in tables])
+    if regions is None:
+        regions = []
+        reasons.add("too_many_graphics")
     page_area = W * H
     scan = any(img and r.get_area() > .85 * page_area for r, img in regions)
     regions = [x for x in regions if not (x[1] and x[0].get_area() > .85 * page_area)]
@@ -877,7 +928,7 @@ def process_page(page, lines, ctx, rotated):
     chars = sum(l.n for l in lines)
     if sum(l.bad for l in lines) >= max(10, .1 * chars) and chars >= 100:
         reasons.add("garbled_text")
-    out = order_blocks(blocks + special)
+    out = order_blocks(blocks + special, body, page.number == 0)
     sideways = rotated >= 200 and rotated >= .3 * (chars + rotated)
     for why, hit in (("low_text", scan and chars < 100), ("rotated_text", sideways)):
         if hit:
@@ -921,12 +972,18 @@ def assemble(pages, heights, body, metadata_title):
     flat = [b for p in pages for b in p]
     title_blocks = find_title(pages[0] if pages else [], heights[0], body)
     zone, numeric_seen, front = "front", False, True
+    ends = None                                  # (page, y) of the block that ended the front matter
     for b in flat:
         if b in title_blocks:
             b.zone = "front"
             continue
+        if ends and ends[0] == 1 and b.page == 1 and b.y1 <= ends[1] and b.type == "paragraph":
+            b.zone = "front"                     # wholly above where the front matter ended, however it was read
+            b.hc = None
+            continue
         if front and b.type == "paragraph" and (b.words >= 45 or re.match(r"abstract\b", b.text, re.I)):
             front, zone = False, "body"
+            ends = (b.page, b.y0)
         heading = b.type == "heading" or (b.type == "paragraph" and b.hc is not None
                                           and accept_heading(b, front, zone, numeric_seen, body))
         if heading:
@@ -936,6 +993,8 @@ def assemble(pages, heights, body, metadata_title):
         if heading:
             b.type = "heading"
             title = heading_title(b.text)
+            if front:
+                ends = (b.page, b.y0)
             front = False
             numeric_seen = numeric_seen or b.kind == "num"
             if REFERENCES_WORD.match(title):
@@ -1113,7 +1172,11 @@ def render_crops(doc, blocks, figures_dir):
         if clip.is_empty:
             b.crop_path = None
             continue
-        zoom = max(0.5, min(MAX_ZOOM, CROP_PX / max(clip.width, clip.height)))
+        zoom = min(MAX_ZOOM, CROP_PX / max(clip.width, clip.height))   # no floor: a huge page gets a small zoom
+        if clip.width * zoom * clip.height * zoom > MAX_CROP_PIXELS:
+            b.crop_path = None
+            b.flags.append("crop_too_large")
+            continue
         pix = page.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), clip=clip, alpha=False)
         path = figures_dir / f"{b.id}.png"
         pix.save(path)
@@ -1136,6 +1199,15 @@ def open_pdf(pdf_path):
     if doc.page_count == 0:
         doc.close()
         raise PdfError("the PDF has no pages")
+    if doc.page_count > MAX_PAGES:
+        n = doc.page_count
+        doc.close()
+        raise PdfError(f"the PDF has {n} pages; the limit is {MAX_PAGES}")
+    for i in range(doc.page_count):
+        r = doc[i].rect
+        if max(r.width, r.height) > MAX_PAGE_PT:
+            doc.close()
+            raise PdfError(f"page {i + 1} is {r.width:.0f} x {r.height:.0f} points; the limit is {MAX_PAGE_PT} on a side")
     return doc
 
 
@@ -1259,20 +1331,29 @@ def summary(data, seconds):
 
 def main(argv):
     args = argv[1:]
+    show = "--progress" in args
+    if show:
+        args.remove("--progress")
     pid = None
     if "--id" in args:
         i = args.index("--id")
         pid = args[i + 1] if i + 1 < len(args) else None
         del args[i:i + 2]
     if len(args) != 2 or pid == "":
-        print("usage: python pdfparse.py <pdf> <out_dir> [--id ID]", file=sys.stderr)
+        print("usage: python pdfparse.py <pdf> <out_dir> [--id ID] [--progress]", file=sys.stderr)
         return 2
     pdf, out = args
+
+    def progress(done, total):   # library.py reads these lines from the child's stdout
+        print(f"progress {done} {total}", flush=True)
     t = time.time()
     try:
-        data = parse_pdf(pdf, out, pid or Path(pdf).stem)
+        data = parse_pdf(pdf, out, pid or Path(pdf).stem, progress=progress if show else None)
     except PdfError as e:
         print(f"error: {e}", file=sys.stderr)
+        return 1
+    except Exception as e:   # one line for the parent to show; the type tells what went wrong
+        print(f"error: parsing failed: {type(e).__name__}: {' '.join(str(e).split())[:200]}", file=sys.stderr)
         return 1
     print(summary(data, time.time() - t))
     return 0

@@ -822,6 +822,7 @@ busy = threading.Lock()
 
 CHUNK = 1 << 16        # file bytes sent or read per step
 MAX_JSON = 1 << 16     # request bodies that are JSON
+MAX_CHAT = 1 << 22     # a chat request carries the whole conversation
 MAX_ARXIV_IDS = 20
 PAPER_ROUTE = re.compile(r"^/api/papers/([^/]+)(?:/(pdf|blocks)|/figures/([^/]+))?$")
 ENTRY_KEYS = ("id", "title", "state", "progress", "error", "pages", "low_quality", "flagged_pages", "source", "added")
@@ -856,8 +857,13 @@ class Handler(BaseHTTPRequestHandler):
         return host in ("127.0.0.1", "localhost")
 
     def _origin_ok(self):
+        # Only this server's own origin: a page served by another local program (another port)
+        # must not be able to change the library. No Origin means a non-browser client.
         origin = self.headers.get("Origin")
-        return not origin or urllib.parse.urlparse(origin).hostname in ("127.0.0.1", "localhost")
+        if not origin:
+            return True
+        port = self.server.server_address[1]
+        return origin in (f"http://127.0.0.1:{port}", f"http://localhost:{port}")
 
     def _send(self, code, body, ctype="application/json", extra=()):
         if isinstance(body, (dict, list)):
@@ -868,6 +874,10 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        if code >= 400 or self.close_connection:
+            # A refused request may have an unread body; on a kept connection the server would
+            # parse that body as the next request (request smuggling by a cross-site POST).
+            self.send_header("Connection", "close")
         for k, v in extra:
             self.send_header(k, v)
         self.end_headers()
@@ -875,9 +885,13 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(body)
 
     def _refuse(self, code, message):
-        # The request body was not read, so the connection cannot carry another request.
-        self.close_connection = True
         self._send(code, {"error": message})
+
+    def _expect_no_body(self):
+        """GET, HEAD and DELETE take no body here; one that is sent anyway is never read, so it
+        must not be taken for the next request."""
+        if (self.headers.get("Content-Length") or "0").strip() != "0" or self.headers.get("Transfer-Encoding"):
+            self.close_connection = True
 
     def _send_file(self, path, ctype):
         """A file in chunks, with single-range support (the PDF viewer reads a PDF by ranges)."""
@@ -924,6 +938,7 @@ class Handler(BaseHTTPRequestHandler):
         self._get()
 
     def _get(self):
+        self._expect_no_body()
         if not self._host_ok():
             return self._send(403, {"error": "bad host"})
         path = urllib.parse.urlparse(self.path).path
@@ -956,6 +971,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_DELETE(self):
         self.head_only = False
+        self._expect_no_body()
         if not self._host_ok():
             return self._send(403, {"error": "bad host"})
         if not self._origin_ok():
@@ -975,7 +991,7 @@ class Handler(BaseHTTPRequestHandler):
         raw = self.headers.get("Content-Length")
         if raw is None:
             self._refuse(411, "Content-Length is required")
-        elif not raw.isdigit():
+        elif not re.fullmatch(r"[0-9]{1,12}", raw):   # not str.isdigit: it accepts "\u00b2", which int() rejects
             self._refuse(400, "bad Content-Length")
         elif int(raw) > limit:
             self._refuse(413, f"the body is larger than {limit // 2**20 or 1} MB")
@@ -1033,9 +1049,12 @@ class Handler(BaseHTTPRequestHandler):
             return self._post_pdf(parsed.query)
         if parsed.path == "/api/papers/arxiv":
             return self._post_arxiv()
+        data = self._read_body(MAX_CHAT)
+        if data is None:
+            return
         try:
-            payload = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
-        except (ValueError, json.JSONDecodeError):
+            payload = json.loads(data)
+        except ValueError:
             return self._send(400, {"error": "bad json"})
         if not busy.acquire(timeout=15):
             return self._send(409, {"error": "another question is still running"})
@@ -1110,6 +1129,7 @@ def main():
         print("\nstopped", flush=True)
     finally:
         srv.server_close()
+        lib().stop()   # ends a parse in progress, so no child process outlives the app
 
 
 if __name__ == "__main__":

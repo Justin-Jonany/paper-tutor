@@ -539,3 +539,218 @@ def test_a_250_page_document_parses_in_reasonable_time(tmp_path):
     assert len([x for x in data["blocks"] if x["type"] == "heading"]) == 250
     assert len([x for x in data["blocks"] if x["type"] == "table"]) == 10
     check_invariants(data)
+
+
+# ---- limits: page size, page count, crop size, pieces on a page -----------------------
+def image_pdf(path, side, boxes=None):
+    """One page of `side` x `side` points holding a tiny image drawn into each box (the whole page by
+    default). The draw commands are written in one go: insert_image per box is quadratic."""
+    doc = pymupdf.open()
+    page = doc.new_page(width=side, height=side)
+    pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 2, 2), False)
+    pix.clear_with(100)
+    page.insert_image(pymupdf.Rect(0, 0, 1, 1), pixmap=pix)
+    name = "fzImg0"   # what insert_image calls the first image of a page
+    ops = b"".join(b"q %f 0 0 %f %f %f cm /%s Do Q\n" % (r.width, r.height, r.x0, side - r.y1, name.encode())
+                   for r in boxes or [pymupdf.Rect(0, 0, side, side)])
+    doc.update_stream(page.get_contents()[0], ops)
+    doc.save(path)
+    doc.close()
+    return path
+
+
+def watch_pixmaps(monkeypatch):
+    """Record the pixel count of every pixmap the parser asks for."""
+    asked, real = [], pymupdf.Page.get_pixmap
+
+    def spy(self, matrix=None, clip=None, **kw):
+        asked.append(round(clip.width * matrix.a) * round(clip.height * matrix.d))
+        return real(self, matrix=matrix, clip=clip, **kw)
+    monkeypatch.setattr(pymupdf.Page, "get_pixmap", spy)
+    return asked
+
+
+def test_a_page_larger_than_the_pdf_limit_is_refused_before_anything_is_rendered(tmp_path, monkeypatch):
+    asked = watch_pixmaps(monkeypatch)
+    pdf = image_pdf(tmp_path / "huge.pdf", 100000)
+    assert pdf.stat().st_size < 10_000
+    with pytest.raises(PdfError, match=r"page 1 is 100000 x 100000 points; the limit is 14400") as e:
+        parse_pdf(pdf, tmp_path / "out", "huge")
+    assert "\n" not in str(e.value) and asked == []
+
+
+def test_a_page_at_the_limit_is_cropped_to_a_bounded_picture(tmp_path, monkeypatch):
+    asked = watch_pixmaps(monkeypatch)
+    pdf = image_pdf(tmp_path / "wide.pdf", 14400)
+    data = parse_pdf(pdf, tmp_path / "out", "wide")
+    assert asked and max(asked) <= pdfparse.MAX_CROP_PIXELS
+    assert data["blocks"] and all(b["crop"] for b in data["blocks"] if b["type"] == "figure")
+
+
+def test_a_crop_that_would_be_too_big_is_skipped_and_flagged(tmp_path, monkeypatch):
+    asked = watch_pixmaps(monkeypatch)
+    monkeypatch.setattr(pdfparse, "CROP_PX", 20000)
+    pdf = image_pdf(tmp_path / "scan.pdf", 2000)
+    data = parse_pdf(pdf, tmp_path / "out", "scan")
+    figures = [b for b in data["blocks"] if b["type"] == "figure"]
+    assert figures and all(b["crop"] is None and "crop_too_large" in b["flags"] for b in figures)
+    assert asked == [] and not list((tmp_path / "out" / "figures").glob("*.png"))
+
+
+def test_a_document_with_too_many_pages_is_refused(tmp_path, monkeypatch):
+    monkeypatch.setattr(pdfparse, "MAX_PAGES", 3)
+    doc = pymupdf.open()
+    for _ in range(4):
+        doc.new_page()
+    doc.save(tmp_path / "many.pdf")
+    with pytest.raises(PdfError, match="has 4 pages; the limit is 3"):
+        parse_pdf(tmp_path / "many.pdf", tmp_path / "out", "many")
+
+
+def naive_regions(rects):
+    """The merge this replaced: a full scan again after every merge."""
+    rects = [[pymupdf.Rect(r), img] for r, img in rects]
+    merged = True
+    while merged:
+        merged = False
+        for i in range(len(rects)):
+            for j in range(i + 1, len(rects)):
+                if (rects[i][0] + (-8, -8, 8, 8)).intersects(rects[j][0]):
+                    rects[i] = [rects[i][0] | rects[j][0], rects[i][1] or rects[j][1]]
+                    del rects[j]
+                    merged = True
+                    break
+            if merged:
+                break
+    return rects
+
+
+def test_merging_regions_gives_the_same_regions_as_the_old_scan():
+    import random
+    rnd = random.Random(7)
+    for trial in range(60):
+        n = rnd.choice([1, 2, 5, 20, 60])
+        spread = rnd.choice([60, 200, 600])
+        items = []
+        for _ in range(n):
+            x, y = rnd.uniform(0, spread), rnd.uniform(0, spread)
+            items.append([pymupdf.Rect(x, y, x + rnd.uniform(3, 40), y + rnd.uniform(3, 40)), rnd.random() < .4])
+        want = [(tuple(round(v, 2) for v in r), img) for r, img in naive_regions(items)]
+        got = [(tuple(round(v, 2) for v in r), img) for r, img in pdfparse.merge_regions(items)]
+        assert len(got) == len(want) and all(
+            gi == wi and all(abs(a - b) < .02 for a, b in zip(g, w)) for (g, gi), (w, wi) in zip(got, want)), (trial, got, want)
+
+
+def test_a_chain_of_hundreds_of_images_is_not_cubic(tmp_path):
+    n = 400
+    isolated = [pymupdf.Rect((k % 200) * 60 + 20, (k // 200) * 60 + 20, (k % 200) * 60 + 40, (k // 200) * 60 + 40) for k in range(n)]
+    chain = [pymupdf.Rect((k % 500) * 25 + 20, 8000 + (k // 500) * 25, (k % 500) * 25 + 40, 8020 + (k // 500) * 25) for k in range(n)]
+    pdf = image_pdf(tmp_path / "chain.pdf", 14400, isolated + chain)
+    doc = pymupdf.open(pdf)
+    t = time.time()
+    regions = pdfparse.graphic_regions(doc[0], [], [])
+    took = time.time() - t
+    assert took < 3 and len(regions) == n + 1   # every isolated image, and the chain as one region
+    t = time.time()
+    data = parse_pdf(pdf, tmp_path / "out", "chain")
+    assert time.time() - t < 10 and data["pages"]
+
+
+def test_a_page_with_too_many_pieces_skips_figure_detection_and_is_flagged(tmp_path):
+    boxes = [pymupdf.Rect((k % 100) * 100 + 20, (k // 100) * 100 + 20, (k % 100) * 100 + 60, (k // 100) * 100 + 60)
+             for k in range(pdfparse.MAX_REGIONS + 1)]
+    pdf = image_pdf(tmp_path / "dust.pdf", 14400, boxes)
+    doc = pymupdf.open(pdf)
+    assert pdfparse.graphic_regions(doc[0], [], []) is None
+    data = parse_pdf(pdf, tmp_path / "out", "dust")
+    assert data["quality"]["flagged_pages"] == [{"page": 1, "reasons": ["too_many_graphics"]}]
+    assert not [b for b in data["blocks"] if b["type"] == "figure"]
+
+
+# ---- the command line the library runs in a child process -----------------------------
+def test_cli_progress_prints_one_flushed_line_per_page(paper_pdf, tmp_path, capsys):
+    assert pdfparse.main(["pdfparse.py", str(paper_pdf), str(tmp_path / "o"), "--id", "x", "--progress"]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    n = json.loads((tmp_path / "o" / "blocks.json").read_text())["pages"].__len__()
+    assert lines[:n] == [f"progress {i} {n}" for i in range(1, n + 1)] and len(lines) == n + 1   # then the summary line
+
+
+def test_cli_prints_no_progress_without_the_flag(paper_pdf, tmp_path, capsys):
+    assert pdfparse.main(["pdfparse.py", str(paper_pdf), str(tmp_path / "o")]) == 0
+    assert "progress" not in capsys.readouterr().out.split("\n", 1)[0]
+
+
+def test_cli_turns_any_exception_into_one_error_line(paper_pdf, tmp_path, capsys, monkeypatch):
+    def boom(*a, **k):
+        raise RuntimeError("boom\nwith a second line")
+    monkeypatch.setattr(pdfparse, "parse_pdf", boom)
+    assert pdfparse.main(["pdfparse.py", str(paper_pdf), str(tmp_path / "o")]) == 1
+    assert capsys.readouterr().err == "error: parsing failed: RuntimeError: boom with a second line\n"
+
+
+# ---- front matter of a two-column first page ----------------------------------------------
+GRID = [("Alex Rivera", "Riverside Institute of Hydrology", "alex.rivera@riverside.example", 72, 105),
+        ("Blake Moreno", "Northfield Polytechnic, Department of Ecology", "b.moreno@northfield.example", 318, 105),
+        ("Casey Tran", "Coastal Survey Office", "casey@coastal.example", 72, 165),
+        ("Drew Okafor", "Lakeside Research Centre", "https://lakeside.example/drew", 318, 165)]
+
+
+def two_column_first_page(path, acronym_lead=False):
+    """A title, a two-by-two grid of authors (name, institution, e-mail) across both columns, then an
+    abstract and the body in two columns, as on many conference papers."""
+    b = Builder()
+    b.new_page()
+    b.text(72, 50, 468, "Counting Mussels With Few Plots", size=18, font="hebo", h=40)
+    for name, inst, mail, x, y in GRID:
+        b.text(x, y, 222, name, size=12, h=20)
+        b.text(x, y + 14, 222, f"{inst}\n{mail}", size=10, h=40)
+    y = b.heading(72, 235, "Abstract", size=10)
+    y = b.para(72, y, 222, prose(5, 0), size=9)
+    y = b.heading(72, y + 6, "1 Introduction", size=10)
+    y = b.para(72, y, 222, prose(6, 1), size=9)
+    y = 235
+    if acronym_lead:
+        lead = "Reading facts from XBRL."
+        x = 318 + pymupdf.get_text_length(lead, fontname="hebo", fontsize=9) + 3
+        b.page.insert_text((318, y + 9), lead, fontsize=9, fontname="hebo")
+        b.page.insert_text((x, y + 9), "We describe how the", fontsize=9, fontname="tiro")
+        b.page.insert_text((318, y + 20), "filings are read in practice and why it matters.", fontsize=9, fontname="tiro")
+        b.page.insert_text((318, y + 31), "A last line of this short opening paragraph follows.", fontsize=9, fontname="tiro")
+        y += 50
+    for k in range(3):
+        y = b.para(318, y, 222, f"RIGHT{k} " + prose(5, k + 2), size=9)
+    return b.save(path)
+
+
+def test_author_and_affiliation_lines_of_a_two_column_first_page_stay_front_matter(tmp_path):
+    data = parse_pdf(two_column_first_page(tmp_path / "grid.pdf"), tmp_path / "pkg", "grid")
+    for name, inst, mail, _, _ in GRID:
+        hits = [b for b in data["blocks"] if name in b["text"] or inst in b["text"] or mail in b["text"]]
+        assert hits, name
+        assert all(b["type"] != "heading" and b["zone"] == "front" for b in hits), (name, [(b["type"], b["zone"]) for b in hits])
+    assert [s["title"] for s in data["sections"]][:2] == ["Abstract", "1 Introduction"]
+    texts = [b["text"] for b in data["blocks"]]
+    assert max(i for i, t in enumerate(texts) if any(g[0] in t for g in GRID)) < texts.index(next(t for t in texts if t == "Abstract"))
+    order = [t.split()[0] for t in texts if t.startswith("RIGHT")]
+    assert order == ["RIGHT0", "RIGHT1", "RIGHT2"]
+    assert all(b["type"] != "heading" for b in data["blocks"] if b["page"] == 1 and "@" in b["text"] + "http")
+
+
+def test_a_line_with_an_email_address_or_a_link_is_never_a_heading():
+    for text in ("Riverside Institute alex@riverside.example", "Lakeside Centre https://lakeside.example"):
+        blk = pdfparse.Blk([pdfparse.line_of(pymupdf.Rect(72, 100, 300, 112), text)], 1)
+        blk.size, blk.bold, blk.text, blk.words = 12, 1.0, text, len(text.split())
+        assert pdfparse.heading_candidate(blk, 9) is None
+
+
+def test_a_bold_lead_ending_in_an_acronym_is_a_run_in_heading_not_a_whole_heading(tmp_path):
+    data = parse_pdf(two_column_first_page(tmp_path / "x.pdf", acronym_lead=True), tmp_path / "pkg", "x")
+    titles = [s["title"] for s in data["sections"]]
+    assert "Reading facts from XBRL" in titles and not any("We describe" in t for t in titles)
+
+
+@pytest.mark.parametrize("line", ["1. Introduction", "A. Notation", "3.2. Experimental Setup", "II. Background"])
+def test_numbered_headings_still_pass_the_sentence_break_test(line):
+    blk = pdfparse.Blk([pdfparse.line_of(pymupdf.Rect(72, 100, 300, 112), line)], 1)
+    blk.size, blk.bold, blk.text, blk.words = 11, 1.0, line, len(line.split())
+    assert pdfparse.heading_candidate(blk, 9) == "strong"

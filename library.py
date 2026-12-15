@@ -8,22 +8,34 @@ figures/. meta.json says what state the paper is in:
 
     queued -> parsing -> ready | failed        (`low_quality` is a flag on a ready paper)
 
-One worker thread parses the queued papers one at a time. A paper that fails
-says why in meta.json and the worker moves on to the next. Papers a previous
-run left queued or parsing are queued again when the worker starts.
+One worker thread parses the queued papers one at a time, each in a child
+process (pdfparse.py) with a time limit, so a PDF that hangs or kills the parser
+cannot take the app down. A paper that fails says why in meta.json and the worker
+moves on to the next. Papers a previous run left queued or parsing are queued
+again when the worker starts, unless they were already started twice: a PDF that
+kills the process every time is failed, not retried for ever.
+
+Only one process at a time parses: it holds an exclusive lock on <library>/.lock
+(the app for its whole life, `library.py add` while it parses). A process that
+cannot get the lock only stores the PDFs; the one that holds it picks them up.
 
 The PDF and everything parsed from it are untrusted. An id is never joined into
 a path unless it is valid and names a package folder that already exists.
 """
 import argparse
+import fcntl
 import hashlib
 import json
 import os
 import re
+import select
 import shutil
+import subprocess
 import sys
+import tempfile
 import threading
 import time
+from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.error import HTTPError
@@ -33,12 +45,31 @@ import pdfparse
 
 MAX_PDF = 200 * 1024 * 1024
 ID_RX = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")
-ARXIV_RX = re.compile(r"\d{4}\.\d{4,5}(v\d+)?")   # the pattern ingest.py uses
-FIGURE_RX = re.compile(r"^b\d+\.png$")
+ARXIV_RX = re.compile(r"[0-9]{4}\.[0-9]{4,5}(?:v[0-9]{1,3})?")   # ASCII digits only: \d matches other scripts
+FIGURE_RX = re.compile(r"^b[0-9]+\.png$")
 STATES = ("queued", "parsing", "ready", "failed")
 CHUNK_WORDS = 220   # target when packing small paragraphs together (same rule as ingest.py)
 MAX_WORDS = 350     # hard ceiling for any chunk
 ROW = "- "          # table rows are the lines of a block that start with this
+PDFPARSE = Path(__file__).with_name("pdfparse.py")
+PROGRESS_RX = re.compile(r"progress ([0-9]+) ([0-9]+)")
+LIMIT_UNKNOWN = 600   # seconds a parse may take before its page count is known
+LIMIT_BASE = 120      # ... and once it is: this plus
+LIMIT_PER_PAGE = 5    # ... this many seconds per page
+MAX_ATTEMPTS = 2      # parses started on a paper before an interrupted one is failed instead of retried
+RESCAN = 2            # seconds between looks for papers another process queued
+
+
+def parser_command(pdf, out, pid):
+    return [sys.executable, str(PDFPARSE), str(pdf), str(out), "--id", pid, "--progress"]
+
+
+class ParseFailed(Exception):
+    """The child process did not produce a parse; the message is one line fit to show a user."""
+
+
+class Stopped(Exception):
+    """The library was stopped while a child was parsing."""
 
 
 class LibraryError(Exception):
@@ -88,6 +119,8 @@ class Library:
         self._stop = False
         self._thread = None
         self._cache = {}
+        self._owner_file = None   # holds the flock while this process may parse
+        self._current = None      # the paper the worker is parsing right now
 
     # ---- ids and folders ---------------------------------------------------
     def _ids(self):
@@ -179,7 +212,7 @@ class Library:
         with self._lock:
             for m in self.list_papers():
                 if m.get("sha256") == sha:
-                    return {**m, "duplicate": True}
+                    return self._retry(m)
             name = re.sub(r"[\x00-\x1f\x7f]", "", Path(str(filename or "").replace("\\", "/")).name)[:200] or "paper.pdf"
             if source == "arxiv":
                 pid = Path(name).stem
@@ -192,7 +225,12 @@ class Library:
             if not valid_id(pid) or pid in self._ids():
                 raise LibraryError(f"cannot store the paper under the id {pid!r}")
             pkg = self.root / pid
-            pkg.mkdir(parents=True)
+            try:
+                pkg.mkdir(parents=True)
+            except FileExistsError:   # not a folder of ours, so nothing to clean up
+                raise LibraryError(f"cannot store the paper: {pid!r} is already used by a file in the library folder", 409) from None
+            except OSError as e:
+                raise LibraryError(f"could not create the paper's folder: {e.strerror or e}", 500) from None
             try:
                 tmp = pkg / "paper.pdf.tmp"
                 tmp.write_bytes(data)
@@ -207,13 +245,22 @@ class Library:
         self._wake.set()
         return meta
 
+    def _retry(self, meta):
+        """The paper these bytes already are. A failed one is queued again (the user is trying again)."""
+        if meta.get("state") != "failed":
+            return {**meta, "duplicate": True}
+        meta = self._update(meta["id"], state="queued", error=None, progress=None, attempts=0) or meta
+        self._wake.set()
+        return meta
+
     def add_arxiv(self, arxiv_id):
         arxiv_id = str(arxiv_id or "").strip()
         if not ARXIV_RX.fullmatch(arxiv_id):
             raise LibraryError(f"not an arXiv id: {one_line(arxiv_id, 40)!r}")
-        existing = self.get(arxiv_id)
-        if existing:
-            return {**existing, "duplicate": True}
+        with self._lock:
+            existing = self.get(arxiv_id)
+            if existing:
+                return self._retry(existing)
         data = self._download(arxiv_id)
         return self.add_pdf(data, f"{arxiv_id}.pdf", source="arxiv")
 
@@ -248,21 +295,60 @@ class Library:
             meta = read_json(pkg / "meta.json") if pkg else None
             if pkg is None:
                 raise LibraryError("unknown paper", 404)
-            if meta and meta.get("state") == "parsing":
+            if meta and meta.get("state") == "parsing" and not self._left_over(pid):
                 raise LibraryError("this paper is being parsed; remove it when that has finished", 409)
             shutil.rmtree(pkg)
             self._cache.pop(pid, None)
 
+    def _left_over(self, pid):
+        """True for a `parsing` paper nobody is parsing: its process died. Only this process's worker
+        parsing it right now, or another process that holds the lock, makes it busy."""
+        if self._current == pid:
+            return False
+        if self._owner_file is not None:
+            return True
+        try:
+            with open(self.root / ".lock", "a") as f:   # nobody holds the lock if we can take it
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except OSError:
+            return False
+
     # ---- the worker --------------------------------------------------------
+    def become_owner(self):
+        """Take the lock that lets this process parse; True if it has it. The first time, whatever a
+        process that died left half-done is queued again, or failed if it was started twice already."""
+        if self._owner_file is not None:
+            return True
+        try:
+            self.root.mkdir(parents=True, exist_ok=True)
+            f = open(self.root / ".lock", "a")
+        except OSError:
+            return False
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            f.close()
+            return False
+        self._owner_file = f
+        self.resume()
+        return True
+
+    def release(self):
+        f, self._owner_file = self._owner_file, None
+        if f:
+            f.close()
+
     def resume(self):
-        """Queue again what a previous run left half-done."""
         with self._lock:
             for m in self.list_papers():
-                if m.get("state") == "parsing":
-                    self._update(m["id"], state="queued", progress=None)
+                if m.get("state") in ("parsing", "queued"):
+                    if (m.get("attempts") or 0) >= MAX_ATTEMPTS:
+                        self._update(m["id"], state="failed", progress=None, error="parsing was interrupted twice")
+                    elif m["state"] == "parsing":
+                        self._update(m["id"], state="queued", progress=None)
 
     def start(self):
-        self.resume()
         self._stop = False
         self._thread = threading.Thread(target=self._run, name="library-worker", daemon=True)
         self._thread.start()
@@ -272,27 +358,36 @@ class Library:
         self._wake.set()
         if self._thread:
             self._thread.join(timeout=30)
+        self.release()
 
     def _run(self):
         while not self._stop:
-            self._wake.clear()
-            if not self.parse_next():
-                self._wake.wait()
+            try:
+                self._wake.clear()
+                if not self.parse_next():
+                    self._wake.wait(RESCAN)   # also looks again for papers another process queued
+            except Exception as e:   # whatever happens, the worker must keep going
+                print(f"[library] worker error: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
+                self._wake.wait(1)
 
     def _claim(self):
+        if not self.become_owner():
+            return None
         with self._lock:
             for m in self.list_papers():
                 if m.get("state") == "queued":
-                    self._update(m["id"], state="parsing", progress={"done": 0, "total": m.get("pages") or 0})
+                    self._update(m["id"], state="parsing", progress={"done": 0, "total": m.get("pages") or 0},
+                                 attempts=(m.get("attempts") or 0) + 1)
+                    self._current = m["id"]
                     return m["id"]
         return None
 
     def parse_next(self, on_progress=None):
-        """Parse the oldest queued paper; returns its id, or None when nothing is queued."""
+        """Parse the oldest queued paper; returns its id, or None when nothing is queued or this process
+        may not parse (another one holds the lock)."""
         pid = self._claim()
         if pid is None:
             return None
-        pkg = self.root / pid
         last = [0.0]
 
         def progress(done, total):
@@ -304,17 +399,84 @@ class Library:
                 on_progress(done, total)
 
         try:
-            data = pdfparse.parse_pdf(pkg / "paper.pdf", pkg, pid, progress=progress)
-        except pdfparse.PdfError as e:
-            self._fail(pid, str(e))
-        except Exception as e:   # one bad paper must not stop the worker
-            self._fail(pid, f"parsing failed: {type(e).__name__}: {e}")
-        else:
-            q = data["quality"]
-            self._update(pid, state="ready", title=data["title"] or self.get(pid)["title"],
-                         pages=len(data["pages"]), progress={"done": len(data["pages"]), "total": len(data["pages"])},
-                         error=None, low_quality=q["low_quality"], flagged_pages=len(q["flagged_pages"]))
+            try:
+                data = self._run_parser(pid, progress)
+            except ParseFailed as e:
+                self._fail(pid, str(e))
+            except Stopped:   # not the paper's fault: it goes back in line without using up an attempt
+                meta = self.get(pid) or {}
+                self._update(pid, state="queued", progress=None, attempts=max(0, (meta.get("attempts") or 1) - 1))
+            else:
+                q = data["quality"]
+                self._update(pid, state="ready", title=data["title"] or self.get(pid)["title"],
+                             pages=len(data["pages"]), progress={"done": len(data["pages"]), "total": len(data["pages"])},
+                             error=None, low_quality=q["low_quality"], flagged_pages=len(q["flagged_pages"]))
+        except Exception as e:   # not the parser: a full disk while writing meta.json, a vanished folder
+            print(f"[library] {pid}: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
+            try:
+                self._fail(pid, f"internal error: {type(e).__name__}: {e}")
+            except Exception as e2:
+                print(f"[library] {pid}: could not mark it failed: {type(e2).__name__}: {e2}", file=sys.stderr, flush=True)
+        finally:
+            self._current = None
         return pid
+
+    def _run_parser(self, pid, progress):
+        """Run pdfparse.py on a paper in a child process and return its blocks.json. Ends the child
+        when it takes longer than the limit or the library is stopped."""
+        pkg = self.root / pid
+        started = time.monotonic()
+        total, buf, why = 0, b"", None
+        with tempfile.TemporaryFile() as err:
+            proc = subprocess.Popen(parser_command(pkg / "paper.pdf", pkg, pid), stdin=subprocess.DEVNULL,
+                                    stdout=subprocess.PIPE, stderr=err, bufsize=0)
+            try:
+                fd = proc.stdout.fileno()
+                while why is None:
+                    limit = LIMIT_BASE + LIMIT_PER_PAGE * total if total else LIMIT_UNKNOWN
+                    if self._stop:
+                        why = "stop"
+                    elif time.monotonic() - started > limit:
+                        why = "timeout"
+                    elif select.select([fd], [], [], 0.2)[0]:
+                        chunk = os.read(fd, 65536)
+                        if not chunk:
+                            break
+                        *lines, buf = (buf + chunk).split(b"\n")
+                        buf = buf[-200:]   # a child that never ends a line must not fill memory
+                        for line in lines:
+                            m = PROGRESS_RX.fullmatch(line.decode("ascii", "replace").strip())
+                            if m:
+                                total = int(m[2])
+                                progress(int(m[1]), total)
+                if why is None:   # stdout closed: the child is ending
+                    try:
+                        proc.wait(timeout=max(1, LIMIT_BASE + LIMIT_PER_PAGE * total - (time.monotonic() - started)))
+                    except subprocess.TimeoutExpired:
+                        why = "timeout"
+            finally:
+                if proc.poll() is None:
+                    proc.terminate()
+                    try:
+                        proc.wait(5)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.wait()
+                proc.stdout.close()
+            if why == "stop":
+                raise Stopped()
+            if why == "timeout":
+                raise ParseFailed("the parser took too long")
+            if proc.returncode != 0:
+                err.seek(0, os.SEEK_END)
+                err.seek(max(0, err.tell() - 65536))
+                said = [l[len("error:"):].strip() for l in err.read().decode("utf-8", "replace").splitlines()
+                        if l.startswith("error:")]
+                raise ParseFailed(one_line(said[-1]) if said and said[-1] else "the parser stopped unexpectedly")
+        data = read_json(pkg / "blocks.json")
+        if not data or not isinstance(data.get("pages"), list) or not isinstance(data.get("quality"), dict):
+            raise ParseFailed("the parser stopped unexpectedly")
+        return data
 
     def _fail(self, pid, message):
         pkg = self.root / pid
@@ -423,6 +585,21 @@ def pack(sections):
     return chunks
 
 
+def unique_titles(sections, parent_of):
+    """Rename repeated titles in place (see paper_from_blocks)."""
+    original = {s["sid"]: s["title"] for s in sections if s.get("sid")}
+    count = Counter(s["title"] for s in sections)
+    for s in sections:
+        parent = original.get(parent_of.get(s.get("sid")))
+        if count[s["title"]] > 1 and parent:
+            s["title"] = f"{parent} › {s['title']}"
+    seen = Counter()
+    for s in sections:
+        seen[s["title"]] += 1
+        if seen[s["title"]] > 1:
+            s["title"] = f"{s['title']} ({seen[s['title']]})"
+
+
 def paper_from_blocks(data, pid):
     """Rules (the old ingest.py JSON is the model):
     - one section per heading, titled with the heading text, blocks in reading order;
@@ -434,6 +611,8 @@ def paper_from_blocks(data, pid):
       caption text only (the text inside the picture is noise); equations stay as text
     - non-front blocks before any heading go in "Preamble"; front blocks after a front
       "Abstract" heading go in "Abstract"
+    - section titles are unique, so a tool can name one: a repeated title is qualified with its
+      parent heading's ("Parent › Title"), and what is still repeated gets " (2)", " (3)"
     """
     blocks = data.get("blocks") or []
     pos = {b.get("id"): i for i, b in enumerate(blocks)}
@@ -449,6 +628,7 @@ def paper_from_blocks(data, pid):
             caption_of[i] = j
     taken = set(caption_of.values())
 
+    parent_of = {s.get("id"): s.get("parent") for s in data.get("sections") or [] if isinstance(s, dict)}
     sections = []
     cur = None
     in_abstract = False
@@ -459,20 +639,22 @@ def paper_from_blocks(data, pid):
         if zone == "front":
             if typ == "heading" and re.fullmatch(r"\W*abstract\W*", text, re.I):
                 in_abstract = True
-                cur = {"title": text, "parts": [], "appendix": False}
+                cur = {"title": text, "parts": [], "appendix": False, "sid": b.get("section")}
                 sections.append(cur)
                 continue
             if not in_abstract:
                 continue
         if typ == "heading":
             if text:
-                cur = {"title": text, "parts": [], "appendix": zone == "appendix"}
+                cur = {"title": text, "parts": [], "appendix": zone == "appendix", "sid": b.get("section")}
                 sections.append(cur)
             continue
         if typ == "figure":
             continue
         if typ == "table":
             cap = (blocks[caption_of[i]].get("text") or "").strip() if i in caption_of else ""
+            if not cap and b.get("label"):   # no caption block: the label alone, so get_table can find it by number
+                cap = f"{str(b['label']).strip()}:"
             text = f"{cap}\n{text}" if cap and text else cap or text
         if not text:
             continue
@@ -480,6 +662,7 @@ def paper_from_blocks(data, pid):
             cur = {"title": "Preamble", "parts": [], "appendix": zone == "appendix"}
             sections.append(cur)
         cur["parts"].append(text)
+    unique_titles(sections, parent_of)
     out = [{"title": s["title"], "text": "\n\n".join(s["parts"]), "appendix": s["appendix"]} for s in sections]
     return {"id": pid, "title": data.get("title") or pid, "sections": out, "chunks": pack(out)}
 
@@ -530,20 +713,26 @@ def main(argv):
             continue
         print(f"arxiv {aid}: {'already in the library' if meta.get('duplicate') else 'added'}")
 
-    lib.resume()
+    if not lib.become_owner():   # the app (or another `add`) is parsing: it reads what was stored
+        waiting = sum(m["state"] in ("queued", "parsing") for m in lib.list_papers())
+        print(f"another process is running the library; {waiting} paper(s) are waiting for it to parse")
+        return 1 if bad else 0
     tty = sys.stdout.isatty()
-    while True:
-        def show(done, total):
+    try:
+        while True:
+            def show(done, total):
+                if tty:
+                    print(f"\r  parsing page {done}/{total}", end="", flush=True)
+            pid = lib.parse_next(show)
+            if pid is None:
+                break
             if tty:
-                print(f"\r  parsing page {done}/{total}", end="", flush=True)
-        pid = lib.parse_next(show)
-        if pid is None:
-            break
-        if tty:
-            print("\r" + " " * 30 + "\r", end="")
-        meta = lib.get(pid)
-        print(result_line(meta))
-        bad += meta["state"] == "failed"
+                print("\r" + " " * 30 + "\r", end="")
+            meta = lib.get(pid)
+            print(result_line(meta))
+            bad += meta["state"] != "ready"
+    finally:
+        lib.release()
     return 1 if bad else 0
 
 

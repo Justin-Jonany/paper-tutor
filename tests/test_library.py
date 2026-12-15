@@ -4,6 +4,9 @@ import io
 import json
 import os
 import re
+import signal
+import subprocess
+import sys
 import threading
 import time
 from urllib.error import HTTPError, URLError
@@ -33,6 +36,29 @@ def wait_for(cond, timeout=20):
 
 def synth():
     return json.loads((FIX / "synth" / "blocks.json").read_text())
+
+
+READY_BLOCKS = "json.dump({'title': %r, 'pages': [{}] * %d, 'quality': {'low_quality': %r, 'flagged_pages': %r}}, open(sys.argv[2] + '/blocks.json', 'w'))"
+
+
+def fake_child(monkeypatch, code, only=None):
+    """Run `code` in the child process instead of pdfparse.py (it sees sys.argv like the parser: pdf,
+    out dir, --id, id, --progress), for the paper ids in `only`, or for all of them."""
+    real = library.parser_command
+
+    def command(pdf, out, pid):
+        if only is not None and pid not in only:
+            return real(pdf, out, pid)
+        return [sys.executable, "-c", "import json, os, sys, time\n" + code, str(pdf), str(out), "--id", pid, "--progress"]
+    monkeypatch.setattr(library, "parser_command", command)
+
+
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
 
 
 # ---- ids -----------------------------------------------------------------------
@@ -118,6 +144,42 @@ def test_the_same_bytes_twice_is_one_paper(lib):
     assert len(lib.list_papers()) == 1 and "duplicate" not in lib.get(first["id"])
 
 
+def test_a_stray_file_with_the_ids_name_is_a_clear_409_and_stays_untouched(lib):
+    data = make_pdf(["stray"])
+    pid = f"a-{hashlib.sha256(data).hexdigest()[:8]}"
+    lib.root.mkdir(parents=True)
+    (lib.root / pid).write_text("not a folder")
+    with pytest.raises(library.LibraryError, match="already used") as e:
+        lib.add_pdf(data, "a.pdf")
+    assert e.value.status == 409 and (lib.root / pid).read_text() == "not a folder" and lib.list_papers() == []
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores folder permissions")
+def test_a_data_folder_that_cannot_be_written_is_a_clear_500(lib):
+    lib.root.mkdir(parents=True)
+    lib.root.chmod(0o500)
+    try:
+        with pytest.raises(library.LibraryError, match="could not create") as e:
+            lib.add_pdf(make_pdf(), "a.pdf")
+        assert e.value.status == 500
+    finally:
+        lib.root.chmod(0o700)
+
+
+@pytest.mark.parametrize("bad", ["\uff12\uff14\uff10\uff11.\uff10\uff10\uff10\uff10\uff11", "2401.00001v1234", "2401.00001v", "٢٤٠١.٠٠٠٠١",
+                                 "2401.000", "2401.000011", " 2401.00001x"])
+def test_arxiv_ids_are_ascii_digits_with_a_short_version(lib, net, bad):
+    net.reply = AssertionError("must not be called")
+    with pytest.raises(library.LibraryError, match="not an arXiv id"):
+        lib.add_arxiv(bad)
+    assert net.urls == []
+
+
+def test_figure_names_with_other_digits_are_refused(lib):
+    make_package(lib.root, PAPER_ID, synth())
+    assert lib.figure_path(PAPER_ID, "b3.png") and lib.figure_path(PAPER_ID, "b\uff13.png") is None
+
+
 def test_list_is_sorted_by_added_time(lib):
     a = lib.add_pdf(make_pdf(["a"]), "a.pdf")
     b = lib.add_pdf(make_pdf(["b"]), "b.pdf")
@@ -144,13 +206,22 @@ def test_remove_deletes_the_package_and_only_that(lib, tmp_path):
         lib.remove(a["id"])
 
 
-def test_remove_is_refused_while_parsing(lib):
+def test_remove_is_refused_while_the_worker_parses_it(lib):
     meta = lib.add_pdf(make_pdf(), "a.pdf")
     lib._update(meta["id"], state="parsing")
+    lib._current = meta["id"]   # what the worker sets while its child runs
     with pytest.raises(library.LibraryError, match="being parsed") as e:
         lib.remove(meta["id"])
     assert e.value.status == 409 and (lib.root / meta["id"]).is_dir()
+    lib._current = None
     lib._update(meta["id"], state="failed")
+    lib.remove(meta["id"])
+    assert lib.list_papers() == []
+
+
+def test_a_paper_left_parsing_by_a_dead_process_can_be_removed(lib):
+    meta = lib.add_pdf(make_pdf(), "a.pdf")
+    lib._update(meta["id"], state="parsing")   # nobody is parsing it and nobody holds the library lock
     lib.remove(meta["id"])
     assert lib.list_papers() == []
 
@@ -182,32 +253,41 @@ def test_a_failing_pdf_does_not_block_the_next_one(lib):
     assert not (lib.root / bad["id"] / "blocks.json").exists()
 
 
-def test_any_exception_from_the_parser_fails_only_that_paper(lib, monkeypatch):
+def test_a_crashing_parser_fails_only_that_paper(lib, monkeypatch):
     first = lib.add_pdf(make_pdf(["a"]), "a.pdf")
     second = lib.add_pdf(make_pdf(["b"]), "b.pdf")
     lib._update(first["id"], added="2026-01-01T00:00:00+00:00")
-    real = pdfparse.parse_pdf
-
-    def flaky(pdf, out, pid, progress=None, repair=None):
-        if pid == first["id"]:
-            raise RuntimeError("boom\nwith a second line")
-        return real(pdf, out, pid, progress=progress)
-    monkeypatch.setattr(pdfparse, "parse_pdf", flaky)
+    fake_child(monkeypatch, "raise RuntimeError('boom')", only=[first["id"]])
     lib.parse_next()
     lib.parse_next()
     assert lib.get(first["id"])["state"] == "failed"
-    assert lib.get(first["id"])["error"] == "parsing failed: RuntimeError: boom with a second line"
+    assert lib.get(first["id"])["error"] == "the parser stopped unexpectedly"
     assert lib.get(second["id"])["state"] == "ready"
 
 
-def test_a_pdf_error_message_is_kept(lib, monkeypatch):
+def test_the_childs_error_line_is_the_message(lib, monkeypatch):
     meta = lib.add_pdf(make_pdf(), "a.pdf")
-
-    def refuse(*a, **k):
-        raise pdfparse.PdfError("the PDF needs a password")
-    monkeypatch.setattr(pdfparse, "parse_pdf", refuse)
+    fake_child(monkeypatch, "print('Traceback noise', file=sys.stderr)\nprint('error: the PDF needs a password\\nand more', file=sys.stderr)\nsys.exit(1)")
     lib.parse_next()
     assert lib.get(meta["id"])["error"] == "the PDF needs a password"
+    assert lib.get(meta["id"])["progress"] is None
+
+
+def test_a_real_pdf_error_comes_through_the_child(lib):
+    pdf = make_pdf()
+    import pymupdf
+    doc = pymupdf.open(stream=pdf)
+    locked = doc.tobytes(encryption=pymupdf.PDF_ENCRYPT_AES_256, owner_pw="o", user_pw="u")
+    meta = lib.add_pdf(locked, "locked.pdf")
+    lib.parse_next()
+    assert lib.get(meta["id"])["state"] == "failed" and "password" in lib.get(meta["id"])["error"]
+
+
+def test_a_child_that_prints_no_valid_result_is_a_failure(lib, monkeypatch):
+    meta = lib.add_pdf(make_pdf(), "a.pdf")
+    fake_child(monkeypatch, "open(sys.argv[2] + '/blocks.json', 'w').write('{\"pages\": 3}')")   # exit 0 but no quality
+    lib.parse_next()
+    assert lib.get(meta["id"])["state"] == "failed" and lib.get(meta["id"])["error"] == "the parser stopped unexpectedly"
 
 
 def test_progress_is_written_at_most_about_twice_a_second(lib, monkeypatch):
@@ -219,23 +299,23 @@ def test_progress_is_written_at_most_about_twice_a_second(lib, monkeypatch):
         if "progress" in fields:
             writes.append(fields["progress"])
         return real_update(pid, **fields)
-
-    def fast(pdf, out, pid, progress=None, repair=None):
-        for i in range(1, 201):
-            progress(i, 200)
-        return {"title": "", "pages": [{}] * 200, "quality": {"low_quality": False, "flagged_pages": []}}
     monkeypatch.setattr(lib, "_update", spy)
-    monkeypatch.setattr(pdfparse, "parse_pdf", fast)
+    fake_child(monkeypatch, "for i in range(1, 201): print('progress', i, 200, flush=True)\n" + READY_BLOCKS % ("", 200, False, []))
     lib.parse_next()
     progress_writes = [w for w in writes if w]
     assert 1 <= len(progress_writes) <= 4 and progress_writes[-1] == {"done": 200, "total": 200}   # the first, the last, maybe one between
 
 
+def test_progress_lines_of_the_child_reach_the_callback_and_the_meta(lib):
+    meta = lib.add_pdf(make_pdf(["a", "b", "c"]), "three.pdf")
+    seen = []
+    lib.parse_next(lambda d, t: seen.append((d, t)))
+    assert seen == [(1, 3), (2, 3), (3, 3)] and lib.get(meta["id"])["progress"] == {"done": 3, "total": 3}
+
+
 def test_low_quality_and_flagged_pages_are_copied_from_the_parse(lib, monkeypatch):
     meta = lib.add_pdf(make_pdf(), "a.pdf")
-    monkeypatch.setattr(pdfparse, "parse_pdf", lambda *a, **k: {
-        "title": "A Real Title", "pages": [{}] * 4,
-        "quality": {"low_quality": True, "flagged_pages": [{"page": 1, "reasons": ["low_text"]}, {"page": 3, "reasons": ["low_text"]}]}})
+    fake_child(monkeypatch, READY_BLOCKS % ("A Real Title", 4, True, [{"page": 1}, {"page": 3}]))
     lib.parse_next()
     got = lib.get(meta["id"])
     assert got["state"] == "ready" and got["low_quality"] is True and got["flagged_pages"] == 2
@@ -244,10 +324,227 @@ def test_low_quality_and_flagged_pages_are_copied_from_the_parse(lib, monkeypatc
 
 def test_the_title_falls_back_to_the_file_name(lib, monkeypatch):
     meta = lib.add_pdf(make_pdf(), "My Notes.pdf")
-    monkeypatch.setattr(pdfparse, "parse_pdf", lambda *a, **k: {
-        "title": "", "pages": [{}], "quality": {"low_quality": False, "flagged_pages": []}})
+    fake_child(monkeypatch, READY_BLOCKS % ("", 1, False, []))
     lib.parse_next()
     assert lib.get(meta["id"])["title"] == "My Notes"
+
+
+def test_the_child_runs_pdfparse_with_the_documented_command(lib, tmp_path):
+    cmd = library.parser_command(tmp_path / "p.pdf", tmp_path / "out", "pid")
+    assert cmd == [sys.executable, str(library.PDFPARSE), str(tmp_path / "p.pdf"), str(tmp_path / "out"), "--id", "pid", "--progress"]
+    assert library.PDFPARSE.name == "pdfparse.py" and library.PDFPARSE.is_file()
+
+
+# ---- limits, crashes and attempts ---------------------------------------------------
+HANG = "open(sys.argv[2] + '/child.pid', 'w').write(str(os.getpid()))\nprint('progress', 1, 2, flush=True)\ntime.sleep(600)"
+
+
+def test_a_parse_that_hangs_is_failed_by_the_limit_and_the_next_paper_parses(lib, monkeypatch):
+    slow = lib.add_pdf(make_pdf(["slow"]), "slow.pdf")
+    good = lib.add_pdf(make_pdf(["good"]), "good.pdf")
+    lib._update(slow["id"], added="2026-01-01T00:00:00+00:00")
+    monkeypatch.setattr(library, "LIMIT_BASE", 1)
+    monkeypatch.setattr(library, "LIMIT_PER_PAGE", 0)   # the page count (2) is known from the first progress line
+    fake_child(monkeypatch, HANG, only=[slow["id"]])
+    t = time.time()
+    assert lib.parse_next() == slow["id"] and lib.parse_next() == good["id"]
+    assert time.time() - t < 15
+    failed = lib.get(slow["id"])
+    assert failed["state"] == "failed" and failed["error"] == "the parser took too long" and failed["progress"] is None
+    assert lib.get(good["id"])["state"] == "ready"
+    child = int((lib.root / slow["id"] / "child.pid").read_text())
+    assert wait_for(lambda: not alive(child), 5)   # the child was ended, not left running
+
+
+def test_a_parse_that_never_says_its_page_count_gets_the_longer_limit(lib, monkeypatch):
+    meta = lib.add_pdf(make_pdf(), "a.pdf")
+    monkeypatch.setattr(library, "LIMIT_BASE", 0)
+    monkeypatch.setattr(library, "LIMIT_UNKNOWN", 1)
+    fake_child(monkeypatch, "time.sleep(600)")
+    t = time.time()
+    lib.parse_next()
+    assert 0.9 < time.time() - t < 10 and lib.get(meta["id"])["error"] == "the parser took too long"
+
+
+def test_a_child_killed_by_a_signal_fails_the_paper(lib, monkeypatch):
+    killed = lib.add_pdf(make_pdf(["k"]), "k.pdf")
+    good = lib.add_pdf(make_pdf(["g"]), "g.pdf")
+    lib._update(killed["id"], added="2026-01-01T00:00:00+00:00")
+    fake_child(monkeypatch, "os.kill(os.getpid(), 9)", only=[killed["id"]])
+    lib.parse_next()
+    lib.parse_next()
+    got = lib.get(killed["id"])
+    assert got["state"] == "failed" and got["error"] == "the parser stopped unexpectedly"
+    assert lib.get(good["id"])["state"] == "ready"
+
+
+def test_stop_ends_a_running_child_and_the_paper_goes_back_in_line(lib, monkeypatch):
+    meta = lib.add_pdf(make_pdf(), "a.pdf")
+    fake_child(monkeypatch, HANG)
+    lib.start()
+    assert wait_for(lambda: (lib.root / meta["id"] / "child.pid").is_file())
+    child = int((lib.root / meta["id"] / "child.pid").read_text())
+    t = time.time()
+    lib.stop()
+    assert time.time() - t < 15 and not alive(child)
+    got = lib.get(meta["id"])
+    assert got["state"] == "queued" and got["attempts"] == 0   # a shutdown is not the paper's fault
+
+
+def test_attempts_are_counted_when_a_parse_starts(lib):
+    meta = lib.add_pdf(make_pdf(), "a.pdf")
+    assert "attempts" not in meta or not meta["attempts"]
+    lib._claim()
+    assert lib.get(meta["id"])["state"] == "parsing" and lib.get(meta["id"])["attempts"] == 1
+
+
+def test_on_start_a_paper_started_twice_is_failed_and_one_started_once_is_queued_again(lib):
+    once, twice, queued_twice, never = (lib.add_pdf(make_pdf([n]), f"{n}.pdf") for n in "abcd")
+    lib._update(once["id"], state="parsing", attempts=1, progress={"done": 1, "total": 5})
+    lib._update(twice["id"], state="parsing", attempts=2)
+    lib._update(queued_twice["id"], state="queued", attempts=2)
+    again = library.Library(lib.root)   # the new process
+    assert again.become_owner()
+    got = {k: again.get(m["id"]) for k, m in dict(once=once, twice=twice, qt=queued_twice, never=never).items()}
+    assert got["once"]["state"] == "queued" and got["once"]["progress"] is None
+    for k in ("twice", "qt"):
+        assert got[k]["state"] == "failed" and got[k]["error"] == "parsing was interrupted twice"
+    assert got["never"]["state"] == "queued"
+    again.release()
+
+
+def test_a_pdf_that_kills_the_process_every_time_is_parsed_twice_at_most(lib, monkeypatch):
+    meta = lib.add_pdf(make_pdf(), "a.pdf")
+    fake_child(monkeypatch, "pass")
+    for run in range(3):   # three launches of the app; each dies while the paper is being parsed
+        proc = library.Library(lib.root)
+        if proc.become_owner() and proc.get(meta["id"])["state"] == "queued":
+            proc._claim()   # ... and the process dies here: no release, the state stays `parsing`
+            proc.release()
+    assert lib.get(meta["id"])["state"] == "failed" and lib.get(meta["id"])["attempts"] == 2
+    assert lib.get(meta["id"])["error"] == "parsing was interrupted twice"
+
+
+def test_a_failure_while_writing_meta_does_not_kill_the_worker(lib, monkeypatch):
+    first = lib.add_pdf(make_pdf(["a"]), "a.pdf")
+    lib._update(first["id"], added="2026-01-01T00:00:00+00:00")
+    real = library.write_json
+    broke = []
+
+    def once(path, data):
+        if data.get("state") == "ready" and not broke:
+            broke.append(1)
+            raise OSError(28, "No space left on device")
+        real(path, data)
+    monkeypatch.setattr(library, "write_json", once)
+    lib.start()
+    try:
+        assert wait_for(lambda: lib.get(first["id"])["state"] == "failed")
+        assert "internal error: OSError" in lib.get(first["id"])["error"]
+        second = lib.add_pdf(make_pdf(["b"]), "b.pdf")
+        assert wait_for(lambda: lib.get(second["id"])["state"] == "ready")
+        assert lib._thread.is_alive()
+    finally:
+        lib.stop()
+
+
+def test_a_failed_paper_is_retried_when_it_is_added_again(lib, net):
+    data = make_pdf(["again"])
+    meta = lib.add_pdf(data, "a.pdf")
+    lib._update(meta["id"], state="failed", error="the parser took too long", attempts=2)
+    again = lib.add_pdf(data, "a.pdf")
+    assert again["state"] == "queued" and again["error"] is None and again["attempts"] == 0 and "duplicate" not in again
+    assert lib.get(meta["id"])["state"] == "queued" and len(lib.list_papers()) == 1
+    lib._update(meta["id"], state="ready")
+    assert lib.add_pdf(data, "a.pdf")["duplicate"] is True   # a ready one is still a duplicate
+    net.reply = Reply(make_pdf(["arxiv"]))
+    first = lib.add_arxiv("2401.00001")
+    lib._update(first["id"], state="failed", error="x")
+    got = lib.add_arxiv("2401.00001")
+    assert got["state"] == "queued" and "duplicate" not in got and len(net.urls) == 1   # not downloaded again
+
+
+def test_the_worker_wakes_for_a_retried_paper(lib):
+    data = make_pdf(["w"])
+    meta = lib.add_pdf(data, "w.pdf")
+    lib._update(meta["id"], state="failed", error="x")
+    lib.start()
+    try:
+        time.sleep(0.3)
+        lib.add_pdf(data, "w.pdf")
+        assert wait_for(lambda: lib.get(meta["id"])["state"] == "ready")
+    finally:
+        lib.stop()
+
+
+# ---- two processes on one library -----------------------------------------------------
+HELPER = "import sys, time\nsys.path.insert(0, %r)\nimport library\nlib = library.Library(sys.argv[1])\nlib.start()\n" \
+         "while lib._owner_file is None: time.sleep(0.05)\nprint('owner', flush=True)\nsys.stdin.read()\nlib.stop()\n"
+
+
+@pytest.fixture
+def other_process(tmp_path):
+    """A second process that runs a worker on tmp_path/library (and so holds its lock) until stdin closes."""
+    root = tmp_path / "library"
+    root.mkdir()
+    p = subprocess.Popen([sys.executable, "-c", HELPER % str(library.Path(library.__file__).parent), str(root)],
+                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    assert p.stdout.readline().strip() == "owner"
+    yield p
+    p.stdin.close()
+    p.wait(timeout=30)
+
+
+def test_only_the_process_that_holds_the_lock_parses(other_process, tmp_path):
+    mine = library.Library(tmp_path / "library")
+    assert not mine.become_owner()
+    meta = mine.add_pdf(make_pdf(["queued by another process"]), "a.pdf")   # stored, not parsed
+    assert mine.parse_next() is None and mine.get(meta["id"])["state"] in ("queued", "parsing", "ready")
+    assert wait_for(lambda: mine.get(meta["id"])["state"] == "ready", 30)   # the holder's worker found it by rescanning
+    assert mine.get(meta["id"])["attempts"] == 1
+    assert not mine.become_owner()
+
+
+def test_a_stale_parsing_paper_is_busy_while_a_holder_lives_and_removable_after(other_process, tmp_path):
+    mine = library.Library(tmp_path / "library")
+    meta = mine.add_pdf(make_pdf(["x"]), "x.pdf")
+    assert wait_for(lambda: mine.get(meta["id"])["state"] == "ready", 30)
+    mine._update(meta["id"], state="parsing")   # as if the holder were parsing it
+    with pytest.raises(library.LibraryError) as e:
+        mine.remove(meta["id"])
+    assert e.value.status == 409
+    other_process.stdin.close()
+    other_process.wait(timeout=30)
+    mine.remove(meta["id"])   # the holder is gone: what it left half-done can be removed
+    assert mine.list_papers() == []
+
+
+def test_the_cli_only_stores_the_pdfs_when_another_process_holds_the_lock(other_process, tmp_path, capsys):
+    pdf = tmp_path / "cli.pdf"
+    pdf.write_bytes(make_pdf(["from the command line"]))
+    assert library.main(["--data-dir", str(tmp_path), "add", str(pdf)]) == 0
+    out = capsys.readouterr().out
+    assert "another process is running the library" in out and "  ready  " not in out
+    mine = library.Library(tmp_path / "library")
+    assert wait_for(lambda: [m["state"] for m in mine.list_papers()] == ["ready"], 30)
+
+
+def test_the_lock_is_released_when_the_owner_is_released(tmp_path):
+    a, b = library.Library(tmp_path / "library"), library.Library(tmp_path / "library")
+    assert a.become_owner() and not b.become_owner()
+    a.release()
+    assert b.become_owner()
+    b.release()
+
+
+def test_a_second_process_never_parses_a_paper_twice(tmp_path):
+    root = tmp_path / "library"
+    a = library.Library(root)
+    meta = a.add_pdf(make_pdf(["once"]), "once.pdf")
+    b = library.Library(root)
+    assert a.parse_next() == meta["id"] and b.parse_next() is None   # b cannot take the lock a holds
+    assert a.get(meta["id"])["attempts"] == 1
+    a.release()
 
 
 def test_a_restart_queues_again_what_was_left_half_done(lib, tmp_path):
@@ -280,17 +577,18 @@ def test_the_worker_parses_papers_added_while_it_runs(lib):
 
 def test_the_worker_parses_one_paper_at_a_time(lib, monkeypatch):
     running, peak, lock = [0], [0], threading.Lock()
-    real = pdfparse.parse_pdf
+    real = lib._run_parser
 
-    def slow(pdf, out, pid, progress=None, repair=None):
+    def counted(pid, progress):
         with lock:
             running[0] += 1
             peak[0] = max(peak[0], running[0])
-        time.sleep(0.15)
-        with lock:
-            running[0] -= 1
-        return real(pdf, out, pid, progress=progress)
-    monkeypatch.setattr(pdfparse, "parse_pdf", slow)
+        try:
+            return real(pid, progress)
+        finally:
+            with lock:
+                running[0] -= 1
+    monkeypatch.setattr(lib, "_run_parser", counted)
     ids = [lib.add_pdf(make_pdf([str(i)]), f"p{i}.pdf")["id"] for i in range(3)]
     lib.start()
     try:
@@ -536,6 +834,61 @@ def test_chunks_follow_the_ingest_packing_rule():
     for s in paper["sections"]:   # nothing lost: every word of a section is in its chunks
         text = " ".join(c["text"] for c in paper["chunks"] if c["section"] == s["title"])
         assert sorted(set(s["text"].split())) == sorted(set(text.split()))
+
+
+def headed(*specs):
+    """Heading blocks from (id, title, parent id) with one paragraph each; the sections list goes with them."""
+    blocks, sections = [], []
+    for i, (sid, title, parent) in enumerate(specs):
+        sections.append({"id": sid, "title": title, "level": 1, "zone": "body", "page": 1, "parent": parent})
+        blocks.append(block(2 * i + 1, "heading", title, section=sid))
+        blocks.append(block(2 * i + 2, "paragraph", f"Text of {sid}.", section=sid))
+    return {"title": "T", "sections": sections, "blocks": blocks}
+
+
+def test_repeated_section_titles_are_qualified_by_their_parent_and_numbered_when_still_equal():
+    paper = library.paper_from_blocks(headed(
+        ("s1", "1 Method", None), ("s2", "Analysis", "s1"), ("s3", "2 Results", None), ("s4", "Analysis", "s3"),
+        ("s5", "Analysis", "s3"), ("s6", "Analysis", "s3"), ("s7", "3 Notes", None), ("s8", "3 Notes", None),
+        ("s9", "Unique", "s3")), "pid")
+    assert [s["title"] for s in paper["sections"]] == [
+        "1 Method", "1 Method › Analysis", "2 Results", "2 Results › Analysis", "2 Results › Analysis (2)",
+        "2 Results › Analysis (3)", "3 Notes", "3 Notes (2)", "Unique"]
+    assert len({s["title"] for s in paper["sections"]}) == len(paper["sections"])
+    assert {c["section"] for c in paper["chunks"]} <= {s["title"] for s in paper["sections"]}   # chunks follow the new titles
+
+
+def test_unique_titles_are_left_alone():
+    paper = library.paper_from_blocks(headed(("s1", "1 Intro", None), ("s2", "Setup", "s1"), ("s3", "2 Data", None)), "pid")
+    assert [s["title"] for s in paper["sections"]] == ["1 Intro", "Setup", "2 Data"]
+
+
+def test_read_section_reaches_every_section_that_shared_a_title(app, tmp_path, monkeypatch):
+    monkeypatch.setitem(app.CFG, "data_dir", tmp_path)
+    blocks = headed(("s1", "1 Method", None), ("s2", "Analysis", "s1"), ("s3", "2 Results", None),
+                    ("s4", "Analysis", "s3"), ("s5", "Analysis", "s3"))
+    make_package(tmp_path / "library", "dup-paper", blocks)
+    got = {q: app.tool_read_section({"section": q}, "dup-paper") for q in
+           ("1 Method › Analysis", "2 Results › Analysis", "2 Results › Analysis (2)")}
+    assert "Text of s2." in got["1 Method › Analysis"] and "Text of s4." in got["2 Results › Analysis"]
+    assert "Text of s5." in got["2 Results › Analysis (2)"] and "Text of s4." not in got["2 Results › Analysis (2)"]
+    listing = app.tool_read_section({}, "dup-paper")
+    assert listing.count("Analysis") == 3
+
+
+def test_a_table_with_a_label_but_no_caption_block_gets_the_label_as_its_caption(app, tmp_path, monkeypatch):
+    monkeypatch.setitem(app.CFG, "data_dir", tmp_path)
+    blocks = {"title": "T", "sections": [], "blocks": [
+        block(1, "heading", "1 Results"),
+        block(2, "table", "- Name = a; Score = 1\n- Name = b; Score = 2", label="Table 2"),
+        block(3, "caption", "Table 3: Has its caption.", label="Table 3"),
+        block(4, "table", "- Name = c; Score = 3", label="Table 3", caption="b3")]}
+    paper = library.paper_from_blocks(blocks, "pid")
+    assert paper["sections"][0]["text"].split("\n\n")[0] == "Table 2:\n- Name = a; Score = 1\n- Name = b; Score = 2"
+    assert paper["sections"][0]["text"].count("Table 3:") == 1   # a caption block still wins
+    make_package(tmp_path / "library", "lab-paper", blocks)
+    out = app.tool_get_table({"number": "2"}, "lab-paper")
+    assert "Name = a; Score = 1" in out and "Name = b; Score = 2" in out
 
 
 # ---- the command line ------------------------------------------------------------

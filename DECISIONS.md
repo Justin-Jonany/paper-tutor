@@ -74,7 +74,7 @@ GitHub Actions is disabled for the repo: the account's Actions billing is blocke
 One folder per paper under `DATA_DIR/library/<id>/` with the PDF, `meta.json`, `blocks.json` and figure crops. `papers/` stays the developer's stash of test PDFs and arXiv-HTML reference files and is not read by the app. Decided by the lead session; the owner can overturn it.
 
 ### 2026-12-15 — Fast parser: PyMuPDF
-The fast parser is PyMuPDF (`pymupdf`, pinned), the app's first runtime dependency; the app now needs Python 3.11 or later and runs through uv. PyMuPDF is AGPL-3.0 (or a paid licence), which is fine for a private personal tool and must be revisited if the repo is ever published or distributed. Decided by the lead session; the owner can overturn it.
+The fast parser is PyMuPDF (`pymupdf`, pinned), the app's first runtime dependency; the app now needs Python 3.11 or later and runs through uv. PyMuPDF is AGPL-3.0 (or a paid licence), which is fine for a private personal tool and must be revisited if the repo is ever published or distributed. PyMuPDF is the only package the app asks for, but `pymupdf==2.2` itself requires eleven more (from `uv tree --no-dev`): networkx, numpy, onnxruntime (81 MB installed, a 22 MB wheel on a Mac), flatbuffers, packaging, protobuf, psutil, pymupdf-layout, pymupdf4llm, pyyaml and tabulate. Importing `pymupdf` loads none of them (checked in `sys.modules`) and the app never imports them, so they cost disk space and install time only. Decided by the lead session; the owner can overturn it.
 
 ## Status log
 

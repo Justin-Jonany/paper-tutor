@@ -137,8 +137,12 @@ done
 uv run --locked --no-dev python "$ROOT/tutor.py" --engine "http://127.0.0.1:$LLAMA_PORT" --port "$TUTOR_PORT" --ctx "$CTX" \
   --context-dir "$CONTEXT_DIR" --data-dir "$DATA_DIR" --quiet >"$ROOT/logs/tutor.log" 2>&1 &
 PIDS+=($!)
-sleep 3   # uv may have to check the environment first
-kill -0 "${PIDS[1]}" 2>/dev/null || { echo "tutor.py exited:" >&2; cat "$ROOT/logs/tutor.log" >&2; exit 1; }
+for i in $(seq 1 60); do   # uv may still be installing packages on a first run
+  kill -0 "${PIDS[1]}" 2>/dev/null || { echo "tutor.py exited:" >&2; cat "$ROOT/logs/tutor.log" >&2; exit 1; }
+  curl -s -o /dev/null "http://127.0.0.1:$TUTOR_PORT/" && break
+  sleep 1
+  [ "$i" = 60 ] && { echo "tutor.py is not listening on port $TUTOR_PORT after 60 s; see logs/tutor.log" >&2; exit 1; }
+done
 
 URL="http://127.0.0.1:$TUTOR_PORT/"
 echo "ready: $URL   (Ctrl-C to stop)"
