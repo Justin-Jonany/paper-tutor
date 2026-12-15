@@ -234,6 +234,12 @@ def test_text_tool_call_after_the_limit_is_not_run(app, engine):
     events = run_turn(app, ask("x"))
     assert len(ev(events, "tool_call")) == 4
     assert "after the tool-call limit" in ev(events, "replace")[0]["text"]
+    assert ev(events, "done")[0]["cap_hit"] is True      # the limit stopped the model, as with a refused structured call
+
+
+def test_a_garbled_text_tool_call_below_the_limit_is_not_a_cap_hit(app, engine):
+    engine.script(say("<tool_call>{not json at all</tool_call>"))
+    assert ev(run_turn(app, ask("x")), "done")[0]["cap_hit"] is False
 
 
 def test_arguments_that_are_not_a_json_object(app, engine):
@@ -270,6 +276,7 @@ def test_absent_sampling_fields_leave_the_engine_request_as_before(app, engine):
     ({"temperature": 2.5}, "temperature"), ({"temperature": True}, "temperature"),
     ({"temperature": float("nan")}, "temperature"), ({"temperature": [0.5]}, "temperature"),
     ({"seed": 1.5}, "seed"), ({"seed": "7"}, "seed"), ({"seed": True}, "seed"),
+    ({"seed": -1}, "seed"), ({"seed": 2 ** 32}, "seed"),   # llama.cpp reads a negative seed as random
 ])
 def test_bad_sampling_values_end_the_turn_with_an_error_naming_the_field(app, engine, extra, field):
     events = run_turn(app, {**ask("x"), **extra})
@@ -279,7 +286,7 @@ def test_bad_sampling_values_end_the_turn_with_an_error_naming_the_field(app, en
 
 def test_edge_values_are_accepted(app, engine):
     engine.script(say("a"), say("b"), say("c"))
-    for extra in ({"temperature": 0}, {"temperature": 2.0, "seed": 0}, {"seed": -1}):
+    for extra in ({"temperature": 0}, {"temperature": 2.0, "seed": 0}, {"seed": 2 ** 32 - 1}):
         assert ev(run_turn(app, {**ask("x"), **extra}), "done")
 
 

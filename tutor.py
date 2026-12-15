@@ -122,7 +122,7 @@ def cut_to_tokens(text, n):
 def engine_model():
     """The model name the engine reports, or None."""
     try:
-        return engine_json("/v1/models", timeout=10)["data"][0]["id"]
+        return engine_json("/v1/models", timeout=2)["data"][0]["id"]
     except (EngineError, KeyError, IndexError, TypeError):
         return None
 
@@ -678,6 +678,8 @@ def sampling_overrides(payload):
         s = payload["seed"]
         if isinstance(s, bool) or not isinstance(s, int):
             raise EngineError(f"bad request: seed must be an integer, got {s!r}")
+        if not 0 <= s < 2 ** 32:   # llama.cpp reads a negative seed as "random"
+            raise EngineError(f"bad request: seed must be from 0 to 4294967295, got {s!r}")
         out["seed"] = s
     return out
 
@@ -798,6 +800,7 @@ def chat_turn(payload, emit):
             if calls:
                 answer = TOOL_TEXT.sub("", answer).strip()
             else:
+                cap_hit = cap_hit or not allow
                 answer = ("[The model wrote a tool call as text instead of an answer"
                           + ("" if allow else " after the tool-call limit")
                           + ", so it is hidden. Ask again.]")
