@@ -710,7 +710,7 @@ def two_column_first_page(path, acronym_lead=False):
     y = b.para(72, y, 222, prose(6, 1), size=9)
     y = 235
     if acronym_lead:
-        lead = "Reading facts from XBRL."
+        lead = "Reading facts from KLN."
         x = 318 + pymupdf.get_text_length(lead, fontname="hebo", fontsize=9) + 3
         b.page.insert_text((318, y + 9), lead, fontsize=9, fontname="hebo")
         b.page.insert_text((x, y + 9), "We describe how the", fontsize=9, fontname="tiro")
@@ -746,7 +746,7 @@ def test_a_line_with_an_email_address_or_a_link_is_never_a_heading():
 def test_a_bold_lead_ending_in_an_acronym_is_a_run_in_heading_not_a_whole_heading(tmp_path):
     data = parse_pdf(two_column_first_page(tmp_path / "x.pdf", acronym_lead=True), tmp_path / "pkg", "x")
     titles = [s["title"] for s in data["sections"]]
-    assert "Reading facts from XBRL" in titles and not any("We describe" in t for t in titles)
+    assert "Reading facts from KLN" in titles and not any("We describe" in t for t in titles)
 
 
 @pytest.mark.parametrize("line", ["1. Introduction", "A. Notation", "3.2. Experimental Setup", "II. Background"])

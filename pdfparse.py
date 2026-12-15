@@ -411,7 +411,7 @@ def split_runin(b):
 
 
 CONTACT = re.compile(r"\S+@\S+\.\w+|https?://")
-SENTENCE_BREAK = re.compile(r"[A-Za-z0-9)][.?!] [A-Z]")   # "... from XBRL. We": a capital or digit before the stop counts too
+SENTENCE_BREAK = re.compile(r"[A-Za-z0-9)][.?!] [A-Z]")   # "... from the KLN. We": a capital or digit before the stop counts too
 
 
 def heading_candidate(b, body):

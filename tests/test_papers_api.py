@@ -191,6 +191,22 @@ def test_arxiv_endpoint_one_result_per_id_and_failures_do_not_stop_the_rest(serv
     assert [p["id"] for p in jget(server, "/api/papers")[1]] == ["2401.00001", "2401.00004"]
 
 
+def test_adding_the_same_arxiv_id_twice_says_it_was_already_there(server, net):
+    net.reply = Reply(make_pdf(["kiln"]))
+    first = json.loads(post_arxiv(server, {"ids": ["2401.00001"]})[2])["results"][0]["added"]
+    second = json.loads(post_arxiv(server, {"ids": ["2401.00001"]})[2])["results"][0]["added"]
+    assert "duplicate" not in first and second["duplicate"] is True and second["id"] == first["id"]
+    assert all("duplicate" not in e for e in jget(server, "/api/papers")[1])   # list entries never carry it
+
+
+def test_uploading_the_same_pdf_twice_answers_200_with_the_duplicate_flag(server):
+    data = make_pdf(["glaze"])
+    status, _, body = upload(server, data)
+    assert status == 201 and "duplicate" not in json.loads(body)
+    status, _, body = upload(server, data)
+    assert status == 200 and json.loads(body)["duplicate"] is True
+
+
 @pytest.mark.parametrize("payload", [{}, {"ids": []}, {"ids": "2401.00001"}, {"ids": [f"2401.{i:05d}" for i in range(21)]},
                                      [], "x", {"id": "2401.00001"}])
 def test_arxiv_endpoint_bad_requests(server, net, payload):

@@ -1093,6 +1093,8 @@ class Handler(BaseHTTPRequestHandler):
 def paper_entry(meta):
     """What the page needs to know about one paper; notes file states only matter once it is ready."""
     entry = {k: meta.get(k) for k in ENTRY_KEYS}
+    if meta.get("duplicate"):   # set by the library on an add only, so list entries never carry it
+        entry["duplicate"] = True
     if meta.get("state") == "ready":
         spec = NOTES.get(meta["id"], {})
         files = [{"name": f, "status": note_state(f)[0]} for f in ALWAYS]
