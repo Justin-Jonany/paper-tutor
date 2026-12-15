@@ -178,6 +178,21 @@ def test_a_selection_across_two_blocks_becomes_one_quote_per_block(page, sel_srv
     assert page.locator(".atts .qt").count() == 2
 
 
+def test_new_chat_in_the_chats_tab_while_the_chat_is_new_keeps_the_typed_text_and_the_quote(page, sel_srv, watched):
+    open_pdf(page, sel_srv)
+    select(page, (1, "glaze tests"))
+    page.click("#selmenu >> text=Add to chat")
+    expect(chips(page)).to_have_count(1)
+    page.fill("#q", "a draft in progress")
+    page.click("#stab-chats")
+    expect(page.locator("#cl-new")).to_be_enabled()
+    page.click("#cl-new")
+    expect(page.locator("#q")).to_be_focused()
+    assert page.input_value("#q") == "a draft in progress"
+    expect(chips(page)).to_have_count(1)
+    assert watched == []
+
+
 def test_a_selection_across_a_page_break_becomes_one_quote_per_page(page, sel_srv, engine, watched):
     engine.script(say("ok"))
     open_pdf(page, sel_srv)

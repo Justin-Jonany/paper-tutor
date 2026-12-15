@@ -402,7 +402,7 @@ function open(id) {
 }
 
 function startNew() {
-  if (!S.paper || !S.cur) { composer.restore(drafts.get(draftKey())); $("q").focus(); return; }
+  if (!S.paper || !S.cur) { $("q").focus(); return; }   // a new chat is already open: leaving it would only wipe the box
   saveDraft();
   S.seq++;
   flash("");
