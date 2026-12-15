@@ -82,6 +82,9 @@ The fast parser is PyMuPDF (`pymupdf`, pinned), the app's first runtime dependen
 ### 2026-12-15 — Codex is no longer used
 The owner's Codex subscription ran out, so Codex is no longer used. The cross-check of the answer key on two papers was finished before that, and no further Codex runs are planned. A later second-opinion check needs another route and the owner's OK. Decided by the owner.
 
+### 2026-12-15 — The judge grades every answer
+For the dev baselines the judge (Claude Sonnet through the CLI, tools off) grades every answer of every local model, not only those the code grader cannot decide; the code grade is kept beside it as a cross-check. A 5-call pilot measured about 4,000 tokens and 6 seconds per call, so three models on the 56 dev items is about 168 calls. Decided by the owner.
+
 ## Status log
 
 - 2026-12-02: repo created (private), initial commit pushed, plan written. The three profile files, models, papers, logs and data are ignored by git.
