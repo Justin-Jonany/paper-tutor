@@ -108,16 +108,23 @@ def upright(page):
 
 
 def read_lines(page):
-    """(text lines of a page, number of characters in rotated text). Rotated text is dropped: a
-    margin stamp is noise, and a whole sideways page is flagged by process_page."""
+    """(text lines of a page, number of characters in rotated text, characters of text running
+    up and running down the page). Rotated text is dropped: a margin stamp is noise, and a whole
+    sideways page is turned upright by sideways_turn or else flagged by process_page."""
     d = page.get_text("dict", flags=pymupdf.TEXT_MEDIABOX_CLIP)
     out, rotated = [], 0
+    vertical = {"up": 0, "down": 0}
     for bi, blk in enumerate(d["blocks"]):
         if blk["type"] != 0:
             continue
         for ln in blk["lines"]:
             if abs(ln["dir"][0]) < 0.9:
-                rotated += sum(len(sp["text"].strip()) for sp in ln["spans"])
+                k = sum(len(sp["text"].strip()) for sp in ln["spans"])
+                rotated += k
+                if ln["dir"][1] <= -0.9:
+                    vertical["up"] += k
+                elif ln["dir"][1] >= 0.9:
+                    vertical["down"] += k
                 continue
             sizes, bold, ital, math_n, bad, n = Counter(), 0, 0, 0, 0, 0
             parts, lead, leading, ilead, ileading = [], [], True, [], True
@@ -163,7 +170,39 @@ def read_lines(page):
             if not ln_.lead and NUMBERING.match(ln_.ilead):
                 ln_.lead = ln_.ilead                                 # an italic numbered run-in heading
             out.append(ln_)
-    return out, rotated
+    return out, rotated, vertical
+
+
+def sideways_turn(lines, vertical):
+    """Clockwise degrees (90 or 270) that make a page's text run left to right, or 0 for an
+    ordinary page. A page is sideways when most of its text runs one way up or down the page; the
+    amount keeps a few rotated axis labels from turning a page of upright text."""
+    total = sum(l.n for l in lines) + vertical["up"] + vertical["down"]
+    for way, turn in (("up", 90), ("down", 270)):
+        if vertical[way] >= 200 and vertical[way] > .5 * total:
+            return turn
+    return 0
+
+
+def turned_page(doc, number, turn):
+    """(scratch document, its page, matrix) for a page drawn turned clockwise by `turn` degrees, so
+    that sideways text runs left to right and every query that works on upright pages (words,
+    tables, drawings, images) works on it. The matrix takes the page's own unrotated frame, the one
+    all its text and drawing queries use, to the turned page; its inverse maps boxes back."""
+    page = doc[number]
+    area = upright(page)
+    source, pno = doc, number
+    if page.rotation:                               # show_pdf_page clips a /Rotate page to its displayed shape
+        source = pymupdf.open()
+        source.insert_pdf(doc, from_page=number, to_page=number)
+        source[0].set_rotation(0)
+        pno = 0
+    w, h = area.width, area.height
+    matrix = pymupdf.Matrix(0, 1, -1, 0, h, 0) if turn == 90 else pymupdf.Matrix(0, -1, 1, 0, 0, w)
+    scratch = pymupdf.open()
+    turned = scratch.new_page(width=h, height=w)
+    turned.show_pdf_page(turned.rect, source, pno, rotate=(360 - turn) % 360, clip=area)
+    return scratch, turned, matrix
 
 
 def repeated_margins(pages_lines, heights):
@@ -454,10 +493,17 @@ class GroupRow(list):
     """A one-cell row that names the group (a side label) of the rows after it; an empty label ends the group."""
 
 
+def cell_text(text):
+    """A cell's text as it may sit in a row: ' = ' and '; ' are what a row splits on, so a header such
+    as 'B = 1' is written 'B=1' and a cell 'a; b' as 'a, b'. Otherwise the number in a key would
+    be read as a value of the row."""
+    return clean(clean(text).replace(" = ", "=").replace("; ", ", "))
+
+
 def table_text(grid):
     """Rows as '- Col = value; Col = value', grouped header cells joined with ' / '
     (the convention of ingest.py)."""
-    grid = [GroupRow([clean(r[0])]) if isinstance(r, GroupRow) else [clean(c or "") for c in r] for r in grid]
+    grid = [GroupRow([cell_text(r[0])]) if isinstance(r, GroupRow) else [cell_text(c or "") for c in r] for r in grid]
     grid = [r for r in grid if isinstance(r, GroupRow) or any(r)]
     if grid and isinstance(grid[0], GroupRow):       # nothing above it to head
         grid[0] = list(grid[0])
@@ -501,6 +547,13 @@ def table_text(grid):
     return "\n".join(lines)
 
 
+def whole_words(page, rect):
+    """The words that touch rect, whole. A clip keeps only the characters inside it, so a word that
+    starts a little left of a table's first column would lose its first letters."""
+    wide = rect + (-60, 0, 60, 0)
+    return [w for w in page.get_text("words", clip=wide) if w[2] > rect.x0 + .5 and w[0] < rect.x1 - .5]
+
+
 def side_labels(page, rect):
     """Rotated text lines in rect as (text, box): a label written sideways beside the rows it names."""
     out = []
@@ -519,7 +572,7 @@ def physical_rows(page, cells, rect, turned, least=2):
     x-ranges, turned the rotated labels of the table. A line with text in one column only is
     a label (when it is the first column) or the wrapped end of a cell. Returns None unless
     at least `least` lines hold text in two or more columns, i.e. unless the row really is several rows."""
-    words = [w for w in page.get_text("words", clip=rect)
+    words = [w for w in whole_words(page, rect)
              if rect.y0 <= (w[1] + w[3]) / 2 <= rect.y1
              and not any(t.contains(pymupdf.Point((w[0] + w[2]) / 2, (w[1] + w[3]) / 2)) for _, t in turned)]
     columns = [i for i, c in enumerate(cells) if c]
@@ -627,6 +680,48 @@ def expand_rows(grid, geometry=None):
             out += [[p[i] if len(p) == k else "" for p in parts] for i in range(k)]
         else:
             out.append([" ".join(p) for p in parts])
+    return out
+
+
+def mend_cuts(page, tb, grid):
+    """The finder reads a cell's text by character, so a column edge it puts through a word (the
+    '98' and '.2' of a number set in two runs, a long header over two columns) cuts the word between two cells.
+    A row with such a word is read again: every word goes whole to the cell that holds its centre."""
+    box = pymupdf.Rect(tb.bbox)
+    words = None
+    out = list(grid)
+    for n, row in enumerate(tb.rows):
+        cells = [(i, c) for i, c in enumerate(row.cells) if c is not None]
+        if n >= len(grid) or len(cells) < 2:
+            continue
+        rect = pymupdf.Rect(row.bbox)
+        if words is None:
+            words = whole_words(page, box)
+        mine = [w for w in words if rect.y0 <= (w[1] + w[3]) / 2 <= rect.y1]
+        lo, hi = min(c[0] for _, c in cells), max(c[2] for _, c in cells)
+        cut = any(sum(w[0] < c[2] - .5 and w[2] > c[0] + .5 for _, c in cells) >= 2 or w[0] < lo - .5 or w[2] > hi + .5
+                  for w in mine)
+        if not cut:
+            continue
+        turned = [t for _, t in side_labels(page, rect)]        # a label written sideways is not a cell's text
+        by_cell = {}
+        for w in sorted(mine, key=lambda w: (w[1] + w[3]) / 2):
+            cx, cy = (w[0] + w[2]) / 2, (w[1] + w[3]) / 2
+            if any(t.contains(pymupdf.Point(cx, cy)) for t in turned):
+                continue
+            i = min(cells, key=lambda ic: max(ic[1][0] - cx, cx - ic[1][2], 0))[0]
+            by_cell.setdefault(i, []).append(w)
+        fixed = list(out[n])
+        for i, _ in cells:
+            lines, last = [], None
+            for w in sorted(by_cell.get(i, []), key=lambda w: ((w[1] + w[3]) / 2, w[0])):
+                cy = (w[1] + w[3]) / 2
+                if last is None or cy - last > .5 * (w[3] - w[1]):
+                    lines.append([])
+                lines[-1].append(w)
+                last = cy
+            fixed[i] = "\n".join(" ".join(x[4] for x in sorted(ln, key=lambda x: x[0])) for ln in lines)
+        out[n] = fixed
     return out
 
 
@@ -739,6 +834,7 @@ def find_tables(page, lines, drawings, body):
     for tb, grid in picked:
         cells = [c for r in grid for c in r]
         filled = sum(bool(c and c.strip()) for c in cells) / len(cells)
+        grid = mend_cuts(page, tb, grid)
         head, rect = header_rows_above(page, tb, lines, body)
         out.append((rect or pymupdf.Rect(tb.bbox), table_text(head + expand_rows(grid, tall_rows(page, tb, grid))), filled < .15))
     return out
@@ -910,8 +1006,10 @@ def stack_equations(blocks, body):
     return keep
 
 
-def process_page(page, lines, ctx, rotated):
-    """Blocks of one page in reading order, and the reasons the page needs a better parser."""
+def process_page(page, lines, ctx, rotated, number=None):
+    """Blocks of one page in reading order, and the reasons the page needs a better parser.
+    number is the page's place in the document when `page` is a turned copy of it."""
+    number = page.number if number is None else number
     area = upright(page)
     W, H = area.width, area.height
     body = ctx["body"]
@@ -922,7 +1020,7 @@ def process_page(page, lines, ctx, rotated):
     tables = find_tables(page, lines, drawings, body)
     keep = [l for l in lines if not any(inter_share(pymupdf.Rect(l.x0, l.y0, l.x1, l.y1), t[0] + (-2, -2, 2, 2)) > .5
                                         for t in tables)]
-    blocks = merge_same_row(make_blocks(keep, page.number + 1))
+    blocks = merge_same_row(make_blocks(keep, number + 1))
     for b in blocks:
         b.key = f"{b.page}:{id(b)}"
     caps = {}
@@ -960,7 +1058,7 @@ def process_page(page, lines, ctx, rotated):
     special = []                                 # table and figure blocks built from regions
 
     def region_block(rect, kind, text, flags):
-        sb = Blk([line_of(rect, text)], page.number + 1)
+        sb = Blk([line_of(rect, text)], number + 1)
         sb.x0, sb.y0, sb.x1, sb.y1 = rect.x0, rect.y0, rect.x1, rect.y1
         sb.type, sb.text, sb.flags, sb.crop = kind, text, flags, rect + (-3, -3, 3, 3)
         sb.key = f"{sb.page}:{id(sb)}"
@@ -1051,13 +1149,13 @@ def process_page(page, lines, ctx, rotated):
     chars = sum(l.n for l in lines)
     if sum(l.bad for l in lines) >= max(10, .1 * chars) and chars >= 100:
         reasons.add("garbled_text")
-    out = order_blocks(blocks + special, body, page.number == 0)
+    out = order_blocks(blocks + special, body, number == 0)
     sideways = rotated >= 200 and rotated >= .3 * (chars + rotated)
     for why, hit in (("low_text", scan and chars < 100), ("rotated_text", sideways)):
         if hit:
             # The page stays visible as a picture, for a better parser to read.
             reasons.add(why)
-            sb = Blk([line_of(area, "")], page.number + 1)
+            sb = Blk([line_of(area, "")], number + 1)
             sb.x0, sb.y0, sb.x1, sb.y1 = area
             sb.type, sb.text, sb.flags, sb.crop = "figure", "", [why], area
             sb.key = f"{sb.page}:{id(sb)}"
@@ -1286,12 +1384,14 @@ def merge_lists(flat):
 
 # --- writing --------------------------------------------------------------
 
-def render_crops(doc, blocks, figures_dir):
-    """Write each figure/table crop and release the pixmap before the next one."""
+def render_crops(doc, blocks, figures_dir, back):
+    """Write each figure/table crop and release the pixmap before the next one. back maps the
+    crops of sideways pages from their reading frame to the page's own."""
     want = sorted((b for b in blocks if b.crop is not None), key=lambda b: b.page)
     for b in want:
         page = doc[b.page - 1]
-        clip = (b.crop & upright(page)) * page.rotation_matrix     # get_pixmap clips in the displayed frame
+        crop = b.crop * back[b.page - 1] if b.page - 1 in back else b.crop
+        clip = (crop & upright(page)) * page.rotation_matrix       # get_pixmap clips in the displayed frame
         if clip.is_empty:
             b.crop_path = None
             continue
@@ -1358,16 +1458,46 @@ def _parse(doc, pdf_path, out, paper_id, progress, repair):
     n = doc.page_count
     rects = [p.rect for p in doc]
     mats = [p.rotation_matrix for p in doc]
-    lines, rotated = [], []
+    lines, rotated, turns = [], [], {}
     for i in range(n):
         try:
-            ls, rot = read_lines(doc[i])
+            ls, rot, vertical = read_lines(doc[i])
         except RuntimeError:
-            ls, rot = [], 0
+            ls, rot, vertical = [], 0, {"up": 0, "down": 0}
+        turn = sideways_turn(ls, vertical)
+        if turn:
+            turns[i] = (turn, ls)
         lines.append(ls)
         rotated.append(rot)
     drop = repeated_margins(lines, [r.height for r in rects])
     lines = [[l for j, l in enumerate(ls) if j not in d] for ls, d in zip(lines, drop)]
+    heights = [r.height for r in rects]
+    back = {}                                    # sideways page -> matrix from its reading frame to its own frame
+    sideways = {}
+    for i, (turn, upright_lines) in turns.items():
+        # The text of a sideways page is read in its turned copy; the few upright lines it also
+        # holds (a caption, a page number) are carried over to the same frame.
+        try:
+            scratch, turned, matrix = turned_page(doc, i, turn)
+            tl, trot, _ = read_lines(turned)
+        except RuntimeError:
+            continue
+        sideways[i] = (tl, matrix, trot - sum(len(l.text) for l in upright_lines))
+    if sideways:
+        order = sorted(sideways)
+        tdrop = repeated_margins([sideways[i][0] for i in order], [upright(doc[i]).width for i in order])
+        for i, d in zip(order, tdrop):
+            tl, matrix, rot = sideways[i]
+            kept = [l for j, l in enumerate(tl) if j not in d]
+            for l in lines[i]:
+                r = pymupdf.Rect(l.x0, l.y0, l.x1, l.y1) * matrix
+                l.x0, l.y0, l.x1, l.y1 = r.normalize()
+                l.b += 1 << 20                   # its block number must not collide with the turned page's
+            lines[i] = kept + lines[i]
+            rotated[i] = max(0, rot)
+            back[i] = ~matrix
+            mats[i] = back[i] * mats[i]
+            heights[i] = upright(doc[i]).width
     sizes = Counter()
     for ls in lines:
         for l in ls:
@@ -1378,7 +1508,11 @@ def _parse(doc, pdf_path, out, paper_id, progress, repair):
     pages, flagged = [], {}
     for i in range(n):
         try:
-            blocks, reasons = process_page(doc[i], lines[i], ctx, rotated[i])
+            if i in back:
+                scratch, turned, _ = turned_page(doc, i, turns[i][0])
+                blocks, reasons = process_page(turned, lines[i], ctx, rotated[i], number=i)
+            else:
+                blocks, reasons = process_page(doc[i], lines[i], ctx, rotated[i])
         except RuntimeError:
             blocks, reasons = [], ["unreadable"]
         pages.append(blocks)
@@ -1406,7 +1540,7 @@ def _parse(doc, pdf_path, out, paper_id, progress, repair):
     figures.mkdir(parents=True, exist_ok=True)
     for old in figures.glob("b*.png"):
         old.unlink()
-    render_crops(doc, blocks, figures)
+    render_crops(doc, blocks, figures, back)
 
     low = sum("low_text" in r for r in flagged.values())
     garbled = sum("garbled_text" in r for r in flagged.values())

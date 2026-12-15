@@ -130,12 +130,27 @@ NUMBER = re.compile(r"^[+\-]?\d+(?:[.,]\d+)*%?$")
 MARKUP = re.compile(r"\\[a-zA-Z]+|[${}^_]")
 
 
-def row_numbers(row):
-    """The purely numeric cell words of a row's values, in order. Words that merely contain
-    digits ("A2", "v3", a footnote mark) are left out, so label formatting cannot break a match."""
-    vals = [part.split(" = ", 1)[-1] for part in re.sub(r"^- (\[[^\]]*\] )?", "", row).split("; ")]
-    toks = (t for v in vals for t in MARKUP.sub(" ", v).replace("\u2212", "-").split())
+# Marks a table sets against a number without a space: brackets, daggers and asterisks, arrows,
+# plus-minus and comparison signs (a reference writes them as LaTeX commands, which become spaces),
+# a dash between two numbers (a range), a parenthesis around a number only (not the "(i)" of a
+# label such as "402(i)"). A comma is one only when no digit follows it ("1,000" is one number).
+GLUE = re.compile(r"[\[\]{};\u2020\u2021*\u2217\u22c6\u00a7\u00b6\u00b1\u2191\u2193\u2192\u2190\u00d7\u2265\u2264\u2248~<>=]|\((?=[+\-]?\d)|(?<=\d)\)|,(?!\d)|(?<=\d)[\u2013\u2014](?=\d)")
+
+
+def number_tokens(text):
+    """The purely numeric words of a cell text, in order. Marks glued to a number are split off
+    first, the same way for the reference and the parsed text, so `[+0.298,` and `91.1\u2020` count as
+    the numbers they hold. Words that merely contain digits ("A2", "v3") are left out, so label
+    formatting cannot break a match."""
+    text = text.replace("\\%", "%").replace("\u2212", "-")
+    toks = GLUE.sub(" ", MARKUP.sub(" ", text)).split()
     return tuple(t for t in toks if NUMBER.match(t))
+
+
+def row_numbers(row):
+    """The numbers of a row's values, in order (see number_tokens)."""
+    vals = [part.split(" = ", 1)[-1] for part in re.sub(r"^- (\[[^\]]*\] )?", "", row).split("; ")]
+    return number_tokens(" ".join(vals))
 
 
 def pct(n, d):
