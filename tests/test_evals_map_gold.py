@@ -192,10 +192,15 @@ def test_latex_in_a_column_name_is_ignored_when_comparing_columns():
     assert map_gold.parse_row("- $\\alpha_{1}$ = 3.5; Site = A")[0] == ("alpha1", "3.5")
 
 
-def test_reworded_columns_match_when_they_share_half_their_words():
+def test_columns_match_when_one_names_words_are_all_in_the_other():
     assert map_gold.same_column("mean error (%)", "error (%)")                  # one inside the other
-    assert map_gold.same_column("plots per day", "plots each day")             # 2 of 3 words shared
+    assert map_gold.same_column("accuracy / error (%)", "error (%) accuracy")   # same words, other order, "/" ignored
     assert not map_gold.same_column("plots per day", "error rate")
+
+
+def test_columns_that_share_only_some_words_do_not_match():
+    assert not map_gold.same_column("train acc", "test acc")
+    assert not map_gold.same_column("plots per day", "plots each day")
 
 
 def test_a_row_matches_in_a_table_that_the_parser_read_the_other_way():

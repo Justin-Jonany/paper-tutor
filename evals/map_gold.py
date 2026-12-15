@@ -94,12 +94,12 @@ def same_value(a, b):
 
 
 def same_column(a, b):
-    """Equal, one inside the other, or sharing at least half the words of the shorter name (headers get
-    reworded and merged between the HTML and the PDF)."""
+    """Equal, or the words of one name are all in the other (headers get reworded and merged between the HTML
+    and the PDF). Sharing only some words is not enough: "train acc" and "test acc" are different columns."""
     if a == b or (a and b and (a in b or b in a)):
         return True
-    wa, wb = set(a.split()), set(b.split())
-    return bool(wa and wb) and len(wa & wb) / min(len(wa), len(wb)) >= 0.5
+    wa, wb = set(a.split()) - {"/"}, set(b.split()) - {"/"}
+    return bool(wa and wb) and (wa <= wb or wb <= wa)
 
 
 def distinctive(value):
