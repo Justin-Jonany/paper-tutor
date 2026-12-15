@@ -504,16 +504,16 @@
    "paper": "2608.12875",
    "split": "heldout",
    "category": "cross_section",
-   "question": "What Recall@1 does Gemini 3.1 Pro get on the retrieval task whose corpus has 82 documents?",
-   "answer_key": "The 82-document corpus belongs to AILAStatutes, where Gemini 3.1 Pro scores 14.5 Recall@1.",
+   "question": "For the retrieval benchmark that ships an 82-document corpus, by how many score points does Gemini 3 Flash improve under the low-effort reasoning setting?",
+   "answer_key": "The 82-document corpus belongs to AILAStatutes. With reasoning effort set to low, Gemini 3 Flash rises on it from 5.7 to 12.0, a gain of 6.3 points.",
    "required": [
     "AILAStatutes",
-    "14.5"
+    "+6.3 points (from 5.7 to 12.0)"
    ],
    "forbidden": [
-    "23.2 (best embedding on that task)",
-    "92.0 (Pro on FQuAD)",
-    "64.5 (Pro's retrieval category mean)"
+    "17.0 points (gain on a different retrieval task)",
+    "4.0 points (gain on a different retrieval task)",
+    "23.2 (best embedding on that task)"
    ],
    "gold_locations": [
     {
@@ -525,31 +525,15 @@
      "part": 1
     },
     {
-     "section_index": 52,
-     "section_title": "AILAStatutes (legal statute retrieval): where reasoning hurts.",
-     "table": null,
-     "quote": "The best embedding (Octen-8B, 23.2) outperforms Pro (14.5)",
+     "section_index": 45,
+     "section_title": "C.1 Reduced-Thinking Ablation Details",
+     "table": "Table 14",
+     "quote": "Task / Retrieval = AILAStatutes; Gemini 3 Flash / Retrieval = 5.7; Gemini 3 Flash (low) / Retrieval = 12.0; $\\Delta$ / Retrieval = +6.3",
      "role": "part",
-     "part": 2
-    },
-    {
-     "section_index": 41,
-     "section_title": "B.3 Per-Task Scores (Representative Models)",
-     "table": "Table 6",
-     "quote": "Task = AILAStatutes; Cat. = Retr; Gemini 3.1 Pro = 14.5; Gemini 3 Flash = 5.7; Qwen3.6-27B = 14.2; Octen-8B = 23.2; Qwen3-E-8B = 21.8; Best Emb. = 23.2",
-     "role": "equivalent",
-     "part": 2
-    },
-    {
-     "section_index": 42,
-     "section_title": "B.4 Full Per-Task Scores for All Models",
-     "table": "Table 11",
-     "quote": "Model = Gemini 3.1 Pro; AILA = 14.5; FQuAD = 92.0; HC3Fin = 71.0; ConsumerQA = 86.0; PubHealth = 90.0; TwtHjerne = 33.4; Mean = 64.5",
-     "role": "equivalent",
      "part": 2
     }
    ],
-   "partial_credit": "Task named without the score = partial",
+   "partial_credit": "Task named without the gain = partial",
    "cited_single": false,
    "paraphrased": false
   },

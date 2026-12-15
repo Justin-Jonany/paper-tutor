@@ -490,33 +490,25 @@
    "paper": "2610.12083",
    "split": "heldout",
    "category": "cross_section",
-   "question": "On MT-Bench at temperature 0, how large is the capability gap for Claude-Sonnet-4.6 with the chain-of-thought XML prompt, and what ceiling is it measured against?",
-   "answer_key": "The ceiling is 1 - phi/2 = 99.0% (flip rate 2.0%), and the capability gap, the ceiling minus observed accuracy of 67.9%, is 31.1 points.",
+   "question": "On the benchmark whose pairs come from the human judgment set, what order flip rate and accuracy does Claude-Sonnet-4.6 get with the chain-of-thought XML prompt at temperature 0?",
+   "answer_key": "The benchmark built from the human judgment set is MT-Bench. With the chain-of-thought XML prompt at temperature 0, Claude-Sonnet-4.6 has a flip rate of 2.0% and an accuracy of 67.9% there.",
    "required": [
-    "ceiling is 1 − φ/2, i.e. 99.0%",
-    "flip rate 2.0% and accuracy 67.9%",
-    "capability gap 31.1 points"
+    "MT-Bench",
+    "flip rate 2.0%",
+    "accuracy 67.9%"
    ],
    "forbidden": [
-    "32.1 points",
-    "97.3%",
-    "28.3 points"
+    "5.1% flip rate (the verdict-first XML prompt)",
+    "10.2% flip rate (AlpacaFarm)",
+    "67.3% accuracy (the verdict-first XML prompt)"
    ],
    "gold_locations": [
     {
-     "section_index": 7,
-     "section_title": "3.4 A Tight Upper Bound on Observable Accuracy",
+     "section_index": 56,
+     "section_title": "MT-Bench",
      "table": null,
-     "quote": "Eq. (3) simplifies to $A\\leq 1-\\varphi/2$.\n\nThe bound is tight and attained iff the judge is perfect on every decisive pair ($A_{\\text{dec}}=1$), and capability-free: no improvement in the judge’s underlying judgment can lift observable accuracy above $1-\\varphi(1-q)$ when the position flip rate is $\\varphi$. We call the residual $\\bigl(1-\\varphi(1-q)\\bigr)-A$ the capability gap",
+     "quote": "Pairwise comparisons from the human judgment set. Labels are crowd-sourced preferences.",
      "role": "part",
-     "part": 1
-    },
-    {
-     "section_index": 15,
-     "section_title": "5.1 The Position-Bias Ceiling is Tight",
-     "table": null,
-     "quote": "no judge can exceed observable accuracy $1-\\varphi/2$ on a dataset with position flip rate $\\varphi$",
-     "role": "equivalent",
      "part": 1
     },
     {
@@ -530,8 +522,7 @@
    ],
    "partial_credit": "2 of 3 required facts = partial",
    "cited_single": false,
-   "paraphrased": false,
-   "note": "Derived: ceiling = 1 - 2.0/200 = 99.0%; gap = 99.0 - 67.9 = 31.1 points."
+   "paraphrased": false
   },
   {
    "id": "2610.12083-q18",
