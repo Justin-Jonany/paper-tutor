@@ -1,6 +1,6 @@
 # paper-tutor project map
 
-paper-tutor is a local, offline research-paper reader: a PDF viewer beside a chat, several local models served by `llama-server` (llama.cpp), and cited answers checked against the paper. Personal project, private repo. Status: Phase 0: test foundation (#1), goldens (#2) and this cleanup are open PRs. The reader work is on the `reader` branch: the PDF parser (`pdfparse.py`), the paper library (`library.py`) and its server endpoints; the PDF viewer and the library screen are the next stage.
+paper-tutor is a local, offline research-paper reader: a PDF viewer beside a chat, several local models served by `llama-server` (llama.cpp), and cited answers checked against the paper. Personal project, private repo. Status: Phase 0: test foundation (#1), goldens (#2) and this cleanup are open PRs. The reader work is on the `reader` branch: the PDF parser (`pdfparse.py`), the paper library (`library.py`) and its server endpoints, and the web side: the PDF viewer, the library panel and the three-area layout.
 
 ## Where code lives
 
@@ -9,7 +9,8 @@ paper-tutor is a local, offline research-paper reader: a PDF viewer beside a cha
 - `pdfparse.py`: the fast parser (PyMuPDF, rules only): a PDF into `blocks.json` plus figure and table crops. `evals/parse_quality.py` measures it against the arXiv-HTML reference.
 - `ingest.py`: converts arXiv HTML (`papers/<id>.html`) into `papers/<id>.json`; a developer tool for the parse-quality reference, no longer read by the app.
 - `start.sh`: starts `llama-server` on a Qwen model plus `tutor.py` (through `uv`, so PyMuPDF is there) and opens the browser.
-- `web/`: the single page (`index.html`, `app.js`); `web/vendor/` is third-party code.
+- `web/`: the single page, plain HTML, CSS and ES modules with no build step. `index.html` (layout and the strict Content-Security-Policy), `style.css`, and modules by area: `app.js` (wiring), `layout.js` (three areas, dividers, collapse), `library.js` (the paper list, adding, deleting), `viewer.js` (PDF.js viewer), `chat.js` (rendering, streaming, one conversation per paper) with `composer.js` (the typing box), `util.js`. Text from papers, titles, file names and the model is only ever inserted as text or through the sanitiser.
+- `web/vendor/`: third-party code. `web/vendor/pdfjs/` is PDF.js (`pdfjs-dist`), loaded from the page's own origin with no network; `web/vendor/pdfjs/README.md` records the version, tarball URL, integrity hash and how to update it (download, check the hash, copy the same files, run `tests/test_e2e_viewer.py`).
 - `context/system.md`: the shared tutor instructions, always loaded.
 - `checks/questions.json`: a held-out question set. Do not use it in prompts or tuning.
 - `tests/`: pytest + Playwright suite on a fake engine and fixtures (`tests/fixtures/`); it needs no models, papers or personal files.
