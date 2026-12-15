@@ -310,6 +310,33 @@ def test_chats_can_be_renamed_deleted_after_a_confirm_and_searched(page, srv, en
     assert watched == []
 
 
+def test_a_title_being_typed_survives_the_list_redrawing_when_an_answer_ends(page, srv, engine, watched):
+    make_chat(srv, "Chat A")
+    make_chat(srv, "Chat B")
+    gate = threading.Event()
+    engine.script(Turn(text="alpha beta gamma delta", chunk_words=1, pause_after=2, gate=gate))
+    open_page(page, srv)
+    chats_tab(page)
+    item(page, "Chat A").locator(".copen").click()
+    ask(page, "question for A")
+    expect(page.locator(".msg.bot")).to_have_text("alpha beta")
+    item(page, "Chat B").locator(".crn").click()
+    box = page.locator(".ctitle-in")
+    expect(box).to_be_focused()
+    box.press_sequentially("brand new title")
+    for key in ["Home"] + ["ArrowRight"] * 5:
+        box.press(key)   # the caret is after "brand"
+    gate.set()   # the answer ends and the list is redrawn with the new message count
+    expect(page.locator("#stop")).to_be_disabled(timeout=15000)
+    expect(item(page, "Chat A")).to_contain_text("2 messages")
+    expect(box).to_have_value("brand new title")
+    expect(box).to_be_focused()
+    assert box.evaluate("(e) => [e.selectionStart, e.selectionEnd]") == [5, 5]
+    page.press(".ctitle-in", "Enter")
+    expect(item(page, "brand new title")).to_have_count(1)
+    assert watched == []
+
+
 def test_deleting_the_open_chat_leaves_an_empty_new_one(page, srv, engine, watched):
     engine.script(say("an answer"))
     open_page(page, srv)

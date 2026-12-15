@@ -23,6 +23,9 @@ const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 
 export function createLibrary({ onOpen, onPapers, onRemoved, onDrop }) {
   let papers = [], shown = "", selected = null, confirming = null, renaming = null, timer = 0, refreshTimer = 0, loaded = false;
+  // What is typed in the rename box is kept here: the list is redrawn on every poll while a paper is being read, and the
+  // new box must start from the typed text with the caret where it was.
+  let typed = "", fresh = false, caret = null;
 
   // ---- the list --------------------------------------------------------------
   async function refresh() {
@@ -69,7 +72,7 @@ export function createLibrary({ onOpen, onPapers, onRemoved, onDrop }) {
         h("button", { type: "button", text: "Cancel", onclick: () => { confirming = null; draw(); } })));
     } else {
       li.append(h("button", { type: "button", class: "ren", title: "Rename", "aria-label": "Rename " + (p.title || p.id),
-        onclick: () => { renaming = p.id; draw(); } }, "✎"));
+        onclick: () => { renaming = p.id; typed = p.title || ""; fresh = true; draw(); } }, "✎"));
       li.append(h("button", { type: "button", class: "del", title: "Delete from the library", "aria-label": "Delete " + (p.title || p.id),
         onclick: () => { confirming = p.id; draw(); } }, "×"));
     }
@@ -84,13 +87,18 @@ export function createLibrary({ onOpen, onPapers, onRemoved, onDrop }) {
   }
 
   function renameRow(p) {
-    const input = h("input", { type: "text", class: "rename-in", value: p.title || "", "aria-label": "Paper title", maxlength: "200" });
+    const input = h("input", { type: "text", class: "rename-in", value: typed, "aria-label": "Paper title", maxlength: "200" });
+    input.addEventListener("input", () => { typed = input.value; });
     const save = (title) => rename(p, title);
     input.addEventListener("keydown", (e) => {
       if (e.key === "Enter") { e.preventDefault(); save(input.value); }
       else if (e.key === "Escape") { e.preventDefault(); renaming = null; draw(); }
     });
-    queueMicrotask(() => { input.focus(); input.select(); });
+    queueMicrotask(() => {
+      input.focus();
+      if (fresh) { input.select(); fresh = false; }
+      else if (caret) input.setSelectionRange(...caret);
+    });
     return h("li", { class: "paper renaming", "data-id": p.id }, h("div", { class: "crename" }, input,
       h("button", { type: "button", text: "Save", onclick: () => save(input.value) }),
       p.title_custom ? h("button", { type: "button", class: "auto", text: "Use automatic title", title: p.auto_title || "", onclick: () => save("") }) : null,
@@ -115,8 +123,10 @@ export function createLibrary({ onOpen, onPapers, onRemoved, onDrop }) {
     shown = sig;
     const list = $("papers");
     const keep = document.activeElement?.closest?.("#papers li")?.dataset.id;
+    const box = document.activeElement?.classList?.contains("rename-in") ? document.activeElement : null;
+    caret = box ? [box.selectionStart, box.selectionEnd] : null;
     list.replaceChildren(...papers.map(row));
-    if (keep) list.querySelector(`li[data-id="${CSS.escape(keep)}"] button`)?.focus();
+    if (keep && renaming !== keep) list.querySelector(`li[data-id="${CSS.escape(keep)}"] button`)?.focus();
   }
 
   function select(id, userAction) {

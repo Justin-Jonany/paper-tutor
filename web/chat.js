@@ -555,7 +555,9 @@ async function run(c, body) {
   controls();
   refreshList();
   S.cur?.messages.forEach(drawState);   // the buttons of the earlier messages were off while this answer was written
-  if (S.cur?.chat.id === s.chatId) $("q").focus();
+  // Not when the reader has moved on to type somewhere else (a rename box in a list): the answer ending must not take the focus.
+  const at = document.activeElement;
+  if (S.cur?.chat.id === s.chatId && (!at || at === document.body || at.closest("#chat"))) $("q").focus();
   return true;
 }
 // Wait (briefly) for the server to close the answer a stream left, then show what it kept.

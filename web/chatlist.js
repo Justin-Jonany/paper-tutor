@@ -13,11 +13,15 @@ const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 export function initChatList() {
   let found = null;       // search results while the box has a query, else null
   let renaming = null, confirming = null, shown = "", timer = 0, seq = 0, note = "";
+  // What is being typed in the rename box lives here, not in the box: the list is redrawn while an answer streams, and the
+  // new box must start from the typed text with the caret where it was.
+  let typed = "", fresh = false, caret = null;
 
   function row(c, current) {
     const li = h("li", { class: "chat", "data-id": c.id, ...(c.id === current ? { "aria-current": "true" } : {}) });
     if (renaming === c.id) {
-      const input = h("input", { type: "text", class: "ctitle-in", value: c.title, "aria-label": "Chat title", maxlength: "200" });
+      const input = h("input", { type: "text", class: "ctitle-in", value: typed, "aria-label": "Chat title", maxlength: "200" });
+      input.addEventListener("input", () => { typed = input.value; });
       const save = () => rename(c, input.value);
       input.addEventListener("keydown", (e) => {
         if (e.key === "Enter") { e.preventDefault(); save(); }
@@ -25,7 +29,11 @@ export function initChatList() {
       });
       li.append(h("div", { class: "crename" }, input, h("button", { type: "button", text: "Save", onclick: save }),
         h("button", { type: "button", text: "Cancel", onclick: () => { renaming = null; draw(true); } })));
-      queueMicrotask(() => { input.focus(); input.select(); });
+      queueMicrotask(() => {
+        input.focus();
+        if (fresh) { input.select(); fresh = false; }
+        else if (caret) input.setSelectionRange(...caret);
+      });
       return li;
     }
     const meta = h("span", { class: "cmeta", text: `${plural(c.messages ?? 0, "message", "messages")} · ${when(c.updated)}` });
@@ -39,7 +47,7 @@ export function initChatList() {
         h("button", { type: "button", text: "Cancel", onclick: () => { confirming = null; draw(true); } })));
     } else {
       li.append(h("span", { class: "cact" },
-        h("button", { type: "button", class: "crn", title: "Rename", "aria-label": "Rename " + c.title, onclick: () => { renaming = c.id; draw(true); } }, "✎"),
+        h("button", { type: "button", class: "crn", title: "Rename", "aria-label": "Rename " + c.title, onclick: () => { renaming = c.id; typed = c.title; fresh = true; draw(true); } }, "✎"),
         h("a", { class: "cex", href: `/api/chats/${enc(c.id)}/export.md`, download: "", title: "Export as Markdown", "aria-label": "Export " + c.title }, "⇩"),
         h("button", { type: "button", class: "cdel", title: "Delete", "aria-label": "Delete " + c.title, onclick: () => { confirming = c.id; draw(true); } }, "×")));
     }
@@ -64,6 +72,8 @@ export function initChatList() {
     if (sig === shown && !force) return;
     shown = sig;
     const keep = document.activeElement?.closest?.("#cl-list li")?.dataset.id;
+    const box = document.activeElement?.classList?.contains("ctitle-in") ? document.activeElement : null;
+    caret = box ? [box.selectionStart, box.selectionEnd] : null;
     $("cl-list").replaceChildren(...list.map((c) => row(c, st.current)));
     if (keep && renaming !== keep) $("cl-list").querySelector(`li[data-id="${CSS.escape(keep)}"] button`)?.focus();
   }
