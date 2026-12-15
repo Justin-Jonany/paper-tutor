@@ -8,3 +8,4 @@ data
 .venv/
 .pytest_cache/
 test-results/
+!evals/goldens/data

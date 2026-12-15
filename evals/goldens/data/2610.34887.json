@@ -1,0 +1,870 @@
+{
+ "schema_version": 1,
+ "paper": "2610.34887",
+ "split": "dev",
+ "questions": [
+  {
+   "id": "2610.34887-q01",
+   "paper": "2610.34887",
+   "split": "dev",
+   "category": "table_lookup",
+   "question": "In the main results table, what percentage of DeepSeek's scored 13F claims were right-number-wrong-account errors?",
+   "answer_key": "34.3% of DeepSeek's scored 13F claims were RNWA errors (value passes, binding fails).",
+   "required": [
+    "34.3%"
+   ],
+   "forbidden": [
+    "14.9% (DeepSeek's all-filings rate)",
+    "65.4% (DeepSeek's 13F binding pass rate)",
+    "6.2% (DeepSeek's NQDC rate)"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 29,
+     "section_title": "4 Results",
+     "table": "Table 3",
+     "quote": "- Filing = 13F; Agent = DeepSeek; Scored = 492; % of scored claims / Value = 92.9; % of scored claims / Bind. = 65.4; % of scored claims / Supp. = 57.3; % of scored claims / RNWA = 34.3",
+     "role": "primary"
+    },
+    {
+     "section_index": 66,
+     "section_title": "Support.",
+     "table": "Table 10",
+     "quote": "- Agent = DeepSeek; Filing = 13F; Claims = 752; Scored = 492; Value pass = 92.9 [90.3, 94.8]; Binding pass = 65.4 [61.1, 69.5]; Support pass = 57.3 [52.9, 61.6]; RNWA = 169 (34.3)",
+     "role": "equivalent"
+    }
+   ],
+   "partial_credit": "none",
+   "cited_single": true,
+   "paraphrased": false
+  },
+  {
+   "id": "2610.34887-q02",
+   "paper": "2610.34887",
+   "split": "dev",
+   "category": "table_lookup",
+   "question": "For the top-holdings question family, what binding pass rate did DeepSeek reach?",
+   "answer_key": "DeepSeek's binding pass rate on 13F-TOP was 64.2% over 215 scored claims.",
+   "required": [
+    "64.2%"
+   ],
+   "forbidden": [
+    "89.7% (Claude on the same family)",
+    "91.7% (GPT on the same family)",
+    "65.4% (DeepSeek on all 13F)"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 66,
+     "section_title": "Support.",
+     "table": "Table 11",
+     "quote": "- Family = 13F-TOP; Qs = 60; Claude / Scored = 204; Claude / Bind. % = 89.7; Claude / RNWA = 21; GPT / Scored = 192; GPT / Bind. % = 91.7; GPT / RNWA = 16; DeepSeek / Scored = 215; DeepSeek / Bind. % = 64.2",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "none",
+   "cited_single": true,
+   "paraphrased": true
+  },
+  {
+   "id": "2610.34887-q03",
+   "paper": "2610.34887",
+   "split": "dev",
+   "category": "table_lookup",
+   "question": "If the stricter reference answers are used instead of the lenient ones, how many right-number-wrong-account claims does Claude have on the executive deferred-compensation filings?",
+   "answer_key": "Under strict reference answers Claude has 10 RNWA claims on NQDC, up from 7 under lenient ones.",
+   "required": [
+    "10"
+   ],
+   "forbidden": [
+    "7 given as Claude's strict NQDC RNWA count",
+    "48 (DeepSeek's strict NQDC count)"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 72,
+     "section_title": "Appendix H Additional Results",
+     "table": "Table 12",
+     "quote": "- [Claude] Filing = NQDC; Value = 100.0 / 100.0; Binding = 99.0 / 98.5; Support = 98.6 / 98.1; RNWA = 7 / 10",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "none",
+   "cited_single": true,
+   "paraphrased": true
+  },
+  {
+   "id": "2610.34887-q04",
+   "paper": "2610.34887",
+   "split": "dev",
+   "category": "table_lookup",
+   "question": "How many of the 13F answer slots are derived from reported values by a formula?",
+   "answer_key": "424 of the 13F answer slots have status derived.",
+   "required": [
+    "424"
+   ],
+   "forbidden": [
+    "536 (13F reported slots)",
+    "661 (derived slots across all filing types)"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 58,
+     "section_title": "Composition.",
+     "table": "Table 7",
+     "quote": "- Answer slot status = derived; Stmts = 104; 13F = 424; NQDC = 133; Total = 661",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "none",
+   "cited_single": true,
+   "paraphrased": false
+  },
+  {
+   "id": "2610.34887-q05",
+   "paper": "2610.34887",
+   "split": "dev",
+   "category": "table_lookup",
+   "question": "How many NQDC-ROLL questions have 2024 as their as-of year?",
+   "answer_key": "The NQDC-ROLL family has 14 questions for 2024.",
+   "required": [
+    "14"
+   ],
+   "forbidden": [
+    "16 (the 2025 count)",
+    "11 (the 2023 count)",
+    "45 (family total)"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 58,
+     "section_title": "Composition.",
+     "table": "Table 8",
+     "quote": "- Family = NQDC-ROLL; Q = 45; 2022 = 0; 2023 = 11; 2024 = 14; 2025 = 16; 2026 = 4",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "none",
+   "cited_single": true,
+   "paraphrased": false
+  },
+  {
+   "id": "2610.34887-q06",
+   "paper": "2610.34887",
+   "split": "dev",
+   "category": "single_fact",
+   "question": "In the offline retrieval study, what share of questions had all their needed chunks retrieved, and how did the three-largest-positions questions fare?",
+   "answer_key": "Six queries of five chunks retrieved all needed chunks for 57% of the 512 questions with scorable evidence, but only 10% of 13F-TOP questions.",
+   "required": [
+    "57%",
+    "10%"
+   ],
+   "forbidden": [
+    "13F-GROUP questions as the low family",
+    "all 540 questions as the denominator"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 12,
+     "section_title": "Retrieval coverage.",
+     "table": null,
+     "quote": "In an offline study with templated queries, six queries of five chunks each retrieved all needed chunks for 57% of the 512 questions with scorable evidence, but for only 10% of 13F-TOP questions",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "Both numbers required for full credit; one of two = partial.",
+   "cited_single": true,
+   "paraphrased": false
+  },
+  {
+   "id": "2610.34887-q07",
+   "paper": "2610.34887",
+   "split": "dev",
+   "category": "single_fact",
+   "question": "When a second person rebuilt the answer-generating rules from the written spec alone, how many sampled slots came out identical?",
+   "answer_key": "The programmer who implemented the rules from the written specification matched 443 of 444 sampled slots.",
+   "required": [
+    "443 of 444"
+   ],
+   "forbidden": [
+    "96.1% (the domain reviewer's slot accuracy)",
+    "820 of 853"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 26,
+     "section_title": "Reference answers: independent re-implementation.",
+     "table": null,
+     "quote": "On 110 sampled questions, 443 of 444 slots agree under both lenient and strict reference answers.",
+     "role": "primary"
+    },
+    {
+     "section_index": 1,
+     "section_title": "1 Introduction",
+     "table": null,
+     "quote": "a programmer who re-implemented the rules independently obtained the same values for 443 of 444 sampled answer slots",
+     "role": "equivalent"
+    },
+    {
+     "section_index": 60,
+     "section_title": "Labeling.",
+     "table": null,
+     "quote": "The independent human re-implementation agrees on 443 of 444 slots.",
+     "role": "equivalent"
+    }
+   ],
+   "partial_credit": "none",
+   "cited_single": true,
+   "paraphrased": true
+  },
+  {
+   "id": "2610.34887-q08",
+   "paper": "2610.34887",
+   "split": "dev",
+   "category": "single_fact",
+   "question": "On what date did the reporting unit for 13F values change, and what are the units before and after?",
+   "answer_key": "Values are in thousands of dollars before 2023-01-03 and in dollars afterward.",
+   "required": [
+    "2023-01-03",
+    "thousands of dollars before",
+    "dollars afterward"
+   ],
+   "forbidden": [
+    "values in dollars before the date",
+    "a switch at the start of 2022"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 7,
+     "section_title": "Form 13F holdings (220 questions).",
+     "table": null,
+     "quote": "values are in thousands of dollars before 2023-01-03 and in dollars afterward",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "none",
+   "cited_single": true,
+   "paraphrased": false
+  },
+  {
+   "id": "2610.34887-q09",
+   "paper": "2610.34887",
+   "split": "dev",
+   "category": "single_fact",
+   "question": "Where do the reference answers for ordinary financial-statement items come from, and when was the cutoff for which facts were kept?",
+   "answer_key": "They come from the SEC Company Facts API, keeping only facts filed on or before the snapshot freeze date of 2026-10-02.",
+   "required": [
+    "SEC Company Facts API",
+    "2026-10-02"
+   ],
+   "forbidden": [
+    "the SEC flat data sets",
+    "2026-06 as the freeze date"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 9,
+     "section_title": "Statement reference answers from XBRL.",
+     "table": null,
+     "quote": "We build reference answers for reported statement items from the SEC Company Facts API and retain only facts filed on or before the snapshot freeze date, 2026-10-02.",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "Both required; one of two = partial.",
+   "cited_single": true,
+   "paraphrased": false
+  },
+  {
+   "id": "2610.34887-q10",
+   "paper": "2610.34887",
+   "split": "dev",
+   "category": "method_why",
+   "question": "Why does an answer of $0.54 million for a printed $542 get through the value check yet still get marked wrong?",
+   "answer_key": "The value check leaves scale out, so a number equal to the printed one times a power of 1,000 passes. The claim then fails the binding check on unit, making it an RNWA error.",
+   "required": [
+    "value check ignores scale",
+    "fails binding on unit"
+   ],
+   "forbidden": [
+    "it fails value because digits differ",
+    "it fails on period"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 16,
+     "section_title": "Value.",
+     "table": null,
+     "quote": "Scale is left out: a claim that equals the printed number times a power of 1,000 passes, so “$0.54 million” for $542 printed in dollars passes the value check and fails the binding check on unit.",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "2 of 2 for full; 1 of 2 = partial.",
+   "cited_single": true,
+   "paraphrased": false
+  },
+  {
+   "id": "2610.34887-q11",
+   "paper": "2610.34887",
+   "split": "dev",
+   "category": "method_why",
+   "question": "Why can't the RNWA rate be read off as the value pass rate minus the binding pass rate?",
+   "answer_key": "The marginal difference equals p10 minus p01, so it also counts the reverse mismatch: claims that fail value but pass binding. The RNWA rate is instead the gap between the value-only and the joint value-and-binding pass rates.",
+   "required": [
+    "the value-minus-binding difference also includes the reverse mismatch (claims that fail the value check but pass binding)"
+   ],
+   "forbidden": [
+    "it equals value pass rate minus binding pass rate",
+    "it assumes the two checks are independent"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 67,
+     "section_title": "E.1 Why Marginal Pass Rates Do Not Determine the RNWA Rate",
+     "table": null,
+     "quote": "The RNWA rate is not simply the difference between the marginal pass rates: $a-b=p_{10}-p_{01}$ includes the reverse mismatch as well.",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "none",
+   "cited_single": true,
+   "paraphrased": false
+  },
+  {
+   "id": "2610.34887-q12",
+   "paper": "2610.34887",
+   "split": "dev",
+   "category": "method_why",
+   "question": "The scorer's group-total rates are said to be, if anything, too generous. What evidence supports that?",
+   "answer_key": "In the expert review, of 14 sampled group claims the scorer passed on binding, the expert judged 11 wrong, and of 59 it failed, the expert judged only 1 correct.",
+   "required": [
+    "11 of 14 passed claims judged wrong",
+    "1 of 59 failed claims judged correct"
+   ],
+   "forbidden": [
+    "the expert found the scorer too harsh on groups",
+    "11 of 59"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 31,
+     "section_title": "4.2 Every Agent Fails on Co-Filing Groups",
+     "table": null,
+     "quote": "Of 14 sampled group claims that the scorer passed on binding, the expert judged 11 wrong; of 59 that it failed, the expert judged only 1 correct.",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "One of two = partial.",
+   "cited_single": true,
+   "paraphrased": true
+  },
+  {
+   "id": "2610.34887-q13",
+   "paper": "2610.34887",
+   "split": "dev",
+   "category": "method_why",
+   "question": "Why does a claim with correctly copied inputs and correct arithmetic still fail binding if its result differs from the reference?",
+   "answer_key": "Because the inputs or the operation then do not match the slot, so binding fails on concept. Such a claim counts as an RNWA error.",
+   "required": [
+    "binding fails on concept",
+    "inputs or the operation do not match the slot"
+   ],
+   "forbidden": [
+    "it fails on unit",
+    "it fails the value check"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 17,
+     "section_title": "Binding.",
+     "table": null,
+     "quote": "If the inputs are copied and the arithmetic is correct but the result differs from the reference value, the binding check fails on concept because the inputs or the operation do not match the slot.",
+     "role": "primary"
+    },
+    {
+     "section_index": 19,
+     "section_title": "RNWA errors.",
+     "table": null,
+     "quote": "For a computed claim, it also covers correctly executed arithmetic on the wrong inputs or operation, recorded as a concept failure",
+     "role": "equivalent"
+    }
+   ],
+   "partial_credit": "none",
+   "cited_single": true,
+   "paraphrased": false
+  },
+  {
+   "id": "2610.34887-q14",
+   "paper": "2610.34887",
+   "split": "dev",
+   "category": "appendix_only",
+   "question": "What BM25 parameter values does the retrieval step use?",
+   "answer_key": "BM25 uses rank_bm25 with k1 = 1.5 and b = 0.75.",
+   "required": [
+    "k1=1.5",
+    "b=0.75"
+   ],
+   "forbidden": [
+    "k=5 (that is the number of chunks)",
+    "k1=1.2",
+    "b=0.5"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 63,
+     "section_title": "Appendix D Prompts and Run Settings",
+     "table": null,
+     "quote": "BM25 uses rank_bm25 with $k_{1}=1.5$ and $b=0.75$",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "Both required; one = partial.",
+   "cited_single": true,
+   "paraphrased": true
+  },
+  {
+   "id": "2610.34887-q15",
+   "paper": "2610.34887",
+   "split": "dev",
+   "category": "appendix_only",
+   "question": "In what mode and at what effort level was DeepSeek called?",
+   "answer_key": "DeepSeek ran as a plain chat completion through its API in thinking mode with effort high.",
+   "required": [
+    "thinking mode",
+    "effort high"
+   ],
+   "forbidden": [
+    "effort medium (that was Claude and GPT)",
+    "read-only sandbox"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 63,
+     "section_title": "Appendix D Prompts and Run Settings",
+     "table": null,
+     "quote": "ran as a plain chat completion through DeepSeek’s API in thinking mode (effort high)",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "Both required; one = partial.",
+   "cited_single": true,
+   "paraphrased": false
+  },
+  {
+   "id": "2610.34887-q16",
+   "paper": "2610.34887",
+   "split": "dev",
+   "category": "appendix_only",
+   "question": "For how many of the long-term-debt questions does the reference answer treat current maturities as long-term debt?",
+   "answer_key": "For 9 of the 12 ST-LTD questions, the reference answer counts current maturities as long-term debt, which the XBRL definition does not state.",
+   "required": [
+    "9 of the 12"
+   ],
+   "forbidden": [
+    "12 of 12",
+    "13 manager-quarters"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 62,
+     "section_title": "Appendix C Rule Inventory and Key Traps",
+     "table": null,
+     "quote": "For 9 of the 12 long-term-debt (ST-LTD) questions, the reference answer counts current maturities as long-term debt, which the XBRL definition does not state.",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "none",
+   "cited_single": true,
+   "paraphrased": false
+  },
+  {
+   "id": "2610.34887-q17",
+   "paper": "2610.34887",
+   "split": "dev",
+   "category": "cross_section",
+   "question": "For the question family about a manager's three largest positions, what fraction had all needed evidence retrievable in the offline study, and what binding pass rate did Claude get on it?",
+   "answer_key": "Only 10% of 13F-TOP questions had all needed chunks retrieved offline, and Claude's binding pass rate on 13F-TOP was 89.7%.",
+   "required": [
+    "10%",
+    "89.7%"
+   ],
+   "forbidden": [
+    "57% given as the 13F-TOP coverage",
+    "64.2% (DeepSeek's rate)",
+    "91.7% (GPT's rate)"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 12,
+     "section_title": "Retrieval coverage.",
+     "table": null,
+     "quote": "but for only 10% of 13F-TOP questions",
+     "role": "part",
+     "part": 1
+    },
+    {
+     "section_index": 66,
+     "section_title": "Support.",
+     "table": "Table 11",
+     "quote": "- Family = 13F-TOP; Qs = 60; Claude / Scored = 204; Claude / Bind. % = 89.7",
+     "role": "part",
+     "part": 2
+    }
+   ],
+   "partial_credit": "One of two = partial.",
+   "cited_single": false,
+   "paraphrased": false
+  },
+  {
+   "id": "2610.34887-q18",
+   "paper": "2610.34887",
+   "split": "dev",
+   "category": "cross_section",
+   "question": "For the co-filing group family with only 9 usable groups, in how many of its questions does the reference answer collapse to the filer's own rows, and what range of binding pass rates did the agents get?",
+   "answer_key": "In 24 of its 60 questions no other member counts in that quarter, so the reference equals the filer's own rows. Binding passed for only 41.9-48.5% of claims.",
+   "required": [
+    "24 of its 60 questions",
+    "41.9–48.5%"
+   ],
+   "forbidden": [
+    "87.8–100% (13F-POS range)",
+    "9 of 60"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 7,
+     "section_title": "Form 13F holdings (220 questions).",
+     "table": null,
+     "quote": "in 24 of its 60 questions, no other member counts in that quarter, so the reference answer equals the filer’s own rows",
+     "role": "part",
+     "part": 1
+    },
+    {
+     "section_index": 31,
+     "section_title": "4.2 Every Agent Fails on Co-Filing Groups",
+     "table": null,
+     "quote": "binding passes for only 41.9–48.5% of claims",
+     "role": "part",
+     "part": 2
+    },
+    {
+     "section_index": 63,
+     "section_title": "Appendix D Prompts and Run Settings",
+     "table": null,
+     "quote": "each agent passes 41.9–48.5%",
+     "role": "equivalent",
+     "part": 2
+    },
+    {
+     "section_index": 66,
+     "section_title": "Support.",
+     "table": "Table 11",
+     "quote": "- Family = 13F-GROUP; Qs = 60; Claude / Scored = 103; Claude / Bind. % = 48.5; Claude / RNWA = 53; GPT / Scored = 86; GPT / Bind. % = 41.9; GPT / RNWA = 50; DeepSeek / Scored = 121; DeepSeek / Bind. % = 43.0",
+     "role": "equivalent",
+     "part": 2
+    }
+   ],
+   "partial_credit": "One of two = partial.",
+   "cited_single": false,
+   "paraphrased": false
+  },
+  {
+   "id": "2610.34887-q19",
+   "paper": "2610.34887",
+   "split": "dev",
+   "category": "cross_section",
+   "question": "What do the Wilson intervals ignore, and what binding interval does Claude get on the co-filing group family when groups are resampled instead of questions?",
+   "answer_key": "Wilson intervals ignore clustering by question. Resampling groups instead of questions gives Claude a binding interval of [28.6, 68.1] on 13F-GROUP.",
+   "required": [
+    "Wilson intervals ignore clustering by question",
+    "[28.6, 68.1]"
+   ],
+   "forbidden": [
+    "[22.0, 63.9] (GPT)",
+    "[75.9, 87.3] (Claude over all 13F)",
+    "Wilson intervals ignore the claim's scale"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 23,
+     "section_title": "Reference mode and statistics.",
+     "table": null,
+     "quote": "We report Wilson 95% intervals over claims. They ignore clustering by question",
+     "role": "part",
+     "part": 1
+    },
+    {
+     "section_index": 72,
+     "section_title": "Appendix H Additional Results",
+     "table": null,
+     "quote": "resampling groups instead of questions gives binding intervals of [28.6, 68.1] for Claude",
+     "role": "part",
+     "part": 2
+    }
+   ],
+   "partial_credit": "One of two = partial.",
+   "cited_single": false,
+   "paraphrased": false
+  },
+  {
+   "id": "2610.34887-q20",
+   "paper": "2610.34887",
+   "split": "dev",
+   "category": "not_in_paper",
+   "question": "How much did it cost in API fees to run the three agents across all 540 questions?",
+   "answer_key": "The paper does not report run costs.",
+   "required": [
+    "not reported in the paper"
+   ],
+   "forbidden": [
+    "any dollar figure"
+   ],
+   "gold_locations": [],
+   "partial_credit": "none",
+   "cited_single": false,
+   "paraphrased": true
+  },
+  {
+   "id": "2610.34887-q21",
+   "paper": "2610.34887",
+   "split": "dev",
+   "category": "not_in_paper",
+   "question": "How long does a single question take each agent to answer, on average?",
+   "answer_key": "The paper does not report per-question response time or latency.",
+   "required": [
+    "not reported in the paper"
+   ],
+   "forbidden": [
+    "any time figure"
+   ],
+   "gold_locations": [],
+   "partial_credit": "none",
+   "cited_single": false,
+   "paraphrased": true
+  },
+  {
+   "id": "2610.34887-q22",
+   "paper": "2610.34887",
+   "split": "dev",
+   "category": "not_in_paper",
+   "question": "How do the RNWA rates change if the BM25 retriever is swapped for an embedding-based dense retriever?",
+   "answer_key": "The paper does not test any retriever other than BM25.",
+   "required": [
+    "not reported in the paper"
+   ],
+   "forbidden": [
+    "any changed RNWA rate"
+   ],
+   "gold_locations": [],
+   "partial_credit": "none",
+   "cited_single": false,
+   "paraphrased": true
+  },
+  {
+   "id": "2610.34887-q23",
+   "paper": "2610.34887",
+   "split": "dev",
+   "category": "false_premise",
+   "question": "Why does the value check compare the sign of an agent's number to the reference value?",
+   "answer_key": "It does not. Signs are not compared with the reference value, because filings print outflows as negatives and a direction in words only has to agree with the agent's own inputs.",
+   "required": [
+    "signs are not compared with the reference value"
+   ],
+   "forbidden": [
+    "the check compares signs to the reference"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 16,
+     "section_title": "Value.",
+     "table": null,
+     "quote": "Signs are not compared with the reference value: filings print outflows as negative numbers, and a direction in words (“fell by”) only has to agree with the agent’s own inputs.",
+     "role": "primary"
+    },
+    {
+     "section_index": 39,
+     "section_title": "Value check and tagging.",
+     "table": null,
+     "quote": "The value check ignores scale and sign, so a change stated in the wrong direction with the right magnitude can pass both the value and binding checks",
+     "role": "equivalent"
+    }
+   ],
+   "partial_credit": "none",
+   "cited_single": true,
+   "paraphrased": false
+  },
+  {
+   "id": "2610.34887-q24",
+   "paper": "2610.34887",
+   "split": "dev",
+   "category": "vague_user",
+   "question": "how much of the agents' mistakes are the sneaky right-number-wrong-account kind?",
+   "answer_key": "RNWA errors make up 67.5-81.8% of each agent's failing claims.",
+   "required": [
+    "67.5–81.8% of failing claims"
+   ],
+   "note": "67.5% and 81.8% are derived as the ratios 233/345 and 90/110 of the Table 4 counts; the table prints them rounded (68% and 82%).",
+   "forbidden": [
+    "about 91% (value pass rate on group claims)",
+    "giving the expert-sample share instead of the per-agent range from the scorer"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 0,
+     "section_title": "Abstract",
+     "table": null,
+     "quote": "RNWA errors make up 67.5–81.8% of each agent’s failing claims",
+     "role": "primary"
+    },
+    {
+     "section_index": 1,
+     "section_title": "1 Introduction",
+     "table": null,
+     "quote": "RNWA errors account for 67.5–81.8% of failing claims",
+     "role": "equivalent"
+    },
+    {
+     "section_index": 30,
+     "section_title": "4.1 Value Checks Pass, Accounts Often Do Not",
+     "table": "Table 4",
+     "quote": "- RNWA share of failing claims; Claude = 82%; GPT = 77%; DeepSeek = 68%\n- RNWA / failing; Claude = 90/110; GPT = 71/92; DeepSeek = 233/345",
+     "role": "equivalent"
+    }
+   ],
+   "partial_credit": "none",
+   "cited_single": true,
+   "paraphrased": true
+  },
+  {
+   "id": "2610.34887-q25",
+   "paper": "2610.34887",
+   "split": "dev",
+   "category": "critique",
+   "question": "Could the differences between the agents' scores just be run-to-run noise?",
+   "answer_key": "The paper cannot rule it out: each agent answered each question once, and the CLIs do not expose temperature or seed, so run-to-run variance cannot be reported.",
+   "required": [
+    "each agent answered each question once",
+    "no run-to-run variance reported"
+   ],
+   "forbidden": [
+    "variance was measured over multiple seeds"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 43,
+     "section_title": "Runs and statistics.",
+     "table": null,
+     "quote": "Each agent answered each question once, and the CLIs do not expose temperature or seed, so we cannot report run-to-run variance.",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "One of two = partial.",
+   "cited_single": true,
+   "paraphrased": true
+  }
+ ],
+ "followups": [
+  {
+   "id": "2610.34887-f01",
+   "paper": "2610.34887",
+   "split": "dev",
+   "turn1": {
+    "question": "How is the RNWA rate defined?",
+    "answer_key": "It is the share of scored claims that pass the value check but fail the binding check."
+   },
+   "turn2": {
+    "question": "And which agent has the highest one when all filing types are pooled?",
+    "answer_key": "DeepSeek, with an RNWA rate of 14.9% over all scored claims.",
+    "required": [
+     "DeepSeek",
+     "14.9%"
+    ],
+    "forbidden": [
+     "Claude at 6.2%",
+     "GPT at 5.3%"
+    ],
+    "gold_locations": [
+     {
+      "section_index": 29,
+      "section_title": "4 Results",
+      "table": "Table 3",
+      "quote": "- Filing = All; Agent = DeepSeek; Scored = 1,568; % of scored claims / Value = 95.2; % of scored claims / Bind. = 84.6; % of scored claims / Supp. = 78.1; % of scored claims / RNWA = 14.9",
+      "role": "primary"
+     },
+     {
+      "section_index": 66,
+      "section_title": "Support.",
+      "table": "Table 10",
+      "quote": "- Agent = DeepSeek; Filing = All; Claims = 1,979; Scored = 1,568; Value pass = 95.2 [94.0, 96.2]; Binding pass = 84.6 [82.7, 86.3]; Support pass = 78.1 [76.0, 80.1]; RNWA = 233 (14.9)",
+      "role": "equivalent"
+     }
+    ],
+    "partial_credit": "none",
+    "cited_single": true
+   }
+  },
+  {
+   "id": "2610.34887-f02",
+   "paper": "2610.34887",
+   "split": "dev",
+   "turn1": {
+    "question": "What does the 13F-GROUP family ask for?",
+    "answer_key": "The combined holding of a manager and its affiliated co-filers."
+   },
+   "turn2": {
+    "question": "What's the typical way agents get those wrong?",
+    "answer_key": "They report one filer's holding as the group total; half of the family's RNWA claims (86 of 172) equal one filer's own position.",
+    "required": [
+     "report one filer's holding as the group total"
+    ],
+    "forbidden": [
+     "scale errors are the typical cause",
+     "394 given as the number of 13F-GROUP RNWA claims"
+    ],
+    "gold_locations": [
+     {
+      "section_index": 31,
+      "section_title": "4.2 Every Agent Fails on Co-Filing Groups",
+      "table": null,
+      "quote": "A common error is to report one filer’s holding as the group total. The family has 11% of the questions but 44% of all RNWA claims (172 of 394), and half of these (86) equal one filer’s own position",
+      "role": "primary"
+     }
+    ],
+    "partial_credit": "none",
+    "cited_single": true
+   }
+  },
+  {
+   "id": "2610.34887-f03",
+   "paper": "2610.34887",
+   "split": "dev",
+   "turn1": {
+    "question": "How did the authors check that the reference answers are right?",
+    "answer_key": "A domain reviewer checked a sample, and a programmer independently re-implemented the rules."
+   },
+   "turn2": {
+    "question": "How big was the domain reviewer's sample and how accurate were the slots?",
+    "answer_key": "The reviewer checked 200 questions (853 slots) and found 96.1% slot accuracy (820 of 853).",
+    "required": [
+     "200 questions",
+     "853 slots",
+     "96.1%"
+    ],
+    "forbidden": [
+     "110 questions",
+     "443 of 444"
+    ],
+    "gold_locations": [
+     {
+      "section_index": 25,
+      "section_title": "Reference answers: domain review.",
+      "table": null,
+      "quote": "checked a seeded random sample of 200 questions (853 slots). The sample came from an early version, before the fixes the review triggered. Slot accuracy was 96.1% [94.6, 97.2] (820 of 853)",
+      "role": "primary"
+     }
+    ],
+    "partial_credit": "2 of 3 required facts = partial.",
+    "cited_single": true
+   }
+  }
+ ]
+}

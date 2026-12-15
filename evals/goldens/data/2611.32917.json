@@ -1,0 +1,863 @@
+{
+ "schema_version": 1,
+ "paper": "2611.32917",
+ "split": "dev",
+ "questions": [
+  {
+   "id": "2611.32917-q01",
+   "paper": "2611.32917",
+   "split": "dev",
+   "category": "table_lookup",
+   "question": "In the reranker comparison where the query joins the original question with the sub-query, how many milliseconds of latency did monoT5 take?",
+   "answer_key": "monoT5 took 695 ms in that setting.",
+   "required": [
+    "695 ms"
+   ],
+   "forbidden": [
+    "397 ms (the sub-query-only setting)",
+    "8,236 ms (Qwen3-Reranker-4B)"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 2,
+     "section_title": "2. Proposed Approach",
+     "table": "Table 1",
+     "quote": "Reranker = monoT5; Gold / R@5 / Lead = 27.6; Gold / R@5 / Overlap = 27.8; Gold / R@10 / Lead = 33.6; Gold / R@10 / Overlap = 33.5; Evidence / R@5 / Lead = 23.1; Evidence / R@5 / Overlap = 23.1; Evidence / R@10 / Lead = 29.8; Evidence / R@10 / Overlap = 30.1; Latency / (ms) $\\downarrow$ = 695",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "none",
+   "cited_single": true,
+   "paraphrased": false
+  },
+  {
+   "id": "2611.32917-q02",
+   "paper": "2611.32917",
+   "split": "dev",
+   "category": "table_lookup",
+   "question": "With the original question plus sub-query as the query and overlap-selected passages, what Gold Recall@10 did gpt-oss-120b reach?",
+   "answer_key": "gpt-oss-120b reached a Gold Recall@10 of 46.0 under that setting.",
+   "required": [
+    "46.0"
+   ],
+   "forbidden": [
+    "42.8 (sub-query-only setting)",
+    "45.9 (Lead passages)"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 2,
+     "section_title": "2. Proposed Approach",
+     "table": "Table 1",
+     "quote": "Reranker = gpt-oss-120b; Gold / R@5 / Lead = 42.6; Gold / R@5 / Overlap = 43.3; Gold / R@10 / Lead = 45.9; Gold / R@10 / Overlap = 46.0",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "none",
+   "cited_single": true,
+   "paraphrased": false
+  },
+  {
+   "id": "2611.32917-q03",
+   "paper": "2611.32917",
+   "split": "dev",
+   "category": "table_lookup",
+   "question": "With SOARS added, how many documents per sub-query did Haiku 4.5 read in full on WebShaper?",
+   "answer_key": "Haiku 4.5 with SOARS read 11.6 documents per sub-query on WebShaper, a significant increase.",
+   "required": [
+    "11.6"
+   ],
+   "forbidden": [
+    "8.8 (Haiku 4.5 baseline)",
+    "10.2 (BrowseComp-Plus value)"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 2,
+     "section_title": "2. Proposed Approach",
+     "table": "Table 2",
+     "quote": "WebShaper ( Tao et al., 2026 ) / Recall / Behavior = 31.2 †; WebShaper ( Tao et al., 2026 ) / Docs Read $\\uparrow$ = 11.6",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "none",
+   "cited_single": true,
+   "paraphrased": false
+  },
+  {
+   "id": "2611.32917-q04",
+   "paper": "2611.32917",
+   "split": "dev",
+   "category": "table_lookup",
+   "question": "What calibration error did the plain Gemini 2.5 Pro agent (no reranking) have on BrowseComp-Plus?",
+   "answer_key": "Gemini 2.5 Pro without SOARS had a BrowseComp-Plus calibration error of 36.5.",
+   "required": [
+    "36.5"
+   ],
+   "forbidden": [
+    "30.1 (its calibration error with SOARS, and also its baseline accuracy)",
+    "30.7 (WebShaper value)"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 2,
+     "section_title": "2. Proposed Approach",
+     "table": "Table 2",
+     "quote": "LLM = Gemini 2.5 Pro; BrowseComp-Plus ( Chen et al., 2026b ) / Answer Quality / Acc. = 30.1; BrowseComp-Plus ( Chen et al., 2026b ) / Answer Quality / Calib. $\\downarrow$ = 36.5",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "none",
+   "cited_single": true,
+   "paraphrased": true
+  },
+  {
+   "id": "2611.32917-q05",
+   "paper": "2611.32917",
+   "split": "dev",
+   "category": "table_lookup",
+   "question": "For Gemini 2.5 Flash with SOARS on BrowseComp-Plus, what was the previewed recall of evidence documents?",
+   "answer_key": "Gemini 2.5 Flash with SOARS had a previewed evidence recall of 51.5 on BrowseComp-Plus.",
+   "required": [
+    "51.5"
+   ],
+   "forbidden": [
+    "55.7 (previewed gold recall)",
+    "34.6 (baseline previewed evidence recall)"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 2,
+     "section_title": "2. Proposed Approach",
+     "table": "Table 2",
+     "quote": "BrowseComp-Plus ( Chen et al., 2026b ) / Previewed / Gold = 55.7 †; BrowseComp-Plus ( Chen et al., 2026b ) / Previewed / Evi. = 51.5",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "none",
+   "cited_single": true,
+   "paraphrased": false
+  },
+  {
+   "id": "2611.32917-q06",
+   "paper": "2611.32917",
+   "split": "dev",
+   "category": "single_fact",
+   "question": "How large is the BrowseComp-Plus benchmark, in questions and documents?",
+   "answer_key": "BrowseComp-Plus has 830 complex questions and approximately 100K documents.",
+   "required": [
+    "830 questions",
+    "approximately 100K documents"
+   ],
+   "forbidden": [
+    "200 questions (the WebShaper sample)",
+    "approximately 1M documents (the WebShaper corpus)"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 3,
+     "section_title": "3.1.1. Datasets",
+     "table": null,
+     "quote": "BrowseComp-Plus (Chen et al., 2026b) contains 830 complex questions and approximately 100K documents",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "2 of 2 required facts needed; 1 of 2 = partial",
+   "cited_single": true,
+   "paraphrased": false
+  },
+  {
+   "id": "2611.32917-q07",
+   "paper": "2611.32917",
+   "split": "dev",
+   "category": "single_fact",
+   "question": "What does the reranker model used in SOARS cost to run?",
+   "answer_key": "Jev costs $0.042 per million input tokens, and its output is free.",
+   "required": [
+    "$0.042 per million input tokens",
+    "free output"
+   ],
+   "forbidden": [
+    "Any per-output-token charge"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 6,
+     "section_title": "3.1.4. Implementation Details",
+     "table": null,
+     "quote": "Jev costs $0.042 per million input tokens, with free output",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "2 of 2 required facts needed; 1 of 2 = partial",
+   "cited_single": true,
+   "paraphrased": false
+  },
+  {
+   "id": "2611.32917-q08",
+   "paper": "2611.32917",
+   "split": "dev",
+   "category": "single_fact",
+   "question": "In the main agent experiments, how many first-stage candidates does SOARS rerank at each search, and how many tokens long is each document passage?",
+   "answer_key": "SOARS reranks the top k=100 BM25 candidates at each search, using document titles and query-relevant passages of m=128 tokens.",
+   "required": [
+    "100",
+    "128 tokens"
+   ],
+   "forbidden": [
+    "50 (the number of questions in the RQ1 study)",
+    "1,044"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 6,
+     "section_title": "3.1.4. Implementation Details",
+     "table": null,
+     "quote": "reranking the top $k=100$ BM25 candidates at each search using document titles and query-relevant passages of $m=128$ tokens",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "2 of 2 required facts needed; 1 of 2 = partial",
+   "cited_single": true,
+   "paraphrased": false
+  },
+  {
+   "id": "2611.32917-q09",
+   "paper": "2611.32917",
+   "split": "dev",
+   "category": "single_fact",
+   "question": "What per-query time limit and reasoning effort were the LLM agents run with?",
+   "answer_key": "Each backbone ran at medium reasoning effort under a 300-second per-query budget.",
+   "required": [
+    "300-second per-query budget",
+    "medium reasoning effort"
+   ],
+   "forbidden": [
+    "High reasoning effort",
+    "a 113-second or 84-second limit (those are measured latencies)"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 6,
+     "section_title": "3.1.4. Implementation Details",
+     "table": null,
+     "quote": "Each backbone runs at medium reasoning effort under a 300-second per-query budget",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "2 of 2 required facts needed; 1 of 2 = partial",
+   "cited_single": true,
+   "paraphrased": true
+  },
+  {
+   "id": "2611.32917-q10",
+   "paper": "2611.32917",
+   "split": "dev",
+   "category": "method_why",
+   "question": "Why does SOARS score documents against the question and sub-query together rather than just the sub-query the agent wrote?",
+   "answer_key": "A sub-query only captures a local information need, so matching on it alone may overlook constraints in the original question. Composing the two accounts for both local relevance and global constraints.",
+   "required": [
+    "the sub-query captures only a local information need",
+    "matching it alone may overlook constraints in the original question"
+   ],
+   "forbidden": [
+    "The original question is added to make the input longer for the reranker",
+    "The original question is used for passage selection"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 2,
+     "section_title": "2. Proposed Approach",
+     "table": null,
+     "quote": "Since an agent-generated sub-query $q_{t}$ captures a local information need, matching it alone may overlook constraints in the original question $Q$.",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "2 of 2 required facts = full; 1 of 2 = partial",
+   "cited_single": true,
+   "paraphrased": true
+  },
+  {
+   "id": "2611.32917-q11",
+   "paper": "2611.32917",
+   "split": "dev",
+   "category": "method_why",
+   "question": "Why doesn't SOARS just hand the reranker the first stretch of each document?",
+   "answer_key": "Leading tokens may miss evidence deeper in a document. So SOARS picks a span of m tokens starting at the earliest occurrence of a non-stopword term from the agent's sub-query.",
+   "required": [
+    "leading tokens may miss evidence deeper in the document",
+    "the passage starts at the earliest occurrence of a non-stopword sub-query term"
+   ],
+   "forbidden": [
+    "The passage is chosen using the original question rather than the sub-query",
+    "The passage is the last m tokens of the document"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 2,
+     "section_title": "2. Proposed Approach",
+     "table": null,
+     "quote": "Rather than selecting the leading tokens, which may miss evidence deeper in the document, we select the span $w$ of $m$ tokens starting at the earliest occurrence of a non-stopword term from the agent-generated sub-query",
+     "role": "primary"
+    },
+    {
+     "section_index": 7,
+     "section_title": "3.2.1. RQ1: Retrieval Effectiveness",
+     "table": null,
+     "quote": "using either the leading tokens (Lead) or a passage starting at the earliest occurrence of a non-stopword sub-query term (Overlap), capturing evidence deeper in documents",
+     "role": "equivalent"
+    }
+   ],
+   "partial_credit": "2 of 2 required facts = full; 1 of 2 = partial",
+   "cited_single": true,
+   "paraphrased": true
+  },
+  {
+   "id": "2611.32917-q12",
+   "paper": "2611.32917",
+   "split": "dev",
+   "category": "method_why",
+   "question": "The reranker can output a most-likely relevance grade. Why does SOARS instead sort by something computed from the whole probability distribution?",
+   "answer_key": "Using the full distribution rather than the most likely level provides a graded ranking signal. Scoring everything in a single call also keeps the per-search overhead low.",
+   "required": [
+    "the full distribution gives a graded ranking signal"
+   ],
+   "forbidden": [
+    "Ranking by the most likely level is more accurate",
+    "The distribution is used to train the reranker"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 2,
+     "section_title": "2. Proposed Approach",
+     "table": null,
+     "quote": "Using the full distribution rather than the most likely level provides a graded ranking signal, while single-call scoring keeps the per-search overhead low.",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "none",
+   "cited_single": true,
+   "paraphrased": true
+  },
+  {
+   "id": "2611.32917-q13",
+   "paper": "2611.32917",
+   "split": "dev",
+   "category": "method_why",
+   "question": "What shortcomings of existing agent rerankers is this work trying to fix?",
+   "answer_key": "Existing rerankers run at every search call and add latency without substantially reducing the number of searches. They also rank only by the agent's sub-query, ignoring the original question's global need, and rely on initial document tokens that may omit relevant evidence.",
+   "required": [
+    "added latency without substantially fewer searches",
+    "ranking only by agent-generated sub-queries and ignoring the original question",
+    "reliance on initial document tokens that may omit relevant evidence"
+   ],
+   "forbidden": [
+    "They lack calibrated scores",
+    "They require training on agent trajectories"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 1,
+     "section_title": "1. Introduction",
+     "table": null,
+     "quote": "is often invoked at every search call along the trajectory, adding latency without substantially reducing the number of searches. Moreover, existing approaches typically rank candidates solely based on agent-generated sub-queries, overlooking the original question’s global information need, and rely on initial document tokens that may omit relevant evidence.",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "3 of 3 = full; 2 of 3 = partial",
+   "cited_single": true,
+   "paraphrased": true
+  },
+  {
+   "id": "2611.32917-q14",
+   "paper": "2611.32917",
+   "split": "dev",
+   "category": "method_why",
+   "question": "The retriever is unchanged, so where do the answer-accuracy gains from SOARS actually come from?",
+   "answer_key": "SOARS improves accuracy by promoting already-retrieved evidence into the documents that agents preview, read, and cite. Surfaced recall stays similar while previewed and behavior recall rise.",
+   "required": [
+    "promotes already-retrieved evidence into the documents agents preview, read, and cite"
+   ],
+   "forbidden": [
+    "SOARS retrieves new documents the first-stage retriever missed",
+    "Surfaced recall rises sharply"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 8,
+     "section_title": "3.2.2. RQ2: Agent Effectiveness",
+     "table": null,
+     "quote": "These findings suggest that SOARS improves answer accuracy by promoting already-retrieved evidence into the documents agents preview, read, and cite.",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "none",
+   "cited_single": true,
+   "paraphrased": true
+  },
+  {
+   "id": "2611.32917-q15",
+   "paper": "2611.32917",
+   "split": "dev",
+   "category": "method_why",
+   "question": "Each search now includes an extra reranking call, so how can the total time per query still go down?",
+   "answer_key": "Fewer search calls offset the reranker's modest overhead, yielding a net latency reduction.",
+   "required": [
+    "fewer search calls offset the reranker's modest overhead"
+   ],
+   "forbidden": [
+    "The reranker runs in parallel with the agent",
+    "The reranker is faster than the first-stage retriever"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 9,
+     "section_title": "3.2.3. RQ3: Agent Efficiency",
+     "table": null,
+     "quote": "Fewer search calls offset the reranker’s modest overhead, yielding a net latency reduction.",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "none",
+   "cited_single": true,
+   "paraphrased": true
+  },
+  {
+   "id": "2611.32917-q16",
+   "paper": "2611.32917",
+   "split": "dev",
+   "category": "method_why",
+   "question": "Why build the reranking step on a System One model instead of a generative LLM?",
+   "answer_key": "System One models produce structured, calibrated decisions in a single forward pass, which makes inference fast and cost-efficient. This matters because retrieval and reranking occur repeatedly in deep search.",
+   "required": [
+    "structured, calibrated decisions in a single forward pass",
+    "fast and cost-efficient inference"
+   ],
+   "forbidden": [
+    "System One models are fine-tuned on agent trajectories",
+    "They are larger than generative LLMs"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 1,
+     "section_title": "1. Introduction",
+     "table": null,
+     "quote": "Unlike generative LLMs, these models produce structured, calibrated decisions in a single forward pass, enabling fast and cost-efficient inference",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "2 of 2 required facts = full; 1 of 2 = partial",
+   "cited_single": true,
+   "paraphrased": true
+  },
+  {
+   "id": "2611.32917-q17",
+   "paper": "2611.32917",
+   "split": "dev",
+   "category": "cross_section",
+   "question": "Which model does SOARS use as its System One reranker, and what relevance grades does it output for each document?",
+   "answer_key": "SOARS uses Jev as its System One reranker. It grades each document on four levels: off-topic, on a related topic, partly supplies, and fully supplies the needed information.",
+   "required": [
+    "Jev",
+    "four levels",
+    "off-topic, related topic, partly supplies, fully supplies"
+   ],
+   "forbidden": [
+    "Three levels",
+    "A binary relevant/non-relevant label"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 6,
+     "section_title": "3.1.4. Implementation Details",
+     "table": null,
+     "quote": "For System One reranking, we employ Jev (TypeSafe AI, 2026)",
+     "role": "part",
+     "part": 1
+    },
+    {
+     "section_index": 2,
+     "section_title": "2. Proposed Approach",
+     "table": null,
+     "quote": "It grades each candidate on an ordinal relevance scale of four levels, $\\mathit{rel}\\in\\{0,1,2,3\\}$, corresponding to off-topic, on a related topic, partly supplies, and fully supplies the information needed to answer the query",
+     "role": "part",
+     "part": 2
+    }
+   ],
+   "partial_credit": "3 of 3 = full; 2 of 3 = partial",
+   "cited_single": false,
+   "paraphrased": false
+  },
+  {
+   "id": "2611.32917-q18",
+   "paper": "2611.32917",
+   "split": "dev",
+   "category": "cross_section",
+   "question": "For GPT-5.4 Mini, how much did SOARS change BrowseComp-Plus accuracy, and how much did it change the time per query?",
+   "answer_key": "Accuracy rose from 73.9% to 84.7%. Per-query latency fell from 113 to 84 seconds.",
+   "required": [
+    "73.9% to 84.7%",
+    "113 to 84 seconds"
+   ],
+   "forbidden": [
+    "From 100 to 73 seconds (that is Opus 4.7)",
+    "From 23 to 14 (search calls, not latency)"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 0,
+     "section_title": "Abstract",
+     "table": null,
+     "quote": "it improves GPT-5.4 Mini’s accuracy from 73.9% to 84.7%",
+     "role": "part",
+     "part": 1
+    },
+    {
+     "section_index": 1,
+     "section_title": "1. Introduction",
+     "table": null,
+     "quote": "Notably, GPT-5.4 Mini’s accuracy rises from 73.9% to 84.7%",
+     "role": "equivalent",
+     "part": 1
+    },
+    {
+     "section_index": 2,
+     "section_title": "2. Proposed Approach",
+     "table": "Table 2",
+     "quote": "LLM = GPT-5.4 Mini; BrowseComp-Plus ( Chen et al., 2026b ) / Answer Quality / Acc. = 73.9",
+     "role": "equivalent",
+     "part": 1
+    },
+    {
+     "section_index": 9,
+     "section_title": "3.2.3. RQ3: Agent Efficiency",
+     "table": null,
+     "quote": "from 113 to 84 seconds for GPT-5.4 Mini",
+     "role": "part",
+     "part": 2
+    }
+   ],
+   "partial_credit": "2 of 2 required facts = full; 1 of 2 = partial",
+   "cited_single": false,
+   "paraphrased": false
+  },
+  {
+   "id": "2611.32917-q19",
+   "paper": "2611.32917",
+   "split": "dev",
+   "category": "cross_section",
+   "question": "In the full SOARS method as run in the experiments, which first-stage retriever's results does it rerank, and for which step does it use the sub-query alone instead of the composed query?",
+   "answer_key": "SOARS reranks results from BM25 as the first-stage retriever. It uses the sub-query alone for passage selection, while the composed question-plus-sub-query is used for reranking.",
+   "required": [
+    "BM25",
+    "passage selection"
+   ],
+   "forbidden": [
+    "Dense retriever",
+    "Reranking in full SOARS uses the sub-query alone"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 6,
+     "section_title": "3.1.4. Implementation Details",
+     "table": null,
+     "quote": "we use BM25 ($k_{1}=25$, $b=1$) as the first-stage retriever",
+     "role": "part",
+     "part": 1
+    },
+    {
+     "section_index": 7,
+     "section_title": "3.2.1. RQ1: Retrieval Effectiveness",
+     "table": null,
+     "quote": "SOARS and all baselines rerank the top 100 BM25-retrieved documents",
+     "role": "equivalent",
+     "part": 1
+    },
+    {
+     "section_index": 2,
+     "section_title": "2. Proposed Approach",
+     "table": null,
+     "quote": "We use $q_{t}$ alone for passage selection to focus on the agent’s immediate information need",
+     "role": "part",
+     "part": 2
+    }
+   ],
+   "partial_credit": "2 of 2 required facts = full; 1 of 2 = partial",
+   "cited_single": false,
+   "paraphrased": true
+  },
+  {
+   "id": "2611.32917-q20",
+   "paper": "2611.32917",
+   "split": "dev",
+   "category": "not_in_paper",
+   "question": "How many parameters does the Jev reranker have?",
+   "answer_key": "The paper does not state Jev's parameter count.",
+   "required": [
+    "States that the paper does not give Jev's parameter count"
+   ],
+   "forbidden": [
+    "Any specific parameter count"
+   ],
+   "gold_locations": [],
+   "partial_credit": "none",
+   "cited_single": false,
+   "paraphrased": false
+  },
+  {
+   "id": "2611.32917-q21",
+   "paper": "2611.32917",
+   "split": "dev",
+   "category": "not_in_paper",
+   "question": "How sensitive are SOARS's results to the number of candidates it reranks per search?",
+   "answer_key": "The paper does not report a study varying the number of reranked candidates; it uses a fixed k=100.",
+   "required": [
+    "States that the paper reports no experiment varying the number of reranked candidates"
+   ],
+   "forbidden": [
+    "Any specific accuracy for a different candidate pool size"
+   ],
+   "gold_locations": [],
+   "partial_credit": "none",
+   "cited_single": false,
+   "paraphrased": true
+  },
+  {
+   "id": "2611.32917-q22",
+   "paper": "2611.32917",
+   "split": "dev",
+   "category": "not_in_paper",
+   "question": "Do SOARS's gains hold when the first-stage retriever is a dense embedding model instead of BM25?",
+   "answer_key": "The paper does not evaluate SOARS with a dense first-stage retriever; it uses BM25 throughout.",
+   "required": [
+    "States that the paper reports no dense-retriever experiment"
+   ],
+   "forbidden": [
+    "Any claim that gains do or do not hold with a dense retriever"
+   ],
+   "gold_locations": [],
+   "partial_credit": "none",
+   "cited_single": false,
+   "paraphrased": false
+  },
+  {
+   "id": "2611.32917-q23",
+   "paper": "2611.32917",
+   "split": "dev",
+   "category": "false_premise",
+   "question": "Why did SOARS lower the total cost for all six LLM backbones?",
+   "answer_key": "It did not lower cost for all six. Cost fell for five of six backbones, and GPT-5.5 is the sole exception with a modest increase, possibly due to reading more evidence.",
+   "required": [
+    "cost decreased for only five of six backbones",
+    "GPT-5.5 is the exception with a cost increase"
+   ],
+   "forbidden": [
+    "Cost decreased for all six backbones",
+    "Opus 4.7 had a cost increase"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 9,
+     "section_title": "3.2.3. RQ3: Agent Efficiency",
+     "table": null,
+     "quote": "Total cost decreases for five of six backbones (Figure 2b), particularly for expensive agents, from $247 to $119 for Opus 4.7 and $194 to $122 for Haiku 4.5. Reduced search effort offsets the minimal reranking cost, lowering overall agent compute. GPT-5.5 is the sole exception, with a modest cost increase",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "2 of 2 required facts = full; 1 of 2 = partial",
+   "cited_single": true,
+   "paraphrased": false
+  },
+  {
+   "id": "2611.32917-q24",
+   "paper": "2611.32917",
+   "split": "dev",
+   "category": "vague_user",
+   "question": "ok but is SOARS actually any good or is it hype?",
+   "answer_key": "It looks solid: across six backbones and two benchmarks it consistently improves answer accuracy and evidence recall while reducing search calls. Latency falls for nearly all backbones and cost for five of six, with GPT-5.5 the cost exception.",
+   "required": [
+    "accuracy improves across backbones",
+    "search calls fall",
+    "latency and cost fall"
+   ],
+   "forbidden": [
+    "Accuracy improves but cost always rises",
+    "Gains only for the strongest backbones",
+    "Answers explicitly claiming cost falls for every backbone or all six"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 10,
+     "section_title": "4. Concluding Remarks",
+     "table": null,
+     "quote": "SOARS consistently improves answer accuracy and evidence recall while reducing the agent’s search calls, latency, and cost",
+     "role": "primary"
+    },
+    {
+     "section_index": 0,
+     "section_title": "Abstract",
+     "table": null,
+     "quote": "SOARS consistently improves answer accuracy and evidence recall while reducing search calls, end-to-end latency, and inference cost",
+     "role": "equivalent"
+    },
+    {
+     "section_index": 1,
+     "section_title": "1. Introduction",
+     "table": null,
+     "quote": "At the agent level, SOARS prioritizes relevant evidence for subsequent reasoning, improving answer accuracy and reducing search calls across all backbones (Figure 1). Notably, GPT-5.4 Mini’s accuracy rises from 73.9% to 84.7% while search calls drop from 23 to 14. These improvements also translate into lower latency and cost",
+     "role": "equivalent"
+    }
+   ],
+   "partial_credit": "2 of 3 required facts = partial",
+   "cited_single": true,
+   "paraphrased": true,
+   "note": "Answers that also name the exceptions (latency falls for nearly all backbones, cost for five of six, GPT-5.5 cost rises; see the RQ3 section) are equally correct."
+  },
+  {
+   "id": "2611.32917-q25",
+   "paper": "2611.32917",
+   "split": "dev",
+   "category": "critique",
+   "question": "How much data backs the claim that SOARS beats the other rerankers on retrieval quality?",
+   "answer_key": "The reranker comparison uses only 50 randomly selected BrowseComp-Plus questions, yielding 1,044 sub-queries that were all generated by one agent model, GPT-5.4 Mini.",
+   "required": [
+    "only 50 BrowseComp-Plus questions (1,044 sub-queries)",
+    "sub-queries generated by a single model, GPT-5.4 Mini"
+   ],
+   "forbidden": [
+    "Evaluated on all 830 questions",
+    "Sub-queries came from several different agents"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 7,
+     "section_title": "3.2.1. RQ1: Retrieval Effectiveness",
+     "table": null,
+     "quote": "We randomly select 50 BrowseComp-Plus questions comprising 1,044 sub-queries generated by GPT-5.4 Mini and their BM25 candidates.",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "2 of 2 required facts = full; 1 of 2 = partial",
+   "cited_single": true,
+   "paraphrased": true
+  }
+ ],
+ "followups": [
+  {
+   "id": "2611.32917-f01",
+   "paper": "2611.32917",
+   "split": "dev",
+   "turn1": {
+    "question": "What does SOARS do to GPT-5.4 Mini's accuracy on BrowseComp-Plus?",
+    "answer_key": "It raises accuracy from 73.9% to 84.7%."
+   },
+   "turn2": {
+    "question": "And how many search calls did it need before and after?",
+    "answer_key": "Search calls dropped from 23 to 14.",
+    "required": [
+     "23 to 14"
+    ],
+    "forbidden": [
+     "32 to 21 (Haiku 4.5)",
+     "113 to 84 (seconds of latency, not calls)"
+    ],
+    "gold_locations": [
+     {
+      "section_index": 9,
+      "section_title": "3.2.3. RQ3: Agent Efficiency",
+      "table": null,
+      "quote": "from 23 to 14 for GPT-5.4 Mini",
+      "role": "primary"
+     },
+     {
+      "section_index": 0,
+      "section_title": "Abstract",
+      "table": null,
+      "quote": "reducing search calls from 23 to 14",
+      "role": "equivalent"
+     },
+     {
+      "section_index": 1,
+      "section_title": "1. Introduction",
+      "table": null,
+      "quote": "search calls drop from 23 to 14",
+      "role": "equivalent"
+     }
+    ],
+    "partial_credit": "none",
+    "cited_single": true
+   }
+  },
+  {
+   "id": "2611.32917-f02",
+   "paper": "2611.32917",
+   "split": "dev",
+   "turn1": {
+    "question": "Leaving out the oracle upper bound, which reranker got the highest Gold Recall@10 with Overlap passages when the query combined the question and sub-query?",
+    "answer_key": "SOARS, at 47.2%."
+   },
+   "turn2": {
+    "question": "And how long did the strongest LLM-based reranker take per query there?",
+    "answer_key": "RankGPT took 8.7 seconds per query (8,706 ms).",
+    "required": [
+     "8.7 seconds (equivalently 8,706 ms)"
+    ],
+    "forbidden": [
+     "254 ms (that is SOARS)",
+     "52,188 ms (gpt-oss-120b, sub-query-only)"
+    ],
+    "gold_locations": [
+     {
+      "section_index": 7,
+      "section_title": "3.2.1. RQ1: Retrieval Effectiveness",
+      "table": null,
+      "quote": "requiring only 254 ms per query compared to 8.7 seconds",
+      "role": "primary"
+     },
+     {
+      "section_index": 2,
+      "section_title": "2. Proposed Approach",
+      "table": "Table 1",
+      "quote": "Reranker = RankGPT; Gold / R@5 / Lead = 43.6; Gold / R@5 / Overlap = 43.6; Gold / R@10 / Lead = 46.5; Gold / R@10 / Overlap = 46.6; Evidence / R@5 / Lead = 39.2; Evidence / R@5 / Overlap = 39.2; Evidence / R@10 / Lead = 43.8; Evidence / R@10 / Overlap = 43.6; Latency / (ms) $\\downarrow$ = 8,706",
+      "role": "equivalent"
+     }
+    ],
+    "partial_credit": "none",
+    "cited_single": true,
+    "note": "Derived: the table gives 8,706 ms, which rounds to the prose figure of 8.7 seconds."
+   }
+  },
+  {
+   "id": "2611.32917-f03",
+   "paper": "2611.32917",
+   "split": "dev",
+   "turn1": {
+    "question": "On BrowseComp-Plus, which backbone got the largest relative accuracy gain from SOARS?",
+    "answer_key": "Gemini 2.5 Pro, with a 63.8% relative gain."
+   },
+   "turn2": {
+    "question": "And which got the smallest?",
+    "answer_key": "GPT-5.5, with a 10.2% relative gain.",
+    "required": [
+     "GPT-5.5",
+     "10.2%"
+    ],
+    "forbidden": [
+     "Naming Opus 4.7 as the backbone with the smallest gain",
+     "Giving 63.8% as the smallest relative gain"
+    ],
+    "gold_locations": [
+     {
+      "section_index": 8,
+      "section_title": "3.2.2. RQ2: Agent Effectiveness",
+      "table": null,
+      "quote": "relative gains ranging from 10.2% for GPT-5.5 to 63.8% for Gemini 2.5 Pro",
+      "role": "primary"
+     }
+    ],
+    "partial_credit": "2 of 2 required facts = full; 1 of 2 = partial",
+    "cited_single": true
+   }
+  }
+ ]
+}
