@@ -151,19 +151,37 @@ def canon(num):
 
 _SCALE = re.compile(r"(\d+(?:\.\d+)?)\s*(thousand|million|billion)\b", re.I)
 _SCALE_X = {"thousand": Decimal(10) ** 3, "million": Decimal(10) ** 6, "billion": Decimal(10) ** 9}
+# 12k / 5M / 7B: only glued to the digits, so "12 MB" and "5 m" stay what they are.
+_SUFFIX = re.compile(r"(?<![\w.])(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)([kKMB])(?!\w)")
+_SUFFIX_X = {"k": Decimal(10) ** 3, "m": Decimal(10) ** 6, "b": Decimal(10) ** 9}
 
 
 _SCALE_N = re.compile(r"(?<![\w.])(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)\s*(thousand|million|billion)\b", re.I)
 
 
 def expand_scale(text):
-    """'1.5 million' -> '1500000.0' (the same rule number_set applies to an answer), so a fact can be read like one."""
-    return _SCALE_N.sub(lambda m: format(Decimal(m.group(1).replace(",", "")) * _SCALE_X[m.group(2).lower()], "f"), text)
+    """'1.5 million' and '12k' -> '1500000.0' and '12000.0' (the same rule number_set applies to an answer), so a fact can be read like one."""
+    text = _SCALE_N.sub(lambda m: format(Decimal(m.group(1).replace(",", "")) * _SCALE_X[m.group(2).lower()], "f"), text)
+    return _SUFFIX.sub(lambda m: format(Decimal(m.group(1).replace(",", "")) * _SUFFIX_X[m.group(2).lower()], "f"), text)
+
+
+def number_seq(text):
+    """Canonical numbers of a text in reading order, repeats kept (extract_numbers is an unordered set)."""
+    out = []
+    for m in NUM_RE.finditer(normalize_math(text)):
+        num = m.group("num").replace(",", "")
+        if num.startswith("."):
+            num = "0" + num
+        out.append(canon(("-" if m.group("sign") == "-" else "") + num))
+    return out
 
 
 def number_set(text):
-    """Canonical numbers in a text, with '1.5 million' also read as 1500000."""
+    """Canonical numbers in a text, with '1.5 million' and '12k' also read as 1500000 and 12000."""
     out = {canon(n) for n in extract_numbers(text)}
-    for m in _SCALE.finditer(normalize_math(text).replace(",", "")):
+    flat = normalize_math(text).replace(",", "")
+    for m in _SCALE.finditer(flat):
         out.add(canon(str(Decimal(m.group(1)) * _SCALE_X[m.group(2).lower()])))
+    for m in _SUFFIX.finditer(flat):
+        out.add(canon(str(Decimal(m.group(1)) * _SUFFIX_X[m.group(2).lower()])))
     return out

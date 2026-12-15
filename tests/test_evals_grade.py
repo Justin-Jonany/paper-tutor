@@ -39,7 +39,6 @@ def test_the_synthetic_goldens_pass_the_validator():
 @pytest.mark.parametrize("required,answer", [
     ("73.9%", "Accuracy rose to 73.9%."),
     ("73.9%", "It is 73.90 percent."),                  # trailing zero, the word percent
-    ("73.9%", "about 0.739 of the questions"),           # a percentage written as a fraction
     ("73.9%", "73.9 %"),
     ("1,431x", "a 1431x speed-up"),                      # thousands separator absent in the answer
     ("1431", "that is 1,431"),                           # and present only in the answer
@@ -56,7 +55,6 @@ def test_number_formats_match(required, answer):
 
 @pytest.mark.parametrize("required,answer", [
     ("73.9%", "It is 74%."),                              # rounded, not the printed number
-    ("73.9%", "It is 7.39%."),
     ("23 to 14", "dropped from 23 to 41 calls"),
     ("1,431x", "a 1,341x speed-up"),
 ])
@@ -73,20 +71,24 @@ def test_a_missing_sign_goes_to_the_judge():
 def test_a_forbidden_string_makes_the_answer_wrong():
     g = gold(["2.4%"], ["Full census needs fewer"])
     assert outcome(g, "The Transect walk reaches 2.4%.") == "correct"
+    # a forbidden wording said next to the right fact may be contrast: only the judge can tell
     r = grade.grade_answer(g, "2.4%. Also, the full census needs fewer days.")
-    assert r["outcome"] == "wrong" and r["forbidden_hits"] == [0]
+    assert r["outcome"] == "needs_judge" and r["forbidden_hits"] == [0]
+    assert outcome(g, "The full census needs fewer days, and it reaches 9%.") == "wrong"   # the fact is missing for sure
 
 
 def test_a_forbidden_wrong_number_trips_but_a_correct_number_never_does():
     g = gold(["73.9%", "84.7%"], ["From 100 to 73 seconds (that is Opus 4.7)", "84.7 to 73.9"])
     assert outcome(g, "SOARS lifts accuracy from 73.9% to 84.7%.") == "correct"
-    assert outcome(g, "73.9% and 84.7%; latency went from 100 to 73 seconds.") == "wrong"
+    assert outcome(g, "73.9% and 84.7%; latency went from 100 to 73 seconds.") == "needs_judge"
+    assert outcome(g, "42% and 51%; latency went from 100 to 73 seconds.") == "wrong"
 
 
 def test_forbidden_text_in_parentheses_is_explanation_not_wording():
     g = gold(["14.9%"], ["Claude at 6.2% (the other agent)"])
     assert outcome(g, "DeepSeek, 14.9%. The other agent is far lower.") == "correct"
-    assert outcome(g, "14.9%, while claude at 6.2%.") == "wrong"
+    assert outcome(g, "14.9%, while claude at 6.2%.") == "needs_judge"
+    assert outcome(g, "29%, while claude at 6.2%.") == "wrong"
 
 
 # ---- partial credit -----------------------------------------------------------
@@ -95,7 +97,7 @@ def test_partial_credit_rules():
     g = gold(["2.4%", "94.1%"], partial=two)
     assert outcome(g, "2.4% and 94.1%") == "correct"
     assert outcome(g, "only 2.4%") == "partial"
-    assert outcome(g, "neither one") == "wrong"
+    assert outcome(g, "neither value") == "wrong"
     assert outcome(gold(["2.4%", "94.1%"], partial="none"), "only 2.4%") == "wrong"
     three = gold(["1", "22", "333"], partial="2 of 3 required facts = partial")
     assert outcome(three, "1 and 22") == "partial"
@@ -126,7 +128,7 @@ def test_a_decided_failure_does_not_wait_for_the_judge():
 
 
 # ---- refusals ---------------------------------------------------------------------
-NIP = gold(["States that the paper does not report the cost"], ["Any dollar figure"], category="not_in_paper")
+NIP = gold(["States that the paper does not report the cost"], ["A cost of $450 per crew"], category="not_in_paper")
 
 
 def test_not_in_paper_refusal_is_a_correct_refusal():
@@ -151,7 +153,7 @@ def test_a_refusal_on_an_answerable_question_is_a_false_refusal():
     assert r["outcome"] == "wrong" and r["false_refusal"] and r["refused"]
     # refusing something else while giving the fact is not a false refusal
     r = grade.grade_answer(gold(["2.4%"]), "It is 2.4%. The paper does not say how seeds were chosen.")
-    assert r["outcome"] == "correct" and r["refused"] and not r["false_refusal"]
+    assert r["outcome"] == "needs_judge" and r["refused"] and not r["false_refusal"]   # a refusal is never a certain "present"
     # with a text fact still undecided, a person must look; the flag is set provisionally (no fact is
     # present) and the judge's label overwrites it
     r = grade.grade_answer(gold(["the plots are reused"]), "The paper does not mention it directly.")
@@ -180,7 +182,8 @@ def test_a_forbidden_number_with_the_required_fact_missing_is_wrong():
 def test_a_forbidden_wording_hit_is_wrong_even_when_the_required_fact_is_there():
     g = gold(["3,271x"], ["Beats the other baseline by 1,431x (that is the wrong baseline)"])
     r = grade.grade_answer(g, "3,271x. It beats the other baseline by 1,431x.")
-    assert r["outcome"] == "wrong" and r["forbidden_hits"] == [0] and r["forbidden_number_only"] == []
+    assert r["outcome"] == "needs_judge" and r["forbidden_hits"] == [0] and r["forbidden_number_only"] == []
+    assert outcome(g, "It beats the other baseline by 1,431x.") == "wrong"
 
 
 # ---- a not_in_paper answer that refuses and still gives a number (F2) ------------
@@ -219,16 +222,84 @@ def test_the_opposite_sign_is_undecided_both_ways():
 
 
 def test_a_fraction_matches_a_percentage_and_the_reverse():
-    assert outcome(gold(["0.425"]), "That is 42.5% of the cases.") == "correct"
-    assert outcome(gold(["42.5%"]), "That is 0.425 of the cases.") == "correct"
-    assert outcome(gold(["0.425"]), "That is 425% of the cases.") == "wrong"
+    # the other form is never certain: a stray 0.1 is not 10%
+    assert outcome(gold(["0.425"]), "That is 42.5% of the cases.") == "needs_judge"
+    assert outcome(gold(["42.5%"]), "That is 0.425 of the cases.") == "needs_judge"
+    assert outcome(gold(["0.425"]), "That is 425% of the cases.") == "needs_judge"   # same quantity, another power of ten
+    assert outcome(gold(["0.425"]), "That is 7.5% of the cases.") == "wrong"
 
 
 def test_scale_words_match_both_ways():
     assert outcome(gold(["1.5 million"]), "about 1,500,000 mussels") == "correct"
     assert outcome(gold(["1,500,000"]), "about 1.5 million mussels") == "correct"
     assert outcome(gold(["1.5 million"]), "about 1.5 million mussels") == "correct"
-    assert outcome(gold(["1.5 million"]), "about 2.5 million mussels") == "wrong"
+    assert outcome(gold(["1.5 million"]), "about 3.5 million mussels") == "wrong"
+    assert outcome(gold(["12k tokens"]), "about 12,000 tokens") == "correct"
+    assert outcome(gold(["12,000 tokens"]), "about 12k tokens") == "correct"
+
+
+# ---- the grader is certain or it asks the judge: one table of confirmed cases ------------
+J, C, W_, P, I = "needs_judge", "correct", "wrong", "partial", "invented"
+BOTH = "Both required; one = partial."
+NOT_CORRECT = {J, W_}
+
+
+def _row(req, forb, cat, part, answer, allowed, id_):
+    return pytest.param(req, forb, cat, part, answer, allowed, id=id_)
+
+
+CERTAIN = [
+    # F1 order
+    _row(["73.9% to 84.7%", "113 to 84 seconds"], [], "single_fact", "none", "Accuracy fell from 84.7% to 73.9% while latency rose from 84 to 113 seconds.", NOT_CORRECT, "f1-flipped"),
+    _row(["9 of the 12"], [], "single_fact", "none", "12 of the managers passed; 9 failed.", NOT_CORRECT, "f1-9of12"),
+    # F2 / F3 a fraction is not the percentage
+    _row(["57%", "10%"], [], "single_fact", "none", "Coverage is 57% for the top family and 0.1% for the low one.", NOT_CORRECT, "f2-stray-0.1"),
+    _row(["0.425"], [], "single_fact", "none", "The ratio is 0.39, which is 42.5% of the baseline.", {J}, "f3-0.425"),
+    _row(["k1=1.5", "b=0.75"], ["k1=1.2", "b=0.5"], "appendix_only", BOTH,
+         "k1=1.5; b is left at its default, and 75% of chunks are kept.", {J}, "f3-b-0.75"),
+    # F4 a refusal that says a figure or a claim
+    _row([], ["$12 per filing"], "not_in_paper", "none", "Running the benchmark cost about $40 in API fees; the per-agent split is not reported in the paper.", {J}, "f4-40-dollars"),
+    _row([], ["5 minutes"], "not_in_paper", "none", "Each agent run took about 5 hours. There is no further breakdown.", {J}, "f4-5-hours"),
+    _row([], ["$30 per filing"], "not_in_paper", "none", "There is no doubt it cost $12 per filing.", {J}, "f4-no-doubt"),
+    _row([], ["4B parameters"], "not_in_paper", "none", "The paper does not state it, but it has roughly seven billion parameters.", {J}, "f4-seven-billion"),
+    _row([], ["The gains would hold with a dense retriever"], "not_in_paper", "none",
+         "The paper does not report that experiment, but the gains would clearly hold there too.", {J}, "f4-claim"),
+    # F5 a forbidden wording next to the right facts is context
+    _row(["73.9% to 84.7%"], ["From 23 to 14"], "single_fact", "none",
+         "Accuracy rose from 73.9% to 84.7% while search calls dropped from 23 to 14.", {J}, "f5-23-to-14"),
+    _row(["BM25"], ["Dense retriever"], "single_fact", "none", "It uses BM25 rather than a dense retriever.", {J}, "f5-dense"),
+    # F6 table and section numbers, and refusals
+    _row(["10"], [], "single_fact", "none", "Table 10 does not report the strict count.", NOT_CORRECT, "f6-table-10"),
+    _row(["14"], [], "single_fact", "none", "Section 14 lists the count, but I could not find the exact number.", NOT_CORRECT, "f6-section-14"),
+    _row(["10"], [], "single_fact", "none", "See Table 10 for the count.", {J}, "f6-table-10-no-refusal"),
+    # F7 duplicates in a forbidden entry
+    _row(["9 of the 12"], ["12 of 12"], "single_fact", "none", "All 12 of 12 managers passed; 9 were reviewed first.", NOT_CORRECT, "f7-12-of-12"),
+    # F8 the same figure in another form is not absent
+    _row(["approximately 100K documents"], [], "single_fact", "none", "About 100,000 documents.", {J, C}, "f8-100K"),
+    _row(["12k tokens"], [], "single_fact", "none", "about 12,000 tokens", {C, J}, "f8-12k"),
+    _row(["10"], [], "single_fact", "none", "The strict count is ten.", {J, C}, "f8-ten"),
+    _row(["0.695 s"], [], "single_fact", "none", "The latency is 695 ms.", {J, C}, "f8-ms"),
+    # still certain
+    _row(["3,271x"], [], "single_fact", "none", "The speedup is 3,271x.", {C}, "ok-3271x"),
+    _row(["12 ms"], [], "single_fact", "none", "Latency is 12 ms.", {C}, "ok-12ms"),
+    _row(["73.9%"], [], "single_fact", "none", "It reaches 71.2%.", {W_}, "ok-wrong-71.2"),
+    _row(["73.9% to 84.7%"], [], "single_fact", "none", "Accuracy rose from 73.9% to 84.7%.", {C}, "ok-range"),
+    _row([], ["A cost of $450 per crew"], "not_in_paper", "none", "The paper does not report this.", {C}, "ok-refusal"),
+    _row([], ["4,096 tokens"], "not_in_paper", "none", "It is 4,096 tokens.", {I}, "ok-invented"),
+]
+
+
+@pytest.mark.parametrize("req,forb,cat,part,answer,allowed", CERTAIN)
+def test_the_grader_is_certain_or_asks_the_judge(req, forb, cat, part, answer, allowed):
+    assert outcome(gold(req, forb, part, cat), answer) in allowed
+
+
+@pytest.mark.parametrize("path", ["2611.32917.json", "2610.34887.json"])
+def test_an_answer_key_graded_as_the_answer_is_never_wrong_or_invented(path):
+    _, items = common.load_goldens(ROOT / "evals" / "goldens" / "data" / path)
+    for it in items:
+        o = outcome(it["gold"], it["gold"]["answer_key"])
+        assert o not in ("wrong", "invented"), (it["id"], o)
 
 
 def test_the_cause_field_exists_and_is_empty():

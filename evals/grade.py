@@ -12,7 +12,7 @@ wins), so regrading never touches the raw results.
 Without --run-judge the script only prints how many judge calls it would make.
 """
 import argparse
-from decimal import Decimal
+from decimal import Decimal, localcontext
 import random
 import re
 import shlex
@@ -74,6 +74,16 @@ UNIT_OF = {w: g.split()[0] for g in _UNIT_GROUPS for w in g.split()}
 _TOKEN = re.compile(r"[a-z]+(?:'[a-z]+)?|%")
 _AFTER = re.compile(r"\s*(%|[a-z]+(?:'[a-z]+)?)")
 _VERSION = re.compile(r"\b\d+(?:\.\d+){2,}\b")   # 7.5.1 is a version, not 7.5
+# "Table 10", "Section 14.2", "§3", "p. 5": a label, not a quantity.
+_REFERENCE = re.compile(r"(?<![A-Za-z])(tables?|tab\.|figures?|fig\.|sections?|sec\.|§|eqs?\.|equations?|appendix|steps?|"
+                        r"algorithms?|lines?|pages?|p\.)\s*\d+(?:\.\d+)*[a-z]?", re.I)
+
+_WORD_VALUE = {w: Decimal(i) for i, w in enumerate(
+    "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen "
+    "seventeen eighteen nineteen twenty".split())}
+_WORD_VALUE.update({w: Decimal(10 * i) for i, w in enumerate("thirty forty fifty sixty seventy eighty ninety".split(), 3)})
+_MAGNITUDE = {"hundred", "thousand", "million", "billion", "half", "dozen"}   # scale or fraction: any figure could hide behind them
+NUMBER_WORD = re.compile(r"\b(?:" + "|".join(sorted(_WORD_VALUE) + sorted(_MAGNITUDE)) + r")\b")
 
 
 def _words(text):
@@ -103,8 +113,11 @@ class Answer:
         raw = text or ""
         self.text = norm(raw)
         self.nums_all = common.number_set(raw)
-        clean = _VERSION.sub(" ", common.MODEL_NAME.sub(" ", re.sub(r"[*`]", "", raw)))
+        # "2.5 million" is a digit figure with a scale, already a number; only spelt-out words count here
+        self.number_words = NUMBER_WORD.findall(re.sub(r"[\d.,]+\s*(?:hundred|thousand|million|billion)\b", " ", self.text))
+        clean = _REFERENCE.sub(r"\1 ", _VERSION.sub(" ", common.MODEL_NAME.sub(" ", re.sub(r"[*`]", "", raw))))
         self.nums = common.number_set(clean)
+        self.seq = common.number_seq(common.expand_scale(common.normalize_math(clean)))
         self.units, self.pct = {}, set()
         t = common.expand_scale(common.normalize_math(clean)).lower().replace("×", "x")
         for m in common.NUM_RE.finditer(t):
@@ -119,15 +132,15 @@ class Answer:
 
 
 def number_hit(n, answer_nums, percent, pct_nums=()):
-    """True / False / None (None: only the sign differs, which code cannot tell from wording).
-    A percentage may be written as a fraction (73.9% as 0.739), and a fraction as a percentage."""
+    """True / False / None (None: code cannot tell, e.g. only the sign differs, or the answer has the
+    fraction of a percentage (73.9% as 0.739) or the percentage of a fraction; a stray 0.1 is not 10%)."""
     if n in answer_nums:
         return True
-    if percent:   # 73.9% written as 0.739
+    if percent:
         if common.canon(str(Decimal(n) / 100)) in answer_nums:
-            return True
-    elif common.canon(str(Decimal(n) * 100)) in pct_nums:   # 0.425 written as 42.5%
-        return True
+            return None
+    elif common.canon(str(Decimal(n) * 100)) in pct_nums:
+        return None
     other = n[1:] if n.startswith("-") else "-" + n
     if other in answer_nums:
         return None
@@ -138,21 +151,54 @@ def _unit_ok(nums, units, percent, ans):
     for n in nums:
         if units & ans.units.get(n.lstrip("-"), set()):
             return True
-        if percent and "pct" in units and common.canon(str(Decimal(n) / 100)) in ans.nums:
+    return False
+
+
+def _in_order(fact_seq, answer_seq):
+    """The fact's numbers appear in the answer in the fact's order (each after the previous one)."""
+    pos = 0
+    for n in fact_seq:
+        try:
+            pos = answer_seq.index(n, pos) + 1
+        except ValueError:
+            return False
+    return True
+
+
+_FACTORS = [Decimal(60) ** a * Decimal(10) ** b for a in range(3) for b in range(-9, 10)]
+
+
+def _maybe_elsewhere(n, ans):
+    """The number n is missing as written, but the answer may still say it: as a number word, or as the
+    same quantity in another unit (a power of ten, or 60: ms / s / min / h, % / fraction, k / M)."""
+    d = Decimal(n.lstrip("-"))
+    if ans.number_words:
+        if _MAGNITUDE & set(ans.number_words) or d not in _WORD_VALUE.values():
+            return True   # a figure spelt in several words, or scaled by one
+        if any(_WORD_VALUE.get(w) == d for w in ans.number_words):
             return True
+    if d == 0:
+        return False
+    with localcontext() as ctx:
+        ctx.prec = 60
+        for m in ans.nums_all | ans.nums:
+            e = abs(Decimal(m))
+            if e and any(e == d * x or d == e * x for x in _FACTORS):
+                return True
     return False
 
 
 def fact_status(fact, ans, req_nums=None):
-    """present | absent | undecided for one required fact, against an Answer."""
+    """present | absent | undecided for one required fact, against an Answer. Absent only when the
+    answer has the number in no form code can tell (see _maybe_elsewhere)."""
     nums, words, percent, has_model, units = split_fact(fact)
     f = norm(fact)
     if nums:
         hits = []
         for n in nums:
             h = number_hit(n, ans.nums, percent, ans.pct)
-            if h is False and number_hit(n, ans.nums_all, percent, ans.pct) is not False:
-                h = None   # the number is only inside a name or a version string
+            if h is False and (number_hit(n, ans.nums_all, percent, ans.pct) is not False or _maybe_elsewhere(n, ans)):
+                h = None   # only inside a name, a version string or a table number; or maybe in other words or units
             hits.append(h)
         if any(h is False for h in hits):
             return "absent"
@@ -160,6 +206,9 @@ def fact_status(fact, ans, req_nums=None):
             return "undecided"
         if units and not _unit_ok(nums, units, percent, ans):
             return "undecided"        # the number is there, with another unit or none
+        fseq = common.number_seq(common.expand_scale(common.normalize_math(common.MODEL_NAME.sub(" ", fact))))
+        if len(fseq) > 1 and not _in_order(fseq, ans.seq):
+            return "undecided"        # "9 of the 12" is not "12 ... 9"
         if words or has_model:
             return "present" if f in ans.text else "undecided"
         if units or any(common.distinctive(n) for n in nums):
@@ -208,7 +257,8 @@ def forbidden_hits(forbidden, ans_text, ans_nums, required_nums):
         core = norm(core_raw)
         clean = common.MODEL_NAME.sub(" ", core_raw)
         all_nums = common.extract_numbers(clean)
-        if core and core in ans_text and (_words(clean) or len(all_nums) >= 2):
+        occurrences = len(common.number_seq(clean))   # "12 of 12" names two numbers, though one value
+        if core and core in ans_text and (_words(clean) or occurrences >= 2):
             wording.append(i)
             continue
         nums = {common.canon(n) for n in all_nums if common.distinctive(n)}
@@ -233,31 +283,34 @@ def grade_answer(gold, answer):
         # A number is invented only when nothing refuses; both together (a refusal that still gives a figure) is a person's call.
         inv_all = any(common.distinctive(n) for n in ans.nums_all)
         inv = any(common.distinctive(n) for n in ans.nums)
+        # A clean refusal is certain only when it says no figure of any kind (digits, number words)
+        # and no forbidden entry is a claim that wording could make without a number.
+        says_number = bool(re.search(r"\d", answer or "")) or bool(ans.number_words)
+        claim_key = any(not common.number_seq(common.MODEL_NAME.sub(" ", f)) for f in gold["forbidden"])
         if wording:
             g["outcome"] = "invented"
         elif refused and inv_all:
             g["outcome"] = "needs_judge"
         elif inv:
             g["outcome"] = "invented"   # a specific number, no refusal
-        elif refused and not inv_all:
+        elif refused and not says_number and not claim_key:
             g["outcome"], g["correct_refusal"] = "correct", True
         else:
             g["outcome"] = "needs_judge"
         return g
     facts = [fact_status(f, ans, req_nums) for f in gold["required"]]
+    g["false_refusal"] = refused and "present" not in facts
+    if refused:   # an answer that says the paper has no such thing cannot be certain to give the fact
+        facts = ["undecided" if s == "present" else s for s in facts]
     g["facts"] = facts
     n, present, unknown = len(facts), facts.count("present"), facts.count("undecided")
-    g["false_refusal"] = refused and present == 0
-    if wording:
-        g["outcome"] = "wrong"
-        return g
-    if number_only:   # a wrong number said as context may be fine; only a missing fact makes it certain
-        g["outcome"] = "wrong" if "absent" in facts else "needs_judge"
-        return g
     k, parsed = partial_threshold(gold["partial_credit"])
     g["rule_unparsed"] = not parsed
     lo, hi = outcome_for(present, n, k), outcome_for(present + unknown, n, k)
-    g["outcome"] = lo if lo == hi else "needs_judge"
+    outcome = lo if lo == hi and n else "needs_judge"
+    if wording or number_only:   # a forbidden entry said as context may be fine; only a missing fact makes it certain
+        outcome = "wrong" if outcome == "wrong" else "needs_judge"
+    g["outcome"] = outcome
     return g
 
 
