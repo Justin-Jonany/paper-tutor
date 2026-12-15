@@ -1,7 +1,8 @@
 // Selecting text in the PDF: a small menu at the selection (Ask, Explain, Add to chat, Highlight). The selection becomes
 // quotes, one per block and page, each carrying its exact text, the page, the block it lies in and where it is on the page.
 // Coordinates sent to the server are block units: the PDF's own points from the top-left corner of the page, the same
-// frame as the `bbox` of the blocks in /api/papers/<id>/blocks.
+// frame as the `bbox` of the blocks in /api/papers/<id>/blocks: the page as it is shown, after its /Rotate (pdfparse.py
+// turns its upright boxes with the page's rotation matrix), so what is measured on screen needs no conversion.
 import { $, h } from "./util.js";
 import { currentPaper, pageView } from "./viewer.js";
 

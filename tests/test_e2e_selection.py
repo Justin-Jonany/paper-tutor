@@ -263,6 +263,73 @@ def test_hostile_paper_text_stays_text_in_the_chip_the_conversation_and_the_prom
     assert not [u for u in requests if u.endswith("/x")]
 
 
+# ---- rotated pages ----------------------------------------------------------------------------------
+ROT_ID = "rotated-notes"
+ROT_LINES = [("Alpha line about the kiln schedule.", 100), ("Gamma line on cooling curves.", 190)]
+
+
+def make_rotated_package(root):
+    """A four-page PDF whose pages carry /Rotate 0, 90, 180 and 270, parsed by the real parser: the blocks' boxes are
+    whatever the parser makes of them, so the page code is checked against that and not against an assumption."""
+    import tempfile
+    from pathlib import Path
+
+    import pdfparse
+    import pymupdf
+    doc = pymupdf.open()
+    for rot in (0, 90, 180, 270):
+        page = doc.new_page()
+        for text, y in ROT_LINES:
+            page.insert_text((72, y), text, fontsize=12)
+        page.set_rotation(rot)
+    pdf = doc.tobytes()
+    doc.close()
+    with tempfile.TemporaryDirectory() as tmp:
+        (Path(tmp) / "in.pdf").write_bytes(pdf)
+        data = pdfparse.parse_pdf(Path(tmp) / "in.pdf", Path(tmp) / "out", ROT_ID)
+    make_package(root / "library", ROT_ID, data, title="Rotated notes", pdf=pdf, pages=4)
+    return data["blocks"]
+
+
+@pytest.fixture
+def rot_srv(start_tutor, tmp_path):
+    blocks = make_rotated_package(tmp_path)
+    return start_tutor(data=tmp_path), blocks
+
+
+ON_TEXT = """([n, needle]) => {
+  const layer = document.querySelector(`#viewer .page[data-page-number="${n}"] .textLayer`);
+  const w = document.createTreeWalker(layer, NodeFilter.SHOW_TEXT);
+  let r = null;
+  for (let t = w.nextNode(); t && !r; t = w.nextNode()) { const i = t.nodeValue.indexOf(needle); if (i >= 0) { r = document.createRange(); r.setStart(t, i); r.setEnd(t, i + needle.length); } }
+  const t = r.getBoundingClientRect(), m = document.querySelector(`#viewer .page[data-page-number="${n}"] .hl`).getBoundingClientRect();
+  const w2 = Math.min(t.right, m.right) - Math.max(t.left, m.left), h2 = Math.min(t.bottom, m.bottom) - Math.max(t.top, m.top);
+  return Math.max(0, w2) * Math.max(0, h2) / (t.width * t.height);
+}"""
+
+
+@pytest.mark.parametrize("n", [1, 2, 3, 4])
+def test_on_a_rotated_page_a_quote_names_its_block_and_a_highlight_lies_on_the_words(page, rot_srv, n, watched):
+    srv, blocks = rot_srv
+    want = {b["page"]: b["id"] for b in blocks if "Gamma line" in b["text"]}[n]
+    page.set_viewport_size({"width": 1600, "height": 1000})
+    page.goto(srv.base)
+    expect(page.locator("#v-pages")).to_have_text("/ 4")
+    expect(page.locator("#v-next")).to_be_enabled()
+    page.select_option("#v-zoom", "0.5")
+    page.evaluate(f"document.querySelector('#viewer .page[data-page-number=\"{n}\"]').scrollIntoView()")
+    expect(page.locator(f'.page[data-page-number="{n}"] .textLayer span').first).to_be_attached()
+    select(page, (n, "Gamma line on cooling"))
+    page.click("#selmenu >> text=Add to chat")
+    expect(chips(page)).to_have_count(1)
+    expect(chips(page)).to_contain_text(f"p. {n} · {want}")
+    select(page, (n, "Gamma line on cooling"))
+    page.click("#selmenu >> text=Highlight")
+    expect(page.locator(f'.page[data-page-number="{n}"] .hl')).to_have_count(1)
+    assert page.evaluate(ON_TEXT, [n, "Gamma line on cooling"]) > 0.6
+    assert watched == []
+
+
 # ---- regions --------------------------------------------------------------------------------------
 def drag_region(page, pn, x0, y0, x1, y1):
     """Drag a rectangle given in PDF points of page `pn` (from its top-left corner)."""
@@ -283,6 +350,39 @@ def png_info(data):
     pix = pymupdf.Pixmap(data)
     dark = sum(1 for v in pix.samples[::pix.n] if v < 128)
     return pix.width, pix.height, dark
+
+
+@pytest.mark.parametrize("n", [2, 3, 4])
+def test_a_region_dragged_on_a_rotated_page_takes_its_text_from_the_blocks_under_it(page, rot_srv, engine, n, watched):
+    engine.script(say("ok"))
+    srv, blocks = rot_srv
+    (b,) = [b for b in blocks if b["page"] == n and "Gamma line" in b["text"]]
+    page.set_viewport_size({"width": 1600, "height": 1000})
+    page.goto(srv.base)
+    expect(page.locator("#v-pages")).to_have_text("/ 4")
+    expect(page.locator("#v-next")).to_be_enabled()
+    page.select_option("#v-zoom", "0.5")
+    page.evaluate(f"document.querySelector('#viewer .page[data-page-number=\"{n}\"]').scrollIntoView()")
+    expect(page.locator(f'.page[data-page-number="{n}"] canvas')).to_be_attached()
+    expect(page.locator("#engine")).to_contain_text("ok, context")
+    page.click("#v-region")
+    el = page.locator(f'.page[data-page-number="{n}"]')
+    el.scroll_into_view_if_needed()
+    box = el.bounding_box()
+    k = box["width"] / (842.0 if n in (2, 4) else 595.0)   # a quarter-turned page is 842 points wide as shown, a half-turned one 595
+    x0, y0, x1, y1 = b["bbox"]
+    page.mouse.move(box["x"] + (x0 - 6) * k, box["y"] + (y0 - 6) * k)
+    page.mouse.down()
+    page.mouse.move(box["x"] + (x1 + 6) * k, box["y"] + (y1 + 6) * k, steps=5)
+    page.mouse.up()
+    expect(page.locator("#q-chips .qchip.region")).to_have_count(1)
+    page.fill("#q", "what is this?")
+    page.press("#q", "Enter")
+    expect(page.locator(".msg.bot")).to_have_text("ok")
+    (a,) = chat_of(srv)["messages"][0]["meta"]["attachments"]
+    assert a["page"] == n and abs(a["box"][0] - (x0 - 6)) < 4 and abs(a["box"][3] - (y1 + 6)) < 4   # block units are the displayed frame
+    assert f"[{b['id']}]" in a["text"] and "Gamma line" in a["text"]
+    assert watched == []
 
 
 def test_a_dragged_region_arrives_as_an_image_of_that_part_of_the_page(page, sel_srv, engine, watched):
