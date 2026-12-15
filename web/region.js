@@ -61,13 +61,18 @@ export function initRegion({ onRegion, onProblem }) {
     const page = Number(d.el.dataset.pageNumber), view = pageView(page);
     const canvas = d.el.querySelector("canvas");
     if (!view || !canvas || !canvas.width) { onProblem("That page is still being drawn. Try again in a moment."); return; }
-    const cr = canvas.getBoundingClientRect(), k = canvas.width / cr.width;   // canvas pixels per screen pixel
-    const sx = clamp((x0 - cr.left) * k, 0, canvas.width), sy = clamp((y0 - cr.top) * k, 0, canvas.height);
-    const sw = clamp((x1 - x0) * k, 1, canvas.width - sx), sh = clamp((y1 - y0) * k, 1, canvas.height - sy);
-    const shrink = Math.min(1, MAX_SIDE / Math.max(sw, sh), Math.sqrt(MAX_PIXELS / (sw * sh)));
+    // The crop is drawn from the PDF page itself, not copied from the canvas on screen: at high zoom PDF.js keeps that
+    // canvas small (it is capped in pixels) and stretches it, so a copy would be blurry. About twice the size on screen
+    // is sharp enough to read, within the same caps as before.
+    const cr = canvas.getBoundingClientRect();
+    const ox = x0 - cr.left, oy = y0 - cr.top, cw = x1 - x0, ch = y1 - y0;   // on-screen pixels, from the page's corner
+    const f = Math.min(2, MAX_SIDE / Math.max(cw, ch), Math.sqrt(MAX_PIXELS / (cw * ch)));
     const out = document.createElement("canvas");
-    out.width = Math.max(1, Math.round(sw * shrink)); out.height = Math.max(1, Math.round(sh * shrink));
-    out.getContext("2d").drawImage(canvas, sx, sy, sw, sh, 0, 0, out.width, out.height);
+    out.width = Math.max(1, Math.round(cw * f)); out.height = Math.max(1, Math.round(ch * f));
+    try {
+      await view.pdfPage.render({ canvasContext: out.getContext("2d"),
+        viewport: view.pdfPage.getViewport({ scale: view.viewport.scale * f, rotation: view.viewport.rotation, offsetX: -ox * f, offsetY: -oy * f }) }).promise;
+    } catch { onProblem("The region could not be cut out of the page."); return; }
     const thumb = document.createElement("canvas");
     const t = Math.min(1, THUMB / Math.max(out.width, out.height));
     thumb.width = Math.max(1, Math.round(out.width * t)); thumb.height = Math.max(1, Math.round(out.height * t));

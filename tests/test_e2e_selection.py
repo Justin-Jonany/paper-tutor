@@ -1,5 +1,6 @@
 """Selecting text or a region of the PDF and sending it to the chat: the exact text, the page and the right block."""
 import json
+import struct
 import threading
 import time
 
@@ -227,7 +228,7 @@ def test_a_region_cut_just_as_the_reader_opens_another_paper_is_not_filed_under_
     page.click("#v-region")
     drag_region(page, 1, 60, 85, 360, 135)
     expect(page.locator("#v-region")).to_have_attribute("aria-pressed", "true")
-    assert page.evaluate("window.__held.length") == 1
+    page.wait_for_function("() => window.__held.length === 1")   # the page has drawn the crop and is waiting to encode it
     page.locator(".paper", has_text="Second paper").locator(".open").click()
     expect(page.locator("#chat-title")).to_have_text("Second paper")
     page.evaluate("window.__release()")   # resolves once the page has handled the finished picture
@@ -438,6 +439,9 @@ def test_a_region_dragged_on_a_rotated_page_takes_its_text_from_the_blocks_under
     (a,) = chat_of(srv)["messages"][0]["meta"]["attachments"]
     assert a["page"] == n and abs(a["box"][0] - (x0 - 6)) < 4 and abs(a["box"][3] - (y1 + 6)) < 4   # block units are the displayed frame
     assert f"[{b['id']}]" in a["text"] and "Gamma line" in a["text"]
+    cid = json.loads(srv.get("/api/chats")[1])["chats"][0]["id"]
+    status, png = srv.get(f"/api/chats/{cid}/images/{a['image']}")
+    assert status == 200 and png_info(png)[2] > 20   # the picture was cut from the turned page and holds the text
     assert watched == []
 
 
@@ -464,7 +468,8 @@ def test_a_dragged_region_arrives_as_an_image_of_that_part_of_the_page(page, sel
     status, png = sel_srv.get(f"/api/chats/{cid}/images/{a['image']}")
     assert status == 200 and png[:8] == b"\x89PNG\r\n\x1a\n"
     w, h, dark = png_info(png)
-    assert abs(w - 300 * k) < 8 and abs(h - 50 * k) < 8 and abs(w / h - 6) < 0.4   # about the size of what was dragged
+    # drawn at about twice the size it has on screen (k is the page's pixels per point, the box was 300 x 50 points)
+    assert abs(w - 2 * 300 * k) < 8 and abs(h - 2 * 50 * k) < 8 and abs(w / h - 6) < 0.4
     assert dark > 20   # there is text in it
     # a second region over an empty part of the page: the image is blank and no block lies under it
     drag_region(page, 1, 60, 400, 300, 460)
@@ -477,6 +482,27 @@ def test_a_dragged_region_arrives_as_an_image_of_that_part_of_the_page(page, sel
     assert b["text"] == "" and b["page"] == 1
     status, blank = sel_srv.get(f"/api/chats/{cid}/images/{b['image']}")
     assert status == 200 and png_info(blank)[2] == 0
+    assert watched == []
+
+
+def test_a_region_cut_at_high_zoom_is_sharp_not_a_stretched_copy_of_the_low_resolution_canvas(page, sel_srv, watched):
+    open_pdf(page, sel_srv, zoom="3")
+    page.wait_for_function("() => document.querySelector('#viewer .page').getBoundingClientRect().width > 2000")
+    expect(page.locator("#v-region")).to_be_enabled()
+    page.click("#v-region")
+    k = drag_region(page, 1, 60, 85, 160, 135)   # 100 x 50 points: 400 x 200 pixels on screen at 300 %
+    expect(page.locator("#q-chips .qchip.region")).to_have_count(1)
+    cid = json.loads(sel_srv.get("/api/chats")[1])["chats"][0]["id"]
+    page.fill("#q", "look")
+    page.press("#q", "Enter")
+    expect(page.locator(".atts .rg img")).to_be_visible()
+    (a,) = chat_of(sel_srv)["messages"][0]["meta"]["attachments"]
+    status, png = sel_srv.get(f"/api/chats/{cid}/images/{a['image']}")
+    assert status == 200 and png[:8] == b"\x89PNG\r\n\x1a\n"
+    width, height = struct.unpack(">II", png[16:24])   # the IHDR chunk
+    on_screen = 100 * k
+    assert width >= on_screen and height >= 50 * k, (width, height, on_screen)   # the page's own resolution, not the canvas's
+    assert png_info(png)[2] > 20   # and there is text in it
     assert watched == []
 
 
