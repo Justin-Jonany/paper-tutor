@@ -28,7 +28,7 @@ export function initComposer(send, onChange) {
         h("span", { class: "qpg", text: `Region, p. ${a.page}` }), x);
     }
     return h("span", { class: "qchip quote", title: clip(a.text, 600) },
-      h("span", { class: "qpg", text: `p. ${a.page}` }), h("span", { class: "qtx", text: clip(a.text, 90) }), x);
+      h("span", { class: "qpg", text: `p. ${a.page}` + (a.block_id ? ` · ${a.block_id}` : "") }), h("span", { class: "qtx", text: clip(a.text, 90) }), x);
   }
   function draw() {
     chips.replaceChildren(...atts.map(chip));

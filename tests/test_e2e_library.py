@@ -46,6 +46,7 @@ def test_every_state_is_shown_the_way_it_is(page, tutor_server, watched):
         entry("l", "Poor text one", "ready", low_quality=True, flagged_pages=3),
         entry("o", "One flagged page", "ready", flagged_pages=1),
     ])
+    page.route("**/api/papers/r/highlights", lambda route: route.fulfill(json={"highlights": []}))   # the paper the page opens is not on the server
     page.goto(tutor_server.base)
     expect(page.locator(".paper")).to_have_count(6)
     expect(row(page, "Queued one")).to_have_attribute("data-state", "queued")

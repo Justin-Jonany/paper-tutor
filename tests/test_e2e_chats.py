@@ -395,6 +395,47 @@ def test_html_script_and_markdown_in_questions_answers_titles_and_snippets_never
     assert dialogs == [] and not [u for u in requests if u.endswith("/x")], requests
 
 
+def test_hostile_text_from_every_source_is_inert_in_one_session(page, start_tutor, tmp_path, engine, watched):
+    """The paper's own text, its title, the question, the model's answer, the chat's title and a highlight's note, all
+    carrying markup and a script, in the one page: nothing runs, nothing is fetched, nothing becomes an element."""
+    from test_e2e_selection import SEL_ID, make_selection_package, open_pdf, select
+    make_selection_package(tmp_path)
+    srv = start_tutor(data=tmp_path)
+    requests, dialogs = [], []
+    page.on("request", lambda r: requests.append(r.url))
+    page.on("dialog", lambda d: (dialogs.append(d.message), d.dismiss()))
+    assert jsend(srv, "PATCH", f"/api/papers/{SEL_ID}", {"title": EVIL})[0] == 200
+    engine.script(say(EVIL + " $<img src=x onerror=window.__pwned=8>$"))
+    open_pdf(page, srv)
+    page.evaluate("document.querySelector('#viewer .page[data-page-number=\"2\"]').scrollIntoView()")
+    select(page, (2, "<b>bold</b>"), (2, "& more"))
+    page.click("#selmenu >> text=Highlight")
+    select(page, (2, "<b>bold</b>"), (2, "& more"))
+    page.click("#selmenu >> text=Add to chat")
+    ask(page, EVIL)
+    expect(page.locator(".msg.bot")).to_contain_text("not bold")
+    expect(page.locator("#send")).to_be_enabled()
+    cid = jget(srv, "/api/chats")["chats"][0]["id"]
+    jsend(srv, "PATCH", f"/api/chats/{cid}", {"title": EVIL})
+    page.click("#stab-marks")
+    page.locator(".hnote").fill(EVIL)
+    page.locator(".hnote").press("Enter")
+    expect(page.locator(".hl").first).to_have_attribute("title", EVIL)
+    page.reload()
+    for tab in ("lib", "chats", "marks"):
+        page.click(f"#stab-{tab}")
+    page.click("#tab-ctx")
+    page.click("#tab-chat")
+    expect(page.locator(".msg.user")).to_have_text(EVIL)
+    expect(page.locator("#chat-title")).to_have_text(EVIL)
+    inert = "#library img, #library script, #library strong, #library a[href^=javascript], #chat img, #chat script, .msg.user *, #chat-title *, .ptitle *, .ctitle *, .htx *"
+    expect(page.locator(inert)).to_have_count(0)
+    expect(page.locator(".msg.bot a[href^=javascript]")).to_have_count(0)   # the model's Markdown is rendered, then sanitised
+    assert page.evaluate("window.__pwned") is None
+    assert dialogs == [] and not [u for u in requests if u.endswith("/x")], requests
+    assert watched == []
+
+
 # ---- export ----------------------------------------------------------------------------------------
 def test_a_chat_can_be_exported_as_a_markdown_file(page, srv, engine, watched):
     engine.script(say("The answer is **forty-two**."))

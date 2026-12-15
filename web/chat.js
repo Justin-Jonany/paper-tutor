@@ -204,7 +204,7 @@ function attNode(c, a) {
       a.image ? h("img", { src: `/api/chats/${enc(c.chat.id)}/images/${enc(a.image)}`, alt: `The selected region of page ${a.page}` }) : null,
       h("figcaption", { text: `Region of page ${a.page}` }));
   }
-  return h("blockquote", { class: "qt" }, h("span", { class: "qmeta", text: `Page ${a.page}` }), h("div", { class: "qbody", text: a.text }));
+  return h("blockquote", { class: "qt" }, h("span", { class: "qmeta", text: `Page ${a.page}` + (a.block_id ? ` · block ${a.block_id}` : "") }), h("div", { class: "qbody", text: a.text }));
 }
 
 function paintBot(m) {
