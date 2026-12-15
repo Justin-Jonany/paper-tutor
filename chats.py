@@ -736,7 +736,7 @@ def region_text(blocks, page, box):
 
 def _fence(text, tag):
     """Text that cannot close its own wrapper tag."""
-    return text.replace(f"</{tag}", f"<\\/{tag}")
+    return re.sub(rf"</(?=\s*{tag})", r"<\\/", text, flags=re.IGNORECASE)
 
 
 def prompt_text(content, attachments):
