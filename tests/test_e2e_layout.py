@@ -12,6 +12,13 @@ def width(page, sel):
     return page.locator(sel).bounding_box()["width"]
 
 
+def reload_when_idle(page):
+    """Reload once PDF.js has drawn the open paper's first page: a reload while it is still fetching aborts its requests,
+    and the page's own log (`watched`) records those aborts as failures."""
+    expect(page.locator('.page[data-page-number="1"] canvas')).to_be_visible()
+    page.reload()
+
+
 def drag(page, sel, dx):
     box = page.locator(sel).bounding_box()
     x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
@@ -84,11 +91,11 @@ def test_sizes_and_collapsed_states_survive_a_reload(page, tutor_server, watched
     drag(page, "#div-lib", 70)
     drag(page, "#div-chat", -40)
     lib, chat = width(page, "#library"), width(page, "#chat")
-    page.reload()
+    reload_when_idle(page)
     expect(page.locator(".paper")).to_have_count(1)
     assert abs(width(page, "#library") - lib) <= 1 and abs(width(page, "#chat") - chat) <= 1
     page.click("#toggle-chat")
-    page.reload()
+    reload_when_idle(page)
     expect(page.locator(".paper")).to_have_count(1)
     expect(page.locator("#chat")).to_be_hidden()
     expect(page.locator("#toggle-chat")).to_have_attribute("aria-pressed", "false")
@@ -96,7 +103,7 @@ def test_sizes_and_collapsed_states_survive_a_reload(page, tutor_server, watched
     page.click("#toggle-chat")   # reopening gives back the size it had
     assert abs(width(page, "#chat") - chat) <= 1
     page.click("#toggle-lib")
-    page.reload()
+    reload_when_idle(page)
     expect(page.locator("#library")).to_be_hidden()
     assert watched == []
 

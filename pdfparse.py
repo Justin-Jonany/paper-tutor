@@ -450,17 +450,24 @@ def is_number(text):
     return bool(re.match(r"^[\\$\s{}+\-−±~≈<>]*\d", text))
 
 
+class GroupRow(list):
+    """A one-cell row that names the group (a side label) of the rows after it; an empty label ends the group."""
+
+
 def table_text(grid):
     """Rows as '- Col = value; Col = value', grouped header cells joined with ' / '
     (the convention of ingest.py)."""
-    grid = [[clean(c or "") for c in row] for row in grid]
-    grid = [r for r in grid if any(r)]
+    grid = [GroupRow([clean(r[0])]) if isinstance(r, GroupRow) else [clean(c or "") for c in r] for r in grid]
+    grid = [r for r in grid if isinstance(r, GroupRow) or any(r)]
+    if grid and isinstance(grid[0], GroupRow):       # nothing above it to head
+        grid[0] = list(grid[0])
     if not grid:
         return ""
     width = max(len(r) for r in grid)
-    grid = [r + [""] * (width - len(r)) for r in grid]
+    grid = [r if isinstance(r, GroupRow) else r + [""] * (width - len(r)) for r in grid]
     n_head = 1
-    while n_head < min(4, len(grid) - 1) and not any(is_number(c) for c in grid[n_head][1:]):
+    while (n_head < min(4, len(grid) - 1) and not isinstance(grid[n_head], GroupRow)
+           and not any(is_number(c) for c in grid[n_head][1:])):
         n_head += 1
     if n_head >= len(grid):
         n_head = 1
@@ -480,6 +487,9 @@ def table_text(grid):
         heads.append(" / ".join(parts))
     lines, group = [], ""
     for row in grid[n_head:]:
+        if isinstance(row, GroupRow):
+            group = row[0]
+            continue
         filled = [(h, v) for h, v in zip(heads, row) if v]
         if not filled:
             continue
@@ -491,12 +501,125 @@ def table_text(grid):
     return "\n".join(lines)
 
 
-def expand_rows(grid):
-    """A table with no rule between its rows comes out as one tall row whose cells hold one line
-    per row. Split such a row when every multi-line cell has the same number of lines; otherwise
-    the lines are one wrapped cell."""
+def side_labels(page, rect):
+    """Rotated text lines in rect as (text, box): a label written sideways beside the rows it names."""
     out = []
-    for row in grid:
+    for blk in page.get_text("dict", clip=rect, flags=pymupdf.TEXT_MEDIABOX_CLIP)["blocks"]:
+        for ln in blk.get("lines", []) if blk["type"] == 0 else []:
+            text = clean(" ".join(sp["text"] for sp in ln["spans"]))
+            if abs(ln["dir"][0]) < 0.9 and text:
+                out.append((text, pymupdf.Rect(ln["bbox"])))
+    return out
+
+
+def physical_rows(page, cells, rect, turned, least=2):
+    """A table row the finder returned tall, cut into the rows it is typeset as: the words are
+    grouped into lines by their vertical position across all the columns, so a label that spans
+    several rows can neither join them nor be counted as one of them. cells are the column
+    x-ranges, turned the rotated labels of the table. A line with text in one column only is
+    a label (when it is the first column) or the wrapped end of a cell. Returns None unless
+    at least `least` lines hold text in two or more columns, i.e. unless the row really is several rows."""
+    words = [w for w in page.get_text("words", clip=rect)
+             if rect.y0 <= (w[1] + w[3]) / 2 <= rect.y1
+             and not any(t.contains(pymupdf.Point((w[0] + w[2]) / 2, (w[1] + w[3]) / 2)) for _, t in turned)]
+    columns = [i for i, c in enumerate(cells) if c]
+    if not words or not columns:
+        return None
+    tol = .3 * sorted(w[3] - w[1] for w in words)[len(words) // 2]      # words of one line differ by far less
+    bands = []                                       # [centre, {column: [(x, word)]}]
+    for w in sorted(words, key=lambda w: (w[1] + w[3]) / 2):
+        cy, cx = (w[1] + w[3]) / 2, (w[0] + w[2]) / 2
+        col = next((i for i in columns if cells[i][0] <= cx <= cells[i][1]), None)
+        if col is None:                              # in a gutter: the nearest column
+            col = min(columns, key=lambda i: min(abs(cx - cells[i][0]), abs(cx - cells[i][1])))
+        if not bands or cy - bands[-1][0] > tol:
+            bands.append([cy, {}])
+        bands[-1][1].setdefault(col, []).append((w[0], w[4]))
+    lines = [(cy, {c: " ".join(t for _, t in sorted(ws)) for c, ws in cols.items()}) for cy, cols in bands]
+    data = [i for i, (_, cols) in enumerate(lines) if len(cols) >= 2]
+    if len(data) < least:
+        return None
+    first = min(c for _, cols in lines for c in cols)
+    # a first column filled in only some of the rows, beside a column filled in all of them,
+    # holds side labels written once for several rows
+    sparse = (len(data) > 2 and sum(first in lines[i][1] for i in data) <= len(data) / 2
+              and all(len(lines[i][1]) >= 2 for i in data))
+    rows, labels = [], []                            # data rows; (centre, text, 'above' or None) of each label
+    gap = sorted(lines[b][0] - lines[a][0] for a, b in zip(data, data[1:]) if b == a + 1)
+    pitch = gap[len(gap) // 2] if gap else None
+    for i, (cy, cols) in enumerate(lines):
+        if i in data:
+            if sparse and first in cols:
+                labels.append((cy, cols.pop(first), None))
+            rows.append((cy, cols))
+        elif len(cols) == 1 and first in cols and any(j < i for j in data) and any(j > i for j in data):
+            before = max(j for j in data if j < i)
+            after = min(j for j in data if j > i)
+            on_grid = pitch is None or lines[after][0] - lines[before][0] >= 1.5 * pitch
+            labels.append((cy, cols[first], "above" if on_grid else None))
+        elif len(cols) == 1 and first in cols and not any(j < i for j in data):
+            labels.append((cy, cols[first], "above"))
+        elif rows:                                   # the wrapped end of a cell of the row above
+            c, text = next(iter(cols.items()))
+            rows[-1][1][c] = f"{rows[-1][1].get(c, '')} {text}".strip()
+    labels += [((b.y0 + b.y1) / 2, t, None) for t, b in turned if rect.y0 <= (b.y0 + b.y1) / 2 <= rect.y1]
+    sides = [l for l in labels if l[2] is None]       # centred on the rows they name
+    tops = [l for l in labels if l[2] == "above"]     # on a line of their own above their rows
+    width = len(cells)
+    out, current = [], None
+    for cy, cols in rows:
+        label = ""
+        if sides:
+            label = min(sides, key=lambda l: abs(l[0] - cy))[1]
+        elif any(l[0] <= cy for l in tops):
+            label = max((l for l in tops if l[0] <= cy), key=lambda l: l[0])[1]
+        if label != current and (label or current is not None):
+            out.append(GroupRow([label]))
+        current = label
+        out.append([cols.get(i, "") for i in range(width)])
+    return out
+
+
+def tall_rows(page, tb, grid):
+    """For each row of the finder's grid whose cells hold several lines, the rows it is typeset as
+    (see physical_rows). When the table has side labels, a tall row of a single line plus a
+    label is cut too: a label line above a lone row is not the first line of a wrapped cell."""
+    tall = [n for n, row in enumerate(grid) if n < len(tb.rows) and any("\n" in (c or "") for c in row)]
+    if not tall:
+        return {}
+    width = max(len(r) for r in grid)
+    spare = [None] * width                           # a column's x-range, from any row that has the cell
+    for r in tb.rows:
+        for i, c in enumerate(r.cells[:width]):
+            if c and spare[i] is None:
+                spare[i] = (c[0], c[2])
+    turned = side_labels(page, pymupdf.Rect(tb.bbox))
+
+    def cut(n, least):
+        r = tb.rows[n]
+        cells = [(c[0], c[2]) if c else spare[i] for i, c in enumerate(r.cells[:width])]
+        return physical_rows(page, cells, pymupdf.Rect(r.bbox), turned, least)
+
+    found = {n: cut(n, 2) for n in tall}
+    if any(isinstance(x, GroupRow) for rows in found.values() if rows for x in rows):
+        for n in tall:
+            if not found[n]:
+                again = cut(n, 1)
+                found[n] = again if again and any(isinstance(x, GroupRow) for x in again) else None
+    return {n: rows for n, rows in found.items() if rows}
+
+
+def expand_rows(grid, geometry=None):
+    """A table with no rule between its rows comes out as one tall row whose cells hold one line
+    per row. Cut such a row by the geometry of its text lines (geometry maps a row index to
+    its cut rows); without it, split the row when every multi-line cell has the same number of
+    lines, otherwise the lines are one wrapped cell."""
+    out = []
+    for n, row in enumerate(grid):
+        cut = geometry.get(n) if geometry else None
+        if cut:
+            out += cut
+            continue
         parts = [(c or "").split("\n") for c in row]
         sizes = [len(p) for p in parts if any(x.strip() for x in p)]
         k = max(sizes, default=1)
@@ -617,7 +740,7 @@ def find_tables(page, lines, drawings, body):
         cells = [c for r in grid for c in r]
         filled = sum(bool(c and c.strip()) for c in cells) / len(cells)
         head, rect = header_rows_above(page, tb, lines, body)
-        out.append((rect or pymupdf.Rect(tb.bbox), table_text(head + expand_rows(grid)), filled < .15))
+        out.append((rect or pymupdf.Rect(tb.bbox), table_text(head + expand_rows(grid, tall_rows(page, tb, grid))), filled < .15))
     return out
 
 
