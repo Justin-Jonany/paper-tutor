@@ -176,9 +176,31 @@ def test_truncated_html_still_converts_what_is_there(convert):
     assert [s["title"] for s in paper["sections"]][-2:] == ["Appendix A Proof of the estimator", "A.1 Variance bound"]
 
 
-def test_a_bad_arxiv_id_is_refused_before_any_download():
+def test_a_bad_arxiv_id_is_refused_before_any_download(monkeypatch, tmp_path):
+    monkeypatch.setattr(ingest, "PAPERS", tmp_path / "papers")
+    monkeypatch.setattr(ingest.urllib.request, "urlopen", lambda *a, **k: pytest.fail("download attempted"))
     with pytest.raises(SystemExit, match="not an arXiv id"):
         ingest.download("../../etc/passwd")
+    assert not (tmp_path / "papers").exists()   # a refused id must not even create the folder
+
+
+def test_download_creates_a_papers_folder_that_does_not_exist_yet(monkeypatch, tmp_path):
+    class Reply:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self):
+            return b"fetched bytes"
+
+    target = tmp_path / "new" / "papers"
+    monkeypatch.setattr(ingest, "PAPERS", target)
+    monkeypatch.setattr(ingest.urllib.request, "urlopen", lambda *a, **k: Reply())
+    ingest.download("2608.26762")
+    assert (target / "2608.26762.html").read_bytes() == b"fetched bytes"
+    assert (target / "2608.26762.pdf").read_bytes() == b"fetched bytes"
 
 
 @pytest.mark.parametrize("html", [

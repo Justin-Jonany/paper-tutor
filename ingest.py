@@ -25,6 +25,7 @@ ROW = "- "          # table rows are the lines of a block that start with this
 def download(pid):
     if not re.fullmatch(r"\d{4}\.\d{4,5}(v\d+)?", pid):
         sys.exit(f"not an arXiv id: {pid}")
+    PAPERS.mkdir(parents=True, exist_ok=True)   # PAPERS_DIR may point at a folder that does not exist yet
     for kind, suffix in (("html", "html"), ("pdf", "pdf")):
         with urllib.request.urlopen(f"https://arxiv.org/{kind}/{pid}", timeout=60) as r:
             (PAPERS / f"{pid}.{suffix}").write_bytes(r.read())
