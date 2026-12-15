@@ -181,3 +181,21 @@ def test_report_uses_the_totals_when_the_runner_recorded_them(tmp_path):
     pairs[0][0].update({"completion_tokens_total": 200, "gen_seconds": 4.0})
     rf, gf = write(tmp_path, pairs)
     assert "| completion tokens per engine-second (prompt processing included) | 50.0 | 50.0 |" in run_report(rf, gf)
+
+
+def test_agreement_of_code_and_judge_is_shown_only_when_both_graded(tmp_path):
+    pairs = []
+    for i in range(6):
+        r, g = rec("modelA", "A", f"q{i:02d}", CATS[i % 4], "correct")
+        g.update(code_outcome="correct" if i < 4 else "needs_judge", graded_by="judge")
+        if i == 3:
+            g["outcome"] = "wrong"        # code was certain, the judge disagreed
+        pairs.append((r, g))
+    text = run_report(*write(tmp_path, pairs))
+    assert "### Code grader and judge" in text
+    assert "code was undecided on 2 of them" in text
+    assert "On the 4 where code was certain, the judge gave the same label on 3 (75.0%)" in text
+    assert "| correct | wrong | 1 |" in text
+    assert "secret answer text" not in text
+    plain = run_report(*write(tmp_path, [rec("modelA", "A", "q01", "single_fact", "correct")]))
+    assert "Code grader and judge" not in plain

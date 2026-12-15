@@ -6,7 +6,8 @@
 
 One cell = (model label, condition). The report names the files it was built from. It never
 prints question, answer or fact text and never lists item ids: for held-out papers that means
-per paper id and per category only. Calls graded needs_judge are left out of the rates and
+per paper id and per category only. When grade.py ran with --judge-all, each cell also shows how often the
+judge agreed with the code grader where code was certain. Calls graded needs_judge are left out of the rates and
 counted separately; calls that ended in an error are counted and left out.
 """
 import argparse
@@ -112,7 +113,7 @@ def build_cells(results, grades):
             c["pending"] += 1
             c["why"].setdefault(r["id"], set()).add("awaiting the judge")
         else:
-            c["rows"].append({**r, **{k: g.get(k) for k in ("outcome", "refused", "false_refusal", "correct_refusal", "cause")}})
+            c["rows"].append({**r, **{k: g.get(k) for k in ("outcome", "refused", "false_refusal", "correct_refusal", "cause", "code_outcome")}})
     return cells
 
 
@@ -167,6 +168,7 @@ def cell_section(model, cond, c):
     L += ["", "### Outcomes", "", md_table([""] + OUT_HEAD, outcome_table(rows, lambda r: "all")), "",
           "### By question category", "", md_table(["category"] + OUT_HEAD, outcome_table(rows, lambda r: r["category"])), "",
           "### By paper", "", md_table(["paper"] + OUT_HEAD, outcome_table(rows, lambda r: r["paper"])), ""]
+    L += agreement_section(rows)
     n = len(rows)
     ncalls = [len(r.get("tool_calls") or []) for r in rows]
     L += ["### Tool use", "",
@@ -185,6 +187,26 @@ def cell_section(model, cond, c):
           "final call's tokens over the turn's total time, which reads low when tools were used). "
           f"Available for {len(tps)} of {n} calls.", ""]
     return "\n".join(L)
+
+
+def agreement_section(rows):
+    """When the judge graded answers the code grader had also graded, how often they agree on the ones code was
+    certain about (code_outcome is only written by grade.py --judge-all). Counts only, no ids."""
+    both = [r for r in rows if r.get("code_outcome") in OUTCOMES]
+    if not any(r.get("code_outcome") for r in rows):
+        return []
+    same = sum(r["code_outcome"] == r["outcome"] for r in both)
+    L = ["### Code grader and judge", "",
+         f"Calls the judge graded next to a code grade: {sum(bool(r.get('code_outcome')) for r in rows)}; "
+         f"code was undecided on {sum(r.get('code_outcome') == 'needs_judge' for r in rows)} of them. "
+         f"On the {len(both)} where code was certain, the judge gave the same label on {pct(same, len(both))}."]
+    split = defaultdict(int)
+    for r in both:
+        if r["code_outcome"] != r["outcome"]:
+            split[(r["code_outcome"], r["outcome"])] += 1
+    if split:
+        L += ["", md_table(["code said", "judge said", "calls"], [[c, j, n] for (c, j), n in sorted(split.items())])]
+    return L + [""]
 
 
 def tokens_per_second(r):
