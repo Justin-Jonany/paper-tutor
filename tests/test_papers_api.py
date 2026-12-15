@@ -156,14 +156,12 @@ def test_upload_body_is_read_in_bounded_chunks(server, monkeypatch):
     assert reads and all(0 < n <= 1000 for n in reads) and len(reads) > 2
 
 
-def test_upload_one_connection_serves_the_next_request_after_an_error(server):
+def test_an_error_answer_closes_the_connection(server):
     c = http.client.HTTPConnection("127.0.0.1", server.port, timeout=10)
     c.request("POST", "/api/papers", b"not a pdf", PDF_TYPE)
     r = c.getresponse()
     r.read()
-    assert r.status == 400
-    c.request("GET", "/api/papers")   # the connection was kept (the body had been read)
-    assert c.getresponse().status == 200
+    assert r.status == 400 and r.getheader("Connection") == "close"
     c.close()
 
 
@@ -425,10 +423,80 @@ def test_a_foreign_origin_cannot_change_the_library(files, net, origin):
     assert jget(files, "/api/papers")[1] == before and (files.lib.root / "ready-paper").is_dir()
 
 
-@pytest.mark.parametrize("origin", ["http://localhost:8765", "http://127.0.0.1:3000"])
-def test_a_local_origin_may_change_the_library(files, origin):
-    assert api(files, "POST", "/api/papers?name=a.pdf", make_pdf(["x"]), {**PDF_TYPE, "Origin": origin})[0] == 201
-    assert api(files, "DELETE", "/api/papers/ready-paper", headers={"Origin": origin})[0] == 200
+def test_the_servers_own_origin_may_change_the_library(files):
+    for host in ("localhost", "127.0.0.1"):
+        h = {"Origin": f"http://{host}:{files.port}"}
+        assert api(files, "POST", "/api/papers?name=a.pdf", make_pdf([host]), {**PDF_TYPE, **h})[0] == 201
+    assert api(files, "DELETE", "/api/papers/ready-paper", headers={"Origin": f"http://localhost:{files.port}"})[0] == 200
+
+
+@pytest.mark.parametrize("origin", ["http://localhost:8765", "http://127.0.0.1:3000", "http://127.0.0.1", "http://localhost",
+                                    "https://127.0.0.1:{port}", "http://127.0.0.1:{port}.evil.example", "http://[::1]:{port}"])
+def test_another_local_origin_cannot_change_the_library(files, net, origin):
+    # a page served by another program on this machine is as foreign as any website
+    net.reply = AssertionError("must not be called")
+    h = {"Origin": origin.format(port=files.port)}
+    before = jget(files, "/api/papers")[1]
+    assert api(files, "POST", "/api/papers?name=a.pdf", make_pdf(["x"]), {**PDF_TYPE, **h})[0] == 403
+    assert api(files, "POST", "/api/papers/arxiv", json.dumps({"ids": ["2401.00001"]}), h)[0] == 403
+    assert api(files, "POST", "/api/chat", json.dumps(ask("hello")), h)[0] == 403
+    assert api(files, "DELETE", "/api/papers/ready-paper", headers=h)[0] == 403
+    assert jget(files, "/api/papers")[1] == before and (files.lib.root / "ready-paper").is_dir() and net.urls == []
+
+
+def refused_with_a_second_request_inside(server, outer_head, inner):
+    """Send a request that gets refused, whose body is a second request, on one socket.
+    Returns the bytes the server sent and whether it closed the connection."""
+    request = outer_head + f"Content-Length: {len(inner)}\r\n\r\n".encode() + inner
+    with socket.create_connection(("127.0.0.1", server.port), timeout=5) as s:
+        s.sendall(request)
+        out, closed = b"", False
+        try:
+            while chunk := s.recv(65536):
+                out += chunk
+            closed = True
+        except socket.timeout:
+            pass
+    return out, closed
+
+
+@pytest.mark.parametrize("what", ["origin", "host"])
+@pytest.mark.parametrize("target", ["POST /api/papers", "POST /api/papers/arxiv", "POST /api/chat", "DELETE /api/papers/queued-paper"])
+def test_a_refused_request_cannot_smuggle_a_second_one(files, net, target, what):
+    net.reply = AssertionError("must not be called")
+    inner = (b"DELETE /api/papers/ready-paper HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\n\r\n"
+             b"POST /api/papers/arxiv HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 2\r\n\r\n{}")
+    host = "127.0.0.1" if what == "origin" else "evil.example"
+    origin = "Origin: https://evil.example\r\n" if what == "origin" else ""
+    head = (f"{target} HTTP/1.1\r\nHost: {host}\r\n{origin}Content-Type: text/plain;charset=UTF-8\r\n"
+            "Connection: keep-alive\r\n").encode()
+    before = jget(files, "/api/papers")[1]
+    out, closed = refused_with_a_second_request_inside(files, head, inner)
+    assert out.count(b"HTTP/1.") == 1 and closed, out
+    assert out.split()[1] in (b"403", b"404")
+    assert jget(files, "/api/papers")[1] == before and (files.lib.root / "ready-paper").is_dir() and net.urls == []
+
+
+def test_a_get_with_a_body_does_not_keep_the_body_as_a_request(files):
+    inner = b"DELETE /api/papers/ready-paper HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\n\r\n"
+    out, closed = refused_with_a_second_request_inside(files, b"GET /api/papers HTTP/1.1\r\nHost: 127.0.0.1\r\n", inner)
+    assert out.count(b"HTTP/1.") == 1 and closed and (files.lib.root / "ready-paper").is_dir()
+
+
+def test_every_error_answer_says_connection_close(files):
+    for method, path, body, h in [("GET", "/api/papers/nope/pdf", None, {}), ("GET", "/nothing", None, {}),
+                                  ("DELETE", "/api/papers/nope", None, {}), ("POST", "/api/other", b"{}", {}),
+                                  ("GET", "/api/papers/ready-paper/pdf", None, {"Range": "bytes=999999-"})]:
+        status, r, _ = api(files, method, path, body, h)
+        assert status >= 400 and r.getheader("Connection") == "close", (path, status)
+
+
+def test_a_content_length_with_a_non_ascii_digit_is_a_400_not_a_dead_handler(files):
+    status, body = raw_request(files, "POST /api/papers HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/pdf\r\n"
+                                      "Content-Length: \u00b2\r\nConnection: close\r\n\r\nab".encode("latin-1"))
+    assert status == 400 and json.loads(body)["error"]
+    status, body = raw_request(files, b"POST /api/chat HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: -1\r\nConnection: close\r\n\r\n")
+    assert status == 400
 
 
 # ---- chat on papers that are not ready ------------------------------------------------------
