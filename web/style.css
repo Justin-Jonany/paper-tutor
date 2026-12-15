@@ -57,7 +57,7 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 #vfind[data-state="none"] #v-q{border-color:var(--bad)}
 .sep{width:1px;align-self:stretch;background:var(--line)}
 #vbody{flex:1;min-height:0;display:flex}
-#voutline{flex:0 0 220px;overflow:auto;border-right:1px solid var(--line);padding:6px 8px;font-size:13px;background:var(--card)}
+#voutline{flex:0 0 clamp(150px,32%,220px);overflow:auto;border-right:1px solid var(--line);padding:6px 8px;font-size:13px;background:var(--card)}
 #voutline ul{list-style:none;margin:0;padding-left:12px}#voutline>ul{padding-left:0}
 #voutline .olink{border:0;background:transparent;padding:2px 4px;text-align:left;overflow-wrap:anywhere}
 #voutline details{border:0;padding:0;margin:0}#voutline summary{cursor:pointer}
