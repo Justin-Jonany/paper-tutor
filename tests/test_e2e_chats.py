@@ -510,3 +510,57 @@ def test_a_partial_answer_can_be_regenerated_and_both_stay(page, srv, engine, wa
     page.locator(".mrow.bot .swp").click()
     expect(page.locator(".mrow.bot .badge.warn")).to_contain_text("Stopped early")
     assert watched == ["request failed: " + page.url + "api/chat"]   # only the request the reader stopped
+
+
+# ---- smaller items ----------------------------------------------------------------------------------
+def test_a_paper_can_get_a_title_of_the_readers_own_and_go_back_to_the_automatic_one(page, srv, watched):
+    open_page(page, srv)
+    auto = jget(srv, "/api/papers")[0]["title"]
+    page.locator(".paper .ren").click()
+    expect(page.locator(".paper .auto")).to_have_count(0)   # nothing to go back to yet
+    page.fill(".rename-in", "My <b>kiln</b> notes")
+    page.press(".rename-in", "Enter")
+    expect(page.locator(".ptitle")).to_have_text("My <b>kiln</b> notes")
+    expect(page.locator("#chat-title")).to_have_text("My <b>kiln</b> notes")
+    expect(page.locator(".ptitle b")).to_have_count(0)
+    entry = jget(srv, "/api/papers")[0]
+    assert entry["title"] == "My <b>kiln</b> notes" and entry["title_custom"] is True
+    page.reload()
+    expect(page.locator(".ptitle")).to_have_text("My <b>kiln</b> notes")
+    page.locator(".paper .ren").click()
+    page.locator(".paper .auto").click()
+    expect(page.locator(".paper .rename-in")).to_have_count(0)
+    expect(page.locator(".ptitle")).to_have_text(auto)
+    page.locator(".paper .ren").click()
+    expect(page.locator(".paper .auto")).to_have_count(0)   # the list has the automatic title again, so nothing to go back to
+    assert jget(srv, "/api/papers")[0]["title_custom"] is False
+    assert watched == []
+
+
+def test_the_delete_question_says_how_many_chats_and_highlights_go_with_the_paper(page, srv, watched):
+    for t in ("One", "Two"):
+        make_chat(srv, t)
+    jsend(srv, "POST", f"/api/papers/{PAPER_ID}/highlights", {"page": 1, "rects": [[0, 0, 10, 10]], "text": "x"})
+    open_page(page, srv)
+    page.locator(".paper .del").click()
+    expect(page.locator(".paper .confirm")).to_contain_text("2 chats and 1 highlight are deleted too")
+    page.locator(".paper .confirm button", has_text="Cancel").click()
+    assert len(jget(srv, "/api/chats")["chats"]) == 2
+    page.locator(".paper .del").click()
+    page.locator(".paper .confirm .danger").click()
+    expect(page.locator(".paper")).to_have_count(0)
+    assert jget(srv, "/api/chats")["chats"] == []
+    assert watched == []
+
+
+def test_a_damaged_chats_file_is_reported_in_one_plain_line(page, start_tutor, data, watched):
+    (data / "chats.db").write_bytes(b"\x00garbage" * 1000)
+    srv = start_tutor(data=data)
+    page.goto(srv.base)
+    expect(page.locator("#health-note")).to_contain_text("set aside as chats.db.corrupt-")
+    expect(page.locator("#health-note")).to_be_visible()
+
+
+def test_no_notice_when_the_chats_file_is_fine(page, srv, watched):
+    open_page(page, srv)
+    expect(page.locator("#health-note")).to_be_hidden()

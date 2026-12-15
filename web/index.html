@@ -17,6 +17,7 @@
   <button id="toggle-chat" type="button" aria-pressed="true" title="Show or hide the chat (Alt+2)">Chat</button>
   <span id="engine">engine: checking</span>
 </header>
+<div id="health-note" class="warn" role="status" hidden></div>
 <main id="app">
   <aside id="library" aria-label="Library, chats and highlights">
     <div id="side-tabs" class="tabs" role="group" aria-label="Left panel">
@@ -38,7 +39,6 @@
         <button id="clear-results" type="button" hidden>Clear messages</button>
       </div>
       <div id="libnote" class="mut"></div>
-      <div id="health-note" class="mut warn" role="status" hidden></div>
       <ul id="papers"></ul>
     </div>
     <div id="pane-chats" class="pane" hidden>

@@ -7,7 +7,7 @@ import { initSelection } from "./selection.js";
 import { initRegion } from "./region.js";
 import { highlights } from "./highlights.js";
 import { chat, initChat } from "./chat.js";
-import { initSidebar } from "./sidebar.js";
+import { initSidebar, showSideTab } from "./sidebar.js";
 import { initChatList } from "./chatlist.js";
 
 let openId = null, first = true;
@@ -49,6 +49,7 @@ function closeOpen() {
 const library = createLibrary({
   onOpen: open,
   onPapers,
+  onDrop: () => showSideTab("lib"),
   onRemoved(id) { chat.drop(id); if (id === openId) closeOpen(); },
 });
 
@@ -74,6 +75,11 @@ async function health() {
   try {
     const h = await (await fetch("/api/health")).json();
     $("engine").textContent = h.engine === "ok" ? `engine ${h.url} ok, context ${fmt(h.ctx)}` : `engine DOWN (${h.url})`;
+    // One plain line when the saved chats are not as the reader left them.
+    const c = h.chats, note = $("health-note");
+    note.textContent = !c ? "" : !c.ok ? `Saved chats are unavailable: ${c.error}`
+      : c.recovered ? `The saved-chats file could not be read and was set aside${c.recovered.moved_to ? " as " + c.recovered.moved_to : ""}; chats start empty again.` : "";
+    note.hidden = !note.textContent;
   } catch { $("engine").textContent = "tutor server not reachable"; }
 }
 health(); setInterval(health, 15000);
