@@ -20,6 +20,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from fake_engine import FakeEngine  # noqa: E402
 
+# The default 5 s for every expect() is too tight when the machine runs other suites at once (PDF.js's first load alone
+# can take longer); a passing check still returns the moment its condition holds, so this only costs time on a failure.
+expect.set_options(timeout=20_000)
+
 # The synthetic paper's package in the fixture library; its blocks.json is tests/fixtures/synth/blocks.json.
 PAPER_ID = "2608.26762"
 

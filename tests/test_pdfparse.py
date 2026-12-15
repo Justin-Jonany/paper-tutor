@@ -1,5 +1,6 @@
 """pdfparse.py on PDFs built inside the tests (invented ecology text, no real papers, no network)."""
 import json
+import re
 import time
 
 import pymupdf
@@ -275,6 +276,120 @@ def test_table_becomes_rows_with_caption_and_crop(tmp_path):
     assert data["quality"]["flagged_pages"] == []
 
 
+def test_a_column_edge_through_a_word_does_not_cut_the_word_between_two_cells(tmp_path):
+    b = Builder()
+    page = b.new_page()
+    b.text(72, 110, 468, "Table 6: Totals by site.", size=9, h=20)
+    edges = [72, 142, 212, 282]
+    for r, (a, t, s) in enumerate([("Site", "Total", "Share"), ("Alder", "123456789.1234", "4.1"), ("Birch", "987654321.4567", "5.0")]):
+        for c, text in enumerate((a, t, s)):
+            page.draw_rect(pymupdf.Rect(edges[c], 135 + r * 18, edges[c + 1], 153 + r * 18), width=0.8)
+            # the long numbers start late in their cell and run over its right edge; the next cell starts later still
+            dx = 4 if not r else (8, 12)[c - 1] if c else 4
+            page.insert_text((edges[c] + dx, 148 + r * 18), text, fontsize=9, fontname="helv")
+    data = parse_pdf(b.save(tmp_path / "cut.pdf"), tmp_path / "pkg", "cut")
+    table = next(x for x in data["blocks"] if x["type"] == "table")
+    assert table["text"].split("\n") == ["- Site = Alder; Total = 123456789.1234; Share = 4.1",
+                                         "- Site = Birch; Total = 987654321.4567; Share = 5.0"]
+
+
+def test_a_word_that_starts_left_of_the_first_column_keeps_its_first_letters(tmp_path):
+    b = Builder()
+    page = b.new_page()
+    b.text(72, 110, 468, "Table 7: Counts by site.", size=9, h=20)
+    for r, row in enumerate([["Site", "Count", "Share"], ["Alderwood", "12", "4.1"], ["Birchwood", "7", "5.0"]]):
+        for c, text in enumerate(row):
+            x = 100 + c * 70
+            page.draw_rect(pymupdf.Rect(x, 135 + r * 18, x + 70, 153 + r * 18), width=0.8)
+            page.insert_text((x + 4 - (14 if c == 0 and r else 0), 148 + r * 18), text, fontsize=9, fontname="helv")
+    data = parse_pdf(b.save(tmp_path / "edge.pdf"), tmp_path / "pkg", "edge")
+    table = next(x for x in data["blocks"] if x["type"] == "table")
+    assert table["text"].split("\n") == ["- Site = Alderwood; Count = 12; Share = 4.1", "- Site = Birchwood; Count = 7; Share = 5.0"]
+
+
+def test_a_header_or_cell_with_an_equals_sign_cannot_be_read_as_a_value(tmp_path):
+    b = Builder()
+    page = b.new_page()
+    b.text(72, 110, 468, "Table 5: Gain by budget.", size=9, h=20)
+    draw_table(page, 72, 135, [["Site", "Gain (B = 1)", "Gain (B = 2)"], ["Alder", "3.2", "4.1"], ["Birch; east", "2.7", "5.0"]])
+    data = parse_pdf(b.save(tmp_path / "eq.pdf"), tmp_path / "pkg", "eq")
+    table = next(x for x in data["blocks"] if x["type"] == "table")
+    assert table["text"].split("\n") == ["- Site = Alder; Gain (B=1) = 3.2; Gain (B=2) = 4.1",
+                                         "- Site = Birch, east; Gain (B=1) = 2.7; Gain (B=2) = 5.0"]
+    for line in table["text"].split("\n"):
+        assert all(c.count(" = ") == 1 for c in line[2:].split("; "))
+
+
+def sideways_page(doc, turn, rows, upright=None):
+    """A portrait page whose text runs up the page (turn 90) or down it (turn 270): a caption and a
+    ruled table laid out as on a landscape page, then drawn turned. upright is an ordinary
+    horizontal line (text, x, y) set on the same page."""
+    page = doc.new_page(width=W, height=H)
+    lw, lh = H, W                                    # the landscape frame the page is read in
+
+    def at(x, y):                                    # a point of the landscape frame on the portrait page
+        return pymupdf.Point(y, H - x) if turn == 90 else pymupdf.Point(W - y, x)
+
+    page.insert_text(at(72, 60), "Table 4: Counts by site, set sideways.", fontsize=9, fontname="helv", rotate=turn)
+    for r, row in enumerate(rows):
+        for c, cell in enumerate(row):
+            a, b = at(72 + c * 110, 80 + r * 18), at(72 + (c + 1) * 110, 80 + (r + 1) * 18)
+            page.draw_rect(pymupdf.Rect(a, b).normalize(), width=0.8)
+            page.insert_text(at(72 + c * 110 + 4, 80 + (r + 1) * 18 - 5), cell, fontsize=9, fontname="helv", rotate=turn)
+    if upright:
+        page.insert_text((upright[1], upright[2]), upright[0], fontsize=9, fontname="helv")
+    return page
+
+
+SIDEWAYS_SITES = ["Alder Creek", "Birch Run", "Cedar Bend", "Elm Gap", "Fir Hollow", "Hazel Ford", "Larch Point", "Maple Reach"]
+SIDEWAYS_ROWS = [["Site", "Density", "Interval"]] + [[n, f"{i + 3}.{i + 1}", f"{i + 1}.5-{i + 5}.9"] for i, n in enumerate(SIDEWAYS_SITES)]
+SIDEWAYS_TEXT = [f"- Site = {n}; Density = {i + 3}.{i + 1}; Interval = {i + 1}.5-{i + 5}.9" for i, n in enumerate(SIDEWAYS_SITES)]
+
+
+@pytest.mark.parametrize("turn", [90, 270], ids=["text running up", "text running down"])
+def test_a_sideways_table_page_is_read_as_upright_rows(tmp_path, turn):
+    doc = pymupdf.open()
+    sideways_page(doc, turn, SIDEWAYS_ROWS)
+    path = tmp_path / "side.pdf"
+    doc.save(path)
+    data = parse_pdf(path, tmp_path / "pkg", "side")
+    check_invariants(data)
+    table = next(x for x in data["blocks"] if x["type"] == "table")
+    assert table["text"].split("\n") == SIDEWAYS_TEXT
+    assert table["label"] == "Table 4" and table["flags"] == []
+    assert data["quality"]["flagged_pages"] == []
+    # the box stays in the page's own frame: it surrounds the cells where they are drawn
+    cells = [pymupdf.Rect(w[:4]) for w in doc[0].get_text("words") if w[4] in ("3.1", "10.8", "Maple")]
+    assert all(pymupdf.Rect(table["bbox"]).contains(c) for c in cells)
+    crop = pymupdf.Pixmap(str(tmp_path / "pkg" / table["crop"]))
+    assert crop.width < crop.height                   # drawn turned: the picture of the table is tall, not wide
+
+
+def test_the_upright_parts_of_a_sideways_page_are_kept(tmp_path):
+    doc = pymupdf.open()
+    sideways_page(doc, 90, SIDEWAYS_ROWS, upright=("Sampling notes are kept in the field log.", 300, 300))
+    path = tmp_path / "mixed.pdf"
+    doc.save(path)
+    data = parse_pdf(path, tmp_path / "pkg", "mixed")
+    table = next(x for x in data["blocks"] if x["type"] == "table")
+    assert table["text"].split("\n") == SIDEWAYS_TEXT
+    note = next(x for x in data["blocks"] if "field log" in x["text"])
+    assert note["type"] == "paragraph" and note["text"] == "Sampling notes are kept in the field log."
+    assert pymupdf.Rect(note["bbox"]).contains(pymupdf.Rect(doc[0].search_for("field log")[0]))
+
+
+def test_a_page_of_upright_text_with_a_rotated_stamp_is_not_turned(tmp_path):
+    b = Builder()
+    page = b.new_page()
+    b.heading(72, 72, "1 Results")
+    b.para(72, 100, 468, prose(4, 0))
+    page.insert_text((30, 700), "Stamp: a long identifier set up the margin of the page " * 2, fontsize=9, fontname="helv", rotate=90)
+    data = parse_pdf(b.save(tmp_path / "stamp.pdf"), tmp_path / "pkg", "stamp")
+    assert [x["type"] for x in data["blocks"]] == ["heading", "paragraph"]
+    assert data["blocks"][1]["text"] == prose(4, 0)
+    assert data["quality"]["flagged_pages"] == []
+
+
 def test_grouped_headers_are_joined_with_a_slash(tmp_path):
     b = Builder()
     page = b.new_page()
@@ -284,6 +399,93 @@ def test_grouped_headers_are_joined_with_a_slash(tmp_path):
     data = parse_pdf(b.save(tmp_path / "grp.pdf"), tmp_path / "pkg", "grp")
     table = next(x for x in data["blocks"] if x["type"] == "table")
     assert table["text"].split("\n")[0] == "- Site = Alder; Spring / Adults = 14; Spring / Juveniles = 3"
+
+
+def side_label_table(path, groups, how):
+    """A table typeset with horizontal rules only (no ruled cells). Each (label, rows) group is
+    set between two rules, its label written once: on a line of its own above its rows
+    ("above"), centred beside them ("centred"), turned 90 degrees beside them ("turned"), or
+    not at all ("none"). Each row holds a name and 3 + 2 + 3 numbers in three column groups."""
+    doc = pymupdf.open()
+    page = doc.new_page(width=W, height=H)
+    page.insert_text((72, 110), "Table 1: Counts by habitat.", fontsize=9, fontname="helv")
+    xs, step, y = [72, 130, 240, 330, 420], 10.9, 140
+
+    def put(x, yy, s, **kw):
+        page.insert_text((x, yy), s, fontsize=9, fontname="helv", **kw)
+
+    page.draw_line((72, y), (500, y), width=0.8)
+    for x, s in zip(xs[2:], ["Spring (3)", "Summer (2)", "Autumn (3)"]):
+        put(x, y + step, s)
+    y += step + 3
+    for x0, x1 in ((xs[2], xs[3] - 10), (xs[3], xs[4] - 10), (xs[4], 500)):
+        page.draw_line((x0, y), (x1, y), width=0.3)
+    for x, s in zip(xs[1:], ["Site", "A1 B1 C1", "A2 B2", "A3 B3 C3"]):
+        put(x, y + step, s)
+    y += step + 4
+    page.draw_line((72, y), (500, y), width=0.5)
+    y += 2
+    n = 0
+    for gi, (label, rows) in enumerate(groups):
+        if how == "above":
+            put(xs[1] - 3, y + step - 2, label)
+            y += step
+        top = y
+        for name in rows:
+            n += 1
+            put(xs[1], y + step - 2, name)
+            for x, s in zip(xs[2:], [f"{n}.11 {n}.22 {n}.33", f"{n}.44 {n}.55", f"{n}.66 {n}.77 {n}.88"]):
+                put(x, y + step - 2, s)
+            y += step
+        mid = (top + y) / 2
+        if how == "centred":
+            put(xs[0], mid + 3, label)
+        elif how == "turned":
+            put(xs[0] + 8, mid + 15, label, rotate=90)
+        y += 3
+        page.draw_line((72, y), (500, y), width=0.5 if gi < len(groups) - 1 else 0.8)
+        y += 2
+    page.insert_textbox(pymupdf.Rect(72, y + 30, 540, y + 120), prose(2, 3), fontsize=10, fontname="tiro")
+    doc.save(path)
+    doc.close()
+    return path
+
+
+def parsed_rows(text):
+    """('group', [cell values]) for each '- [group] Col = value; ...' line of a table block."""
+    out = []
+    for line in text.split("\n"):
+        m = re.match(r"^- (?:\[([^\]]*)\] )?(.*)$", line)
+        out.append((m.group(1) or "", [c.split(" = ", 1)[1] for c in m.group(2).split("; ")]))
+    return out
+
+
+def expected_rows(groups, labelled=True):
+    out, n = [], 0
+    for label, names in groups:
+        for name in names:
+            n += 1
+            out.append((label if labelled else "", [name, f"{n}.11 {n}.22 {n}.33", f"{n}.44 {n}.55", f"{n}.66 {n}.77 {n}.88"]))
+    return out
+
+
+TWO_GROUPS = [("Reeds", ["Alder", "Birch", "Cedar", "Elm"]), ("Gravel", ["Fir", "Hazel", "Larch"])]
+
+
+@pytest.mark.parametrize("how", ["above", "centred", "turned"])
+@pytest.mark.parametrize("groups", [TWO_GROUPS[:1], TWO_GROUPS], ids=["one group", "two groups"])
+def test_a_side_label_is_kept_as_a_group_and_does_not_merge_the_rows_it_spans(tmp_path, how, groups):
+    data = parse_pdf(side_label_table(tmp_path / "t.pdf", groups, how), tmp_path / "pkg", "side")
+    tables = [b for b in data["blocks"] if b["type"] == "table"]
+    assert len(tables) == 1 and tables[0]["flags"] == []
+    assert parsed_rows(tables[0]["text"]) == expected_rows(groups)
+
+
+def test_a_table_without_side_labels_has_one_row_per_line(tmp_path):
+    rows = [("", ["Alder", "Birch", "Cedar", "Elm", "Fir"])]
+    data = parse_pdf(side_label_table(tmp_path / "t.pdf", rows, "none"), tmp_path / "pkg", "plain")
+    table = next(b for b in data["blocks"] if b["type"] == "table")
+    assert parsed_rows(table["text"]) == expected_rows(rows, labelled=False)
 
 
 def test_figure_with_caption(tmp_path):

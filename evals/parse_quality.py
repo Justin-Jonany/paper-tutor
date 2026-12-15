@@ -13,6 +13,9 @@ Measures (all in percent unless noted):
   zone                   matched sections whose appendix flag agrees with the parsed zone
   tables                 reference tables found by label (found/total)
   rows                   reference table rows recovered inside the matching parsed table
+  rows exact             reference table rows (those with numbers) for which one parsed row holds
+                         exactly that row's numbers, in order, and no other row's; stricter than
+                         "rows", which accepts a row whose words only appear inside a longer one
   math sent              reference sentences containing math markup that still match around the math
   eq blocks / garbled    parsed equation blocks, and how many are flagged garbled_math
   flagged                pages the parser flagged as needing a better parser
@@ -123,6 +126,33 @@ def row_hit_pool(ref_row, pool):
     return any(sum(min(c, have[w]) for w, c in want.items()) / n >= ROW_MATCH for have in pool)
 
 
+NUMBER = re.compile(r"^[+\-]?\d+(?:[.,]\d+)*%?$")
+MARKUP = re.compile(r"\\[a-zA-Z]+|[${}^_]")
+
+
+# Marks a table sets against a number without a space: brackets, daggers and asterisks, arrows,
+# plus-minus and comparison signs (a reference writes them as LaTeX commands, which become spaces),
+# a dash between two numbers (a range), a parenthesis around a number only (not the "(i)" of a
+# label such as "402(i)"). A comma is one only when no digit follows it ("1,000" is one number).
+GLUE = re.compile(r"[\[\]{};\u2020\u2021*\u2217\u22c6\u00a7\u00b6\u00b1\u2191\u2193\u2192\u2190\u00d7\u2265\u2264\u2248~<>=]|\((?=[+\-]?\d)|(?<=\d)\)|,(?!\d)|(?<=\d)[\u2013\u2014](?=\d)")
+
+
+def number_tokens(text):
+    """The purely numeric words of a cell text, in order. Marks glued to a number are split off
+    first, the same way for the reference and the parsed text, so `[+0.298,` and `91.1\u2020` count as
+    the numbers they hold. Words that merely contain digits ("A2", "v3") are left out, so label
+    formatting cannot break a match."""
+    text = text.replace("\\%", "%").replace("\u2212", "-")
+    toks = GLUE.sub(" ", MARKUP.sub(" ", text)).split()
+    return tuple(t for t in toks if NUMBER.match(t))
+
+
+def row_numbers(row):
+    """The numbers of a row's values, in order (see number_tokens)."""
+    vals = [part.split(" = ", 1)[-1] for part in re.sub(r"^- (\[[^\]]*\] )?", "", row).split("; ")]
+    return number_tokens(" ".join(vals))
+
+
 def pct(n, d):
     return None if not d else round(100 * n / d, 1)
 
@@ -164,12 +194,16 @@ def measure(data, ref, seconds):
 
     parsed_rows = [l for b in data["blocks"] if b["type"] == "table" for l in b["text"].split("\n") if l.startswith("- ")]
     pool = [Counter(words(r)) for r in parsed_rows]
+    parsed_nums = {row_numbers(r) for r in parsed_rows}
     tables = ref_tables(ref)
-    rows_ok = rows_total = found = 0
+    rows_ok = rows_total = found = exact_ok = exact_total = 0
     for rows in tables:
         ok = sum(row_hit_pool(r, pool) for r in rows)
         rows_ok, rows_total = rows_ok + ok, rows_total + len(rows)
         found += ok >= .5 * len(rows)
+        nums = [n for n in map(row_numbers, rows) if n]
+        exact_ok, exact_total = exact_ok + sum(n in parsed_nums for n in nums), exact_total + len(nums)
+    res["rows_exact"] = pct(exact_ok, exact_total)
     res["tables_found"], res["tables_total"] = found, len(tables)
     res["rows_recovered"] = pct(rows_ok, rows_total)
 
@@ -185,7 +219,7 @@ def measure(data, ref, seconds):
 
 COLUMNS = [("id", None), ("pages", "pages"), ("s", "seconds"), ("lost main %", "lost_main"),
            ("lost app %", "lost_app"), ("order %", "order"), ("sections", None), ("zone %", "zone_agree"),
-           ("tables", None), ("rows %", "rows_recovered"), ("math sent %", "math_sentence_match"),
+           ("tables", None), ("rows %", "rows_recovered"), ("rows exact %", "rows_exact"), ("math sent %", "math_sentence_match"),
            ("eq blocks", "equation_blocks"), ("garbled", "garbled_blocks"), ("flagged pages", "flagged_pages")]
 
 
