@@ -44,6 +44,7 @@ from urllib.request import Request, urlopen
 import pdfparse
 
 MAX_PDF = 200 * 1024 * 1024
+MAX_TITLE = 200
 ID_RX = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")
 ARXIV_RX = re.compile(r"[0-9]{4}\.[0-9]{4,5}(?:v[0-9]{1,3})?")   # ASCII digits only: \d matches other scripts
 FIGURE_RX = re.compile(r"^b[0-9]+\.png$")
@@ -199,7 +200,25 @@ class Library:
                 self._cache[pid] = hit
         except (OSError, ValueError):
             return None
+        meta = self.get(pid)
+        if meta and meta.get("title_custom") and meta.get("title"):   # the reader's title, not the parser's
+            return {**hit[1], "title": meta["title"]}
         return hit[1]
+
+    def rename(self, pid, title):
+        """Set the title shown for a paper. The automatic one stays in `auto_title`, and a later parse never
+        replaces a title set here. An empty title goes back to the automatic one."""
+        if not isinstance(title, str):
+            raise LibraryError("the title must be text")
+        title = one_line(re.sub(r"[\x00-\x1f\x7f]", " ", title), MAX_TITLE)
+        with self._lock:
+            meta = self.get(pid)
+            if meta is None:
+                raise LibraryError("unknown paper", 404)
+            auto = meta.get("auto_title") or meta.get("title") or pid
+            if title:
+                return self._update(pid, title=title, title_custom=True, auto_title=auto)
+            return self._update(pid, title=auto, title_custom=False, auto_title=auto)
 
     # ---- adding and removing -----------------------------------------------
     def add_pdf(self, data, filename, source="upload"):
@@ -408,7 +427,10 @@ class Library:
                 self._update(pid, state="queued", progress=None, attempts=max(0, (meta.get("attempts") or 1) - 1))
             else:
                 q = data["quality"]
-                self._update(pid, state="ready", title=data["title"] or self.get(pid)["title"],
+                meta = self.get(pid)
+                auto = data["title"] or meta.get("auto_title") or meta["title"]
+                self._update(pid, state="ready", auto_title=auto,
+                             title=meta["title"] if meta.get("title_custom") else auto,
                              pages=len(data["pages"]), progress={"done": len(data["pages"]), "total": len(data["pages"])},
                              error=None, low_quality=q["low_quality"], flagged_pages=len(q["flagged_pages"]))
         except Exception as e:   # not the parser: a full disk while writing meta.json, a vanished folder
