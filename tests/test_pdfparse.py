@@ -539,3 +539,129 @@ def test_a_250_page_document_parses_in_reasonable_time(tmp_path):
     assert len([x for x in data["blocks"] if x["type"] == "heading"]) == 250
     assert len([x for x in data["blocks"] if x["type"] == "table"]) == 10
     check_invariants(data)
+
+
+# ---- limits: page size, page count, crop size, pieces on a page -----------------------
+def image_pdf(path, side, boxes=None):
+    """One page of `side` x `side` points holding a tiny image drawn into each box (the whole page by
+    default). The draw commands are written in one go: insert_image per box is quadratic."""
+    doc = pymupdf.open()
+    page = doc.new_page(width=side, height=side)
+    pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 2, 2), False)
+    pix.clear_with(100)
+    page.insert_image(pymupdf.Rect(0, 0, 1, 1), pixmap=pix)
+    name = "fzImg0"   # what insert_image calls the first image of a page
+    ops = b"".join(b"q %f 0 0 %f %f %f cm /%s Do Q\n" % (r.width, r.height, r.x0, side - r.y1, name.encode())
+                   for r in boxes or [pymupdf.Rect(0, 0, side, side)])
+    doc.update_stream(page.get_contents()[0], ops)
+    doc.save(path)
+    doc.close()
+    return path
+
+
+def watch_pixmaps(monkeypatch):
+    """Record the pixel count of every pixmap the parser asks for."""
+    asked, real = [], pymupdf.Page.get_pixmap
+
+    def spy(self, matrix=None, clip=None, **kw):
+        asked.append(round(clip.width * matrix.a) * round(clip.height * matrix.d))
+        return real(self, matrix=matrix, clip=clip, **kw)
+    monkeypatch.setattr(pymupdf.Page, "get_pixmap", spy)
+    return asked
+
+
+def test_a_page_larger_than_the_pdf_limit_is_refused_before_anything_is_rendered(tmp_path, monkeypatch):
+    asked = watch_pixmaps(monkeypatch)
+    pdf = image_pdf(tmp_path / "huge.pdf", 100000)
+    assert pdf.stat().st_size < 10_000
+    with pytest.raises(PdfError, match=r"page 1 is 100000 x 100000 points; the limit is 14400") as e:
+        parse_pdf(pdf, tmp_path / "out", "huge")
+    assert "\n" not in str(e.value) and asked == []
+
+
+def test_a_page_at_the_limit_is_cropped_to_a_bounded_picture(tmp_path, monkeypatch):
+    asked = watch_pixmaps(monkeypatch)
+    pdf = image_pdf(tmp_path / "wide.pdf", 14400)
+    data = parse_pdf(pdf, tmp_path / "out", "wide")
+    assert asked and max(asked) <= pdfparse.MAX_CROP_PIXELS
+    assert data["blocks"] and all(b["crop"] for b in data["blocks"] if b["type"] == "figure")
+
+
+def test_a_crop_that_would_be_too_big_is_skipped_and_flagged(tmp_path, monkeypatch):
+    asked = watch_pixmaps(monkeypatch)
+    monkeypatch.setattr(pdfparse, "CROP_PX", 20000)
+    pdf = image_pdf(tmp_path / "scan.pdf", 2000)
+    data = parse_pdf(pdf, tmp_path / "out", "scan")
+    figures = [b for b in data["blocks"] if b["type"] == "figure"]
+    assert figures and all(b["crop"] is None and "crop_too_large" in b["flags"] for b in figures)
+    assert asked == [] and not list((tmp_path / "out" / "figures").glob("*.png"))
+
+
+def test_a_document_with_too_many_pages_is_refused(tmp_path, monkeypatch):
+    monkeypatch.setattr(pdfparse, "MAX_PAGES", 3)
+    doc = pymupdf.open()
+    for _ in range(4):
+        doc.new_page()
+    doc.save(tmp_path / "many.pdf")
+    with pytest.raises(PdfError, match="has 4 pages; the limit is 3"):
+        parse_pdf(tmp_path / "many.pdf", tmp_path / "out", "many")
+
+
+def naive_regions(rects):
+    """The merge this replaced: a full scan again after every merge."""
+    rects = [[pymupdf.Rect(r), img] for r, img in rects]
+    merged = True
+    while merged:
+        merged = False
+        for i in range(len(rects)):
+            for j in range(i + 1, len(rects)):
+                if (rects[i][0] + (-8, -8, 8, 8)).intersects(rects[j][0]):
+                    rects[i] = [rects[i][0] | rects[j][0], rects[i][1] or rects[j][1]]
+                    del rects[j]
+                    merged = True
+                    break
+            if merged:
+                break
+    return rects
+
+
+def test_merging_regions_gives_the_same_regions_as_the_old_scan():
+    import random
+    rnd = random.Random(7)
+    for trial in range(60):
+        n = rnd.choice([1, 2, 5, 20, 60])
+        spread = rnd.choice([60, 200, 600])
+        items = []
+        for _ in range(n):
+            x, y = rnd.uniform(0, spread), rnd.uniform(0, spread)
+            items.append([pymupdf.Rect(x, y, x + rnd.uniform(3, 40), y + rnd.uniform(3, 40)), rnd.random() < .4])
+        want = [(tuple(round(v, 2) for v in r), img) for r, img in naive_regions(items)]
+        got = [(tuple(round(v, 2) for v in r), img) for r, img in pdfparse.merge_regions(items)]
+        assert len(got) == len(want) and all(
+            gi == wi and all(abs(a - b) < .02 for a, b in zip(g, w)) for (g, gi), (w, wi) in zip(got, want)), (trial, got, want)
+
+
+def test_a_chain_of_hundreds_of_images_is_not_cubic(tmp_path):
+    n = 400
+    isolated = [pymupdf.Rect((k % 200) * 60 + 20, (k // 200) * 60 + 20, (k % 200) * 60 + 40, (k // 200) * 60 + 40) for k in range(n)]
+    chain = [pymupdf.Rect((k % 500) * 25 + 20, 8000 + (k // 500) * 25, (k % 500) * 25 + 40, 8020 + (k // 500) * 25) for k in range(n)]
+    pdf = image_pdf(tmp_path / "chain.pdf", 14400, isolated + chain)
+    doc = pymupdf.open(pdf)
+    t = time.time()
+    regions = pdfparse.graphic_regions(doc[0], [], [])
+    took = time.time() - t
+    assert took < 3 and len(regions) == n + 1   # every isolated image, and the chain as one region
+    t = time.time()
+    data = parse_pdf(pdf, tmp_path / "out", "chain")
+    assert time.time() - t < 10 and data["pages"]
+
+
+def test_a_page_with_too_many_pieces_skips_figure_detection_and_is_flagged(tmp_path):
+    boxes = [pymupdf.Rect((k % 100) * 100 + 20, (k // 100) * 100 + 20, (k % 100) * 100 + 60, (k // 100) * 100 + 60)
+             for k in range(pdfparse.MAX_REGIONS + 1)]
+    pdf = image_pdf(tmp_path / "dust.pdf", 14400, boxes)
+    doc = pymupdf.open(pdf)
+    assert pdfparse.graphic_regions(doc[0], [], []) is None
+    data = parse_pdf(pdf, tmp_path / "out", "dust")
+    assert data["quality"]["flagged_pages"] == [{"page": 1, "reasons": ["too_many_graphics"]}]
+    assert not [b for b in data["blocks"] if b["type"] == "figure"]

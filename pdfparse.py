@@ -33,6 +33,10 @@ SCHEMA = 1
 ROW = "- "                 # table rows, same convention as ingest.py
 MAX_ZOOM = 2.0             # crops are rendered at up to 144 dpi, at most CROP_PX on a side
 CROP_PX = 2000
+MAX_CROP_PIXELS = 4_500_000   # CROP_PX squared is 4 million; a crop asking for more is skipped, not rendered
+MAX_PAGE_PT = 14400           # the PDF limit on a page side (200 inches)
+MAX_PAGES = 5000
+MAX_REGIONS = 2000            # images and drawing clusters on one page; beyond that figure detection is skipped
 TYPES = ("heading", "paragraph", "list", "table", "caption", "equation", "figure",
          "reference", "footnote")
 
@@ -614,7 +618,8 @@ def find_tables(page, lines, drawings, body):
 # --- figures --------------------------------------------------------------
 
 def graphic_regions(page, drawings, tables, min_img=18):
-    """Rectangles of images and of clusters of vector drawings, each marked image-based or not."""
+    """Rectangles of images and of clusters of vector drawings, each marked image-based or not;
+    None for a page with more than MAX_REGIONS of them (a page of tiny pieces, not worth the time)."""
     rects = []
     for info in page.get_image_info():
         r = pymupdf.Rect(info["bbox"]) & upright(page)
@@ -628,19 +633,42 @@ def graphic_regions(page, drawings, tables, min_img=18):
             if any(inter_share(r, t) > .5 for t in tables):
                 continue
             rects.append([r, False])
-    merged = True
-    while merged:                                # touching pieces of one figure become one region
-        merged = False
-        for i in range(len(rects)):
-            for j in range(i + 1, len(rects)):
-                if (rects[i][0] + (-8, -8, 8, 8)).intersects(rects[j][0]):
-                    rects[i] = [rects[i][0] | rects[j][0], rects[i][1] or rects[j][1]]
-                    del rects[j]
-                    merged = True
-                    break
-            if merged:
-                break
-    return rects
+    if len(rects) > MAX_REGIONS:
+        return None
+    return merge_regions(rects)
+
+
+def merge_regions(items, gap=8):
+    """Touching pieces (closer than `gap` points) of one figure become one region, repeated until
+    no two regions touch, since a merged region is larger and can now touch another. Each round
+    is a sweep over x with union-find, so the cost is not cubic in the number of pieces."""
+    items = [([r.x0, r.y0, r.x1, r.y1], img) for r, img in items]
+    while True:
+        n = len(items)
+        parent = list(range(n))
+
+        def find(i):
+            while parent[i] != i:
+                parent[i] = parent[parent[i]]
+                i = parent[i]
+            return i
+        active = []
+        for i in sorted(range(n), key=lambda i: items[i][0][0]):
+            x0, y0, x1, y1 = items[i][0]
+            active = [j for j in active if items[j][0][2] + gap > x0]
+            for j in active:
+                b = items[j][0]
+                if y0 - gap < b[3] and b[1] < y1 + gap:
+                    parent[find(j)] = find(i)
+            active.append(i)
+        groups = {}
+        for i in range(n):                       # in index order, so regions keep their first piece's place
+            groups.setdefault(find(i), []).append(i)
+        if len(groups) == n:
+            return [[pymupdf.Rect(*box), img] for box, img in items]
+        items = [([min(items[i][0][0] for i in g), min(items[i][0][1] for i in g),
+                   max(items[i][0][2] for i in g), max(items[i][0][3] for i in g)],
+                  any(items[i][1] for i in g)) for g in groups.values()]
 
 
 def inter_share(a, b):
@@ -809,6 +837,9 @@ def process_page(page, lines, ctx, rotated):
             reasons.add("table_lost")
 
     regions = graphic_regions(page, drawings, [t[0] for t in tables])
+    if regions is None:
+        regions = []
+        reasons.add("too_many_graphics")
     page_area = W * H
     scan = any(img and r.get_area() > .85 * page_area for r, img in regions)
     regions = [x for x in regions if not (x[1] and x[0].get_area() > .85 * page_area)]
@@ -1113,7 +1144,11 @@ def render_crops(doc, blocks, figures_dir):
         if clip.is_empty:
             b.crop_path = None
             continue
-        zoom = max(0.5, min(MAX_ZOOM, CROP_PX / max(clip.width, clip.height)))
+        zoom = min(MAX_ZOOM, CROP_PX / max(clip.width, clip.height))   # no floor: a huge page gets a small zoom
+        if clip.width * zoom * clip.height * zoom > MAX_CROP_PIXELS:
+            b.crop_path = None
+            b.flags.append("crop_too_large")
+            continue
         pix = page.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), clip=clip, alpha=False)
         path = figures_dir / f"{b.id}.png"
         pix.save(path)
@@ -1136,6 +1171,15 @@ def open_pdf(pdf_path):
     if doc.page_count == 0:
         doc.close()
         raise PdfError("the PDF has no pages")
+    if doc.page_count > MAX_PAGES:
+        n = doc.page_count
+        doc.close()
+        raise PdfError(f"the PDF has {n} pages; the limit is {MAX_PAGES}")
+    for i in range(doc.page_count):
+        r = doc[i].rect
+        if max(r.width, r.height) > MAX_PAGE_PT:
+            doc.close()
+            raise PdfError(f"page {i + 1} is {r.width:.0f} x {r.height:.0f} points; the limit is {MAX_PAGE_PT} on a side")
     return doc
 
 
