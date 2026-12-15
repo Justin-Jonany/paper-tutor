@@ -5,8 +5,10 @@
     python3 evals/run.py --tutor ... --model-label qwen-a --out results/run1            # full dev run, after the pilot
     python3 evals/run.py ... --split heldout --final-run                                 # held-out, once, at the very end
 
-Each call goes through POST /api/chat exactly as the web page sends it ({paper, messages});
-a two-turn follow-up sends turn 1, then turn 2 with turn 1's real answer in the history.
+Each call goes through POST /api/chat as the web page sends it ({paper, messages}), plus a seed
+(base + repeat) and, with --temperature, a temperature, when GET /api/health shows the app accepts them;
+seed_sent / temperature_sent in each result line say what was really sent.
+A two-turn follow-up sends turn 1, then turn 2 with turn 1's real answer in the history.
 One JSON line per finished call is appended to <out>/results.jsonl and fsynced. A call that
 finished (no error) is never repeated; a call with an error is retried on the next start.
 
@@ -41,8 +43,9 @@ def parse_sse(resp):
             yield json.loads(line[5:])
 
 
-def chat_turn(tutor_url, paper_key, messages, timeout):
-    """One POST /api/chat. Returns the turn dict; never raises for app or network trouble."""
+def chat_turn(tutor_url, paper_key, messages, timeout, sampling=None):
+    """One POST /api/chat. Returns the turn dict; never raises for app or network trouble.
+    `sampling` ({temperature, seed}, either optional) goes into the request body as given."""
     u = urllib.parse.urlparse(tutor_url)
     out = {"answer": "", "tool_calls": [], "context": None, "done": None, "error": "", "error_kind": "",
            "ttft_s": None, "total_s": None}
@@ -50,7 +53,7 @@ def chat_turn(tutor_url, paper_key, messages, timeout):
     cur = ""
     conn = http.client.HTTPConnection(u.hostname, u.port or 80, timeout=timeout)
     try:
-        body = json.dumps({"paper": paper_key, "messages": messages})
+        body = json.dumps({"paper": paper_key, "messages": messages, **(sampling or {})})
         conn.request("POST", "/api/chat", body, {"Content-Type": "application/json"})
         resp = conn.getresponse()
         if resp.status != 200:
@@ -109,15 +112,47 @@ def app_papers(tutor_url, timeout=30):
         conn.close()
 
 
+def app_health(tutor_url, timeout=30):
+    """GET /api/health as a dict, or {} when the app cannot be reached or does not answer sensibly."""
+    u = urllib.parse.urlparse(tutor_url)
+    conn = http.client.HTTPConnection(u.hostname, u.port or 80, timeout=timeout)
+    try:
+        conn.request("GET", "/api/health")
+        r = conn.getresponse()
+        data = json.loads(r.read())
+        return data if r.status == 200 and isinstance(data, dict) else {}
+    except (OSError, ValueError, http.client.HTTPException):
+        return {}
+    finally:
+        conn.close()
+
+
 def failed_fields(kind, message, t0):
     return {"answer": "", "tool_calls": [], "context": None, "error": message, "error_kind": kind,
             "ttft_s": None, "total_s": None, "prompt_tokens": None, "completion_tokens": None, "finish": None,
-            "truncated": None, "unverified": None, "cap_hit": False, "wall_s": time.monotonic() - t0, "turns": []}, False
+            "prompt_tokens_total": None, "completion_tokens_total": None, "gen_seconds": None, "engine_calls": None,
+            "truncated": None, "unverified": None, "cap_hit": False, "wall_s": time.monotonic() - t0, "turns": [],
+            "model": None, "seed_sent": False, "temperature_sent": False, "temperature": None}, False
 
 
-def run_call(tutor_url, keys, item, timeout):
-    """Run every turn of an item. Returns (fields of the record, ok)."""
+def run_call(tutor_url, keys, item, timeout, seed=None, temperature=None, app_temperature=None):
+    """Run every turn of an item. Returns (fields of the record, ok).
+
+    The seed (and the temperature, when one is asked for) is sent only if the app's /api/health
+    reports a temperature, which is how this runner knows the app accepts the two fields."""
     t0 = time.monotonic()
+    health = keys.get("health")
+    if not health:   # an app that answered once is not asked again; one that did not is retried
+        health = app_health(tutor_url)
+        if "engine" in health:
+            keys["health"] = health
+    supported = "temperature" in health
+    sampling = {}
+    if supported:
+        if seed is not None:
+            sampling["seed"] = seed
+        if temperature is not None:
+            sampling["temperature"] = temperature
     try:
         if not keys.get("map"):
             keys["map"] = app_papers(tutor_url)
@@ -129,7 +164,7 @@ def run_call(tutor_url, keys, item, timeout):
     messages, turns, last = [], [], None
     for q in item["turns"]:
         messages.append({"role": "user", "content": q})
-        last = chat_turn(tutor_url, key, list(messages), timeout)
+        last = chat_turn(tutor_url, key, list(messages), timeout, sampling)
         turns.append(last)
         if last["error"]:
             break
@@ -139,9 +174,18 @@ def run_call(tutor_url, keys, item, timeout):
            "error": last["error"], "error_kind": last["error_kind"],
            "ttft_s": last["ttft_s"], "total_s": last["total_s"],
            "prompt_tokens": done.get("prompt_tokens"), "completion_tokens": done.get("completion_tokens"),
+           "prompt_tokens_total": done.get("prompt_tokens_total"),
+           "completion_tokens_total": done.get("completion_tokens_total"),
+           "gen_seconds": done.get("gen_seconds"), "engine_calls": done.get("engine_calls"),
            "finish": done.get("finish"), "truncated": done.get("truncated"),
            "unverified": done.get("unverified"),
-           "cap_hit": any(str(c.get("result") or "").startswith("NOT RUN: the limit") for c in last["tool_calls"]),
+           # older apps send no cap_hit: fall back to the refusal text the model was shown
+           "cap_hit": done["cap_hit"] if "cap_hit" in done else
+           any(str(c.get("result") or "").startswith("NOT RUN: the limit") for c in last["tool_calls"]),
+           "model": health.get("model"), "seed_sent": "seed" in sampling,
+           "temperature_sent": "temperature" in sampling,
+           "temperature": sampling["temperature"] if "temperature" in sampling else
+           health["temperature"] if supported else app_temperature,
            "wall_s": time.monotonic() - t0,
            "turns": [{"answer": t["answer"], "error": t["error"], "ttft_s": t["ttft_s"], "total_s": t["total_s"],
                       "tool_calls": len(t["tool_calls"])} for t in turns]}
@@ -205,20 +249,23 @@ def collect_goldens(paths, split):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--tutor", required=True, help="URL of the running tutor, e.g. http://127.0.0.1:8765")
-    ap.add_argument("--model-label", required=True, help="name of the model behind the tutor (the app does not report it)")
+    ap.add_argument("--model-label", required=True, help="your label for the model behind the tutor (the engine's own name is recorded as 'model')")
     ap.add_argument("--condition", default="A", help="label of the prompt/context condition the app runs with")
     ap.add_argument("--goldens", nargs="*", help="goldens files (default: every file of the split)")
     ap.add_argument("--split", choices=["dev", "heldout"], default="dev")
     ap.add_argument("--final-run", action="store_true", help="required for --split heldout")
     ap.add_argument("--repeats", type=int, default=1)
-    ap.add_argument("--seed", type=int, default=0, help="base seed; call seed = base + repeat (recorded, not sent)")
+    ap.add_argument("--seed", type=int, default=0, help="base seed; call seed = base + repeat (sent when the app accepts it)")
+    ap.add_argument("--temperature", type=float, help="temperature to send with every call, 0 to 2 "
+                    "(default: not sent, the app's own is used and recorded from /api/health)")
     ap.add_argument("--out", required=True, help="results folder, e.g. results/run1")
     ap.add_argument("--pilot", nargs="?", type=int, const=10, default=None, metavar="N",
                     help="run N calls (default 10), print seconds per call and the full-run estimate, stop")
     ap.add_argument("--no-pilot", action="store_true", help="allow a full run without a completed pilot")
     ap.add_argument("--only", help="comma-separated item ids to run")
     ap.add_argument("--limit", type=int, help="run at most this many calls")
-    ap.add_argument("--app-temperature", help="temperature the app was started with; recorded only")
+    ap.add_argument("--app-temperature", type=float,
+                    help="temperature the app was started with; recorded only, for an app whose /api/health does not report it")
     ap.add_argument("--timeout", type=float, default=900, help="seconds the stream may stay silent")
     ap.add_argument("--max-consecutive-errors", type=int, default=20,
                     help="stop after this many failed calls in a row (the app is probably down); 0 = never")
@@ -236,6 +283,9 @@ def main(argv=None):
         return 2
     if a.repeats < 1 or (a.pilot is not None and a.pilot < 1):
         print("--repeats and --pilot must be at least 1", file=sys.stderr)
+        return 2
+    if a.temperature is not None and not 0 <= a.temperature <= 2:
+        print("--temperature must be from 0 to 2", file=sys.stderr)
         return 2
     if a.split == "dev" and "heldout" in Path(a.out).parts:
         print("REFUSED: a dev run may not write into a heldout folder", file=sys.stderr)
@@ -297,12 +347,12 @@ def main(argv=None):
     try:
         for i, (it, rep) in enumerate(todo, 1):
             started = now()
-            fields, ok = run_call(a.tutor, keys, it, a.timeout)
+            fields, ok = run_call(a.tutor, keys, it, a.timeout, seed_for(a.seed, rep), a.temperature, a.app_temperature)
             rec = {"runner_version": RUNNER_VERSION, "id": it["id"], "paper": it["paper"], "split": a.split,
                    "category": it["category"], "kind": it["kind"], "repeat": rep, "condition": a.condition,
-                   "model_label": a.model_label, "seed": seed_for(a.seed, rep), "seed_sent": False,
-                   "temperature": a.app_temperature, "temperature_sent": False,
-                   "temperature_note": "the app's own setting was used; /api/chat accepts no temperature or seed",
+                   "model_label": a.model_label, "seed": seed_for(a.seed, rep),
+                   "temperature_note": "temperature is the value sent, else the app's own setting (from /api/health "
+                                       "or --app-temperature); *_sent says which",
                    "started": started, **fields}
             writer.append(rec)
             if ok:

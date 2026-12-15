@@ -146,16 +146,26 @@ def cell_section(model, cond, c):
           md_table(["calls per question", "questions with at least one call", "cap hits"],
                    [[f2(statistics.fmean(ncalls)), pct(sum(x > 0 for x in ncalls), n),
                      sum(bool(r.get("cap_hit")) for r in rows)]]), ""]
-    tps = [r["completion_tokens"] / r["total_s"] for r in rows if r.get("completion_tokens") and r.get("total_s")]
+    tps = [t for t in map(tokens_per_second, rows) if t]
     L += ["### Timing", "",
           md_table(["", "mean", "median"],
                    [["time to first token (s)", f2(mean(r.get("ttft_s") for r in rows)), f2(median(r.get("ttft_s") for r in rows))],
                     ["total seconds (last turn)", f2(mean(r.get("total_s") for r in rows)), f2(median(r.get("total_s") for r in rows))],
                     ["seconds per call (all turns)", f2(mean(r.get("wall_s") for r in rows)), f2(median(r.get("wall_s") for r in rows))],
                     ["completion tokens per second", f2(mean(tps), 1), f2(median(tps), 1)]]), "",
-          "Tokens per second is the final engine call's completion tokens over the turn's total time, "
-          f"so it reads low when tools were used. Available for {len(tps)} of {n} calls.", ""]
+          "Tokens per second is completion tokens over the seconds spent inside engine calls, summed over "
+          "the whole turn (calls from an older app: the final call's tokens over the turn's total time, "
+          f"which reads low when tools were used). Available for {len(tps)} of {n} calls.", ""]
     return "\n".join(L)
+
+
+def tokens_per_second(r):
+    """Generation speed of one call, from the app's own engine timing when it reported it."""
+    if r.get("completion_tokens_total") and r.get("gen_seconds"):
+        return r["completion_tokens_total"] / r["gen_seconds"]
+    if r.get("completion_tokens") and r.get("total_s"):
+        return r["completion_tokens"] / r["total_s"]
+    return None
 
 
 def parse_cell(s):

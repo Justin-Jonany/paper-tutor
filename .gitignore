@@ -9,3 +9,4 @@ data
 .pytest_cache/
 test-results/
 !evals/goldens/data
+results/

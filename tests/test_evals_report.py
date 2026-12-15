@@ -143,3 +143,18 @@ def test_calls_without_a_grade_are_counted(tmp_path):
     r, _ = rec("m", "A", "q1", "single_fact", "correct")
     rf, gf = write(tmp_path, [(r, None)])
     assert "1 not graded yet" in run_report(rf, gf)
+
+
+def test_tokens_per_second_prefers_the_engine_timing():
+    from_engine = {"completion_tokens_total": 300, "gen_seconds": 10.0, "completion_tokens": 100, "total_s": 40.0}
+    old = {"completion_tokens": 100, "total_s": 4.0}
+    assert report.tokens_per_second(from_engine) == 30.0   # not 100 / 40
+    assert report.tokens_per_second(old) == 25.0
+    assert report.tokens_per_second({"completion_tokens_total": 5, "gen_seconds": 0}) is None
+
+
+def test_report_uses_the_totals_when_the_runner_recorded_them(tmp_path):
+    pairs = [rec("modelA", "A", "q1", "table_lookup", "correct", total=10.0, comp=20)]
+    pairs[0][0].update({"completion_tokens_total": 200, "gen_seconds": 4.0})
+    rf, gf = write(tmp_path, pairs)
+    assert "| completion tokens per second | 50.0 | 50.0 |" in run_report(rf, gf)

@@ -55,13 +55,15 @@ def test_a_small_run_records_everything(tutor_server, engine, tmp_path, capsys):
     assert r["answer"].startswith("Answer: 2.4%") and not r["error"]
     assert (r["paper"], r["category"], r["kind"], r["repeat"], r["condition"], r["model_label"]) == \
         (PAPER, "table_lookup", "question", 0, "A", "m1")
-    assert r["seed"] == 0 and r["seed_sent"] is False and r["temperature"] == "0.2" and r["temperature_sent"] is False
+    assert r["seed"] == 0 and r["seed_sent"] is True and r["temperature"] == 0.2 and r["temperature_sent"] is False
+    assert r["model"] == "fake-model-q4" and r["model_label"] == "m1"
+    assert r["engine_calls"] == 1 and r["gen_seconds"] > 0 and r["completion_tokens_total"] == r["completion_tokens"]
     assert r["ttft_s"] is not None and r["total_s"] >= r["ttft_s"] and r["wall_s"] > 0
     assert r["prompt_tokens"] > 0 and r["completion_tokens"] > 0 and r["finish"] == "stop"
     assert r["context"]["fixed_tokens"] > 0 and r["context"]["items"]       # what the app loaded into the prompt
     assert r["tool_calls"] == [] and r["cap_hit"] is False
-    # the app's temperature is not sent: the request body to the engine is the app's own
-    assert all("seed" not in c["body"] for c in engine.chat_requests())
+    # no --temperature: the app's own is used, the seed is sent
+    assert all(c["body"]["temperature"] == 0.2 and c["body"]["seed"] == 0 for c in engine.chat_requests())
     # logs carry ids only
     log = capsys.readouterr().out
     assert QS[0] in log
@@ -271,3 +273,53 @@ def test_the_real_split_lists_are_the_five_papers():
     assert set(common.DEV_PAPERS) == {"2611.32917", "2610.34887"}
     assert set(common.HELDOUT_PAPERS) == {"2608.12875", "2610.12083", "2611.20423"}
     assert common.split_of("2608.26762") == "dev"      # the synthetic paper is not held out
+
+
+def test_seed_and_temperature_are_sent_when_the_app_supports_them(tutor_server, engine, tmp_path):
+    engine.script(*[responder()] * 10)
+    out = tmp_path / "r"
+    assert runner(tutor_server, out, "--no-pilot", "--only", ",".join(QS[:2]), "--repeats", "2",
+                  "--seed", "100", "--temperature", "0") == 0
+    recs = records(out)
+    assert all(r["seed_sent"] and r["temperature_sent"] and r["temperature"] == 0 for r in recs)
+    assert sorted(c["body"]["seed"] for c in engine.chat_requests()) == [100, 100, 101, 101]
+    assert all(c["body"]["temperature"] == 0 for c in engine.chat_requests())
+
+
+def test_an_app_without_the_new_fields_gets_nothing_extra_and_the_record_says_so(tutor_server, engine, tmp_path, monkeypatch):
+    # an old app: /api/health has no temperature, and 'done' has no totals or cap_hit
+    real = run.app_health
+    monkeypatch.setattr(run, "app_health", lambda url, timeout=30: {k: v for k, v in real(url).items()
+                                                                   if k not in ("temperature", "model")})
+    real_chat = run.chat_turn
+    sent = []
+
+    def chat(url, key, messages, timeout, sampling=None):
+        sent.append(sampling)
+        t = real_chat(url, key, messages, timeout, sampling)
+        for k in ("prompt_tokens_total", "completion_tokens_total", "gen_seconds", "engine_calls", "cap_hit"):
+            t["done"].pop(k, None)
+        return t
+    monkeypatch.setattr(run, "chat_turn", chat)
+    engine.script(call("search", query="plots"), responder())
+    out = tmp_path / "r"
+    assert runner(tutor_server, out, "--no-pilot", "--only", QS[1], "--app-temperature", "0.3") == 0
+    r = records(out)[0]
+    assert sent and all(not x for x in sent)
+    assert r["seed_sent"] is False and r["temperature_sent"] is False and r["temperature"] == 0.3
+    assert r["model"] is None and r["gen_seconds"] is None and r["cap_hit"] is False
+    assert all("seed" not in c["body"] for c in engine.chat_requests())
+
+
+def test_cap_hit_comes_from_the_app_when_it_reports_it(tutor_server, engine, tmp_path):
+    six = Turn(tool_calls=[("search", {"query": f"plots {i}"}) for i in range(6)])
+    engine.script(six, responder())
+    out = tmp_path / "r"
+    assert runner(tutor_server, out, "--no-pilot", "--only", QS[1]) == 0
+    r = records(out)[0]
+    assert r["cap_hit"] is True and r["engine_calls"] == 2
+    assert r["prompt_tokens_total"] > r["prompt_tokens"]   # the totals cover both engine calls
+
+
+def test_a_bad_temperature_argument_is_refused(tutor_server, tmp_path):
+    assert runner(tutor_server, tmp_path / "r", "--no-pilot", "--temperature", "3") == 2
