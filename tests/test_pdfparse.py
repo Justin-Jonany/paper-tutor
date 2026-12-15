@@ -1,0 +1,541 @@
+"""pdfparse.py on PDFs built inside the tests (invented ecology text, no real papers, no network)."""
+import json
+import time
+
+import pymupdf
+import pytest
+
+import pdfparse
+from pdfparse import PdfError, parse_pdf
+
+W, H = 612, 792
+BODY = 10
+
+SENTENCES = [
+    "Freshwater mussels filter large volumes of water and anchor the sediment of a river reach.",
+    "Each quadrat was searched by two divers for thirty minutes before the counts were pooled.",
+    "Density varied strongly between riffles and pools, so the strata were drawn from both habitats.",
+    "A second visit in late summer confirmed that the early counts were not an artefact of flow.",
+    "We report the mean count per square metre together with a bootstrap interval for each site.",
+    "Detection probability fell with turbidity, which we corrected using repeated passes over the plots.",
+]
+
+
+def prose(n, seed=0):
+    """About n sentences of invented text, always the same for the same arguments."""
+    return " ".join(SENTENCES[(seed + i) % len(SENTENCES)] for i in range(n))
+
+
+class Builder:
+    """Lays text out on pages the way a typesetter would: boxes of wrapped text at fixed places."""
+
+    def __init__(self):
+        self.doc = pymupdf.open()
+        self.page = None
+
+    def new_page(self):
+        self.page = self.doc.new_page(width=W, height=H)
+        return self.page
+
+    def text(self, x, y, w, s, size=BODY, font="tiro", h=400):
+        rect = pymupdf.Rect(x, y, x + w, y + h)
+        left = self.page.insert_textbox(rect, s, fontsize=size, fontname=font)
+        assert left >= 0, "synthetic text overflowed its box"
+        return rect
+
+    def para(self, x, y, w, s, size=BODY):
+        """A paragraph; returns the y where the next one may start."""
+        n_lines = max(1, int(len(s) * size * 0.5 / w) + 1)
+        self.text(x, y, w, s, size=size, h=n_lines * size * 1.6 + 10)
+        return y + n_lines * size * 1.25 + 12
+
+    def heading(self, x, y, s, size=12):
+        self.text(x, y, 400, s, size=size, font="hebo", h=size * 2.4)
+        return y + size * 1.6 + 8
+
+    def save(self, path):
+        self.doc.save(path)
+        self.doc.close()
+        return path
+
+
+def single_column_paper(path):
+    b = Builder()
+    b.new_page()
+    b.text(72, 60, 468, "Sampling Freshwater Mussels With Few Plots", size=20, font="hebo", h=60)
+    b.text(72, 125, 468, "A. Author and B. Author, Riverside Institute", size=11)
+    y = b.heading(72, 175, "Abstract")
+    y = b.para(72, y, 468, prose(4, 0))
+    y = b.heading(72, y + 6, "1 Introduction")
+    y = b.para(72, y, 468, prose(5, 1))
+    y = b.heading(72, y + 6, "2 Methods")
+    y = b.heading(72, y, "2.1 Sampling design", size=11)
+    y = b.para(72, y, 468, prose(4, 2))
+    b.new_page()
+    y = b.heading(72, 72, "3 Results")
+    y = b.para(72, y, 468, prose(4, 3))
+    y = b.heading(72, y + 6, "References")
+    b.text(72, y, 468, "[1] A. Author. Mussel beds of the upper river. Journal of Rivers, 2019.\n"
+                       "[2] B. Author. Plots and strata. Riverine Methods, 2021.\n"
+                       "[3] C. Author. Counting without bias. Field Notes, 2022.", h=80)
+    y += 90
+    y = b.heading(72, y, "A Additional site data")
+    y = b.para(72, y, 468, prose(3, 4))
+    b.new_page()
+    y = b.heading(72, 72, "B Counting protocol")
+    b.para(72, y, 468, prose(3, 5))
+    return b.save(path)
+
+
+@pytest.fixture(scope="module")
+def paper_pdf(tmp_path_factory):
+    return single_column_paper(tmp_path_factory.mktemp("pdf") / "paper.pdf")
+
+
+@pytest.fixture(scope="module")
+def parsed(paper_pdf, tmp_path_factory):
+    out = tmp_path_factory.mktemp("pkg")
+    return parse_pdf(paper_pdf, out, "synthetic-1"), out
+
+
+def by_text(data, start):
+    return next(b for b in data["blocks"] if b["text"].startswith(start))
+
+
+# --- schema ---------------------------------------------------------------
+
+def check_invariants(data):
+    ids = [b["id"] for b in data["blocks"]]
+    assert ids == [f"b{i}" for i in range(1, len(ids) + 1)]
+    sec_ids = [s["id"] for s in data["sections"]]
+    assert len(set(sec_ids)) == len(sec_ids)
+    pages = {p["page"]: p for p in data["pages"]}
+    for b in data["blocks"]:
+        assert b["type"] in pdfparse.TYPES
+        assert b["zone"] in ("front", "body", "appendix", "references")
+        assert b["section"] is None or b["section"] in sec_ids
+        assert len(b["bbox"]) == 4 and all(isinstance(v, (int, float)) for v in b["bbox"])
+        x0, y0, x1, y1 = b["bbox"]
+        pg = pages[b["page"]]
+        assert 0 <= x0 <= x1 <= pg["width"] and 0 <= y0 <= y1 <= pg["height"]
+    for s in data["sections"]:
+        assert s["parent"] is None or s["parent"] in sec_ids
+    pages_seen = [b["page"] for b in data["blocks"]]
+    assert pages_seen == sorted(pages_seen)
+
+
+def test_package_is_written_and_valid(parsed):
+    data, out = parsed
+    assert json.loads((out / "blocks.json").read_text()) == data
+    assert not (out / "blocks.json.tmp").exists()
+    assert data["schema"] == 1 and data["paper_id"] == "synthetic-1"
+    assert data["parser"]["name"] == "fast"
+    assert [p["page"] for p in data["pages"]] == [1, 2, 3]
+    assert data["pages"][0]["width"] == W and data["pages"][0]["height"] == H
+    check_invariants(data)
+
+
+def test_title_is_found(parsed):
+    data, _ = parsed
+    assert data["title"] == "Sampling Freshwater Mussels With Few Plots"
+    title = by_text(data, "Sampling Freshwater")
+    assert title["type"] == "heading" and title["section"] is None and "title" in title["flags"]
+    assert all(s["title"] != data["title"] for s in data["sections"])
+
+
+# --- sections and zones ---------------------------------------------------
+
+def test_section_tree_and_levels(parsed):
+    data, _ = parsed
+    got = [(s["title"], s["level"], s["zone"]) for s in data["sections"]]
+    assert got == [
+        ("Abstract", 1, "body"), ("1 Introduction", 1, "body"), ("2 Methods", 1, "body"),
+        ("2.1 Sampling design", 2, "body"), ("3 Results", 1, "body"), ("References", 1, "references"),
+        ("A Additional site data", 1, "appendix"), ("B Counting protocol", 1, "appendix"),
+    ]
+    sec = {s["title"]: s for s in data["sections"]}
+    assert sec["2.1 Sampling design"]["parent"] == sec["2 Methods"]["id"]
+    assert sec["2 Methods"]["parent"] is None
+    assert sec["2.1 Sampling design"]["page"] == 1 and sec["3 Results"]["page"] == 2
+
+
+def test_blocks_before_the_first_heading_have_no_section(parsed):
+    data, _ = parsed
+    before = [b for b in data["blocks"] if b["zone"] == "front"]
+    assert before and all(b["section"] is None for b in before)
+    intro = by_text(data, "Freshwater mussels filter")
+    assert intro["section"] == next(s["id"] for s in data["sections"] if s["title"] == "Abstract")
+
+
+def test_zones(parsed):
+    data, _ = parsed
+    assert by_text(data, "A. Author and B. Author")["zone"] == "front"
+    assert by_text(data, "Freshwater mussels filter")["zone"] == "body"
+    refs = [b for b in data["blocks"] if b["zone"] == "references"]
+    assert [b["type"] for b in refs] == ["heading", "reference", "reference", "reference"]
+    assert refs[1]["text"].startswith("[1] A. Author") and refs[3]["text"].startswith("[3] C. Author")
+    # An appendix placed after the references is still the appendix.
+    appendix = [b for b in data["blocks"] if b["zone"] == "appendix"]
+    assert [b["text"][:1] for b in appendix if b["type"] == "heading"] == ["A", "B"]
+    assert appendix[0]["page"] == 2 and appendix[-1]["page"] == 3
+
+
+# --- reading order --------------------------------------------------------
+
+def test_two_column_page_reads_left_column_first(tmp_path):
+    b = Builder()
+    b.new_page()
+    b.text(72, 60, 468, "Quadrat Surveys in Two Columns", size=18, font="hebo", h=40)
+    for col, x in enumerate((72, 318)):
+        y = 120
+        for k in range(3):
+            y = b.para(x, y, 222, f"{'LEFT' if col == 0 else 'RIGHT'}{k} " + prose(3, k + col))
+    path = b.save(tmp_path / "two.pdf")
+    data = parse_pdf(path, tmp_path / "pkg", "two")
+    order = [b["text"].split()[0] for b in data["blocks"] if b["text"].startswith(("LEFT", "RIGHT"))]
+    assert order == ["LEFT0", "LEFT1", "LEFT2", "RIGHT0", "RIGHT1", "RIGHT2"]
+
+
+def test_header_footer_and_page_numbers_are_dropped(tmp_path):
+    b = Builder()
+    for n in range(1, 5):
+        b.new_page()
+        b.text(72, 28, 468, "Journal of Invented Rivers - running head", size=8)
+        b.text(300, 760, 40, str(n), size=9)
+        y = b.heading(72, 100, f"{n} Section number {n}")
+        b.para(72, y, 468, prose(4, n))
+    data = parse_pdf(b.save(tmp_path / "hf.pdf"), tmp_path / "pkg", "hf")
+    assert not any("running head" in x["text"] for x in data["blocks"])
+    assert not any(x["text"] in {"1", "2", "3", "4"} for x in data["blocks"])
+    assert len([x for x in data["blocks"] if x["type"] == "heading"]) == 4
+
+
+def test_paragraph_continues_across_a_page_break(tmp_path):
+    b = Builder()
+    b.new_page()
+    b.heading(72, 72, "1 Introduction")
+    b.text(72, 640, 468, "The survey crews returned to the same plots every summer, and over the years "
+                         "the counts rose steadily until the river was reopened to dredging and the", h=60)
+    b.new_page()
+    b.text(72, 72, 468, "mussel beds were buried under silt, which ended the series of observations "
+                        "at the oldest site.", h=60)
+    data = parse_pdf(b.save(tmp_path / "join.pdf"), tmp_path / "pkg", "join")
+    paras = [x for x in data["blocks"] if x["type"] == "paragraph"]
+    assert len(paras) == 1
+    assert "and the mussel beds were buried" in paras[0]["text"]
+    assert paras[0]["page"] == 1
+
+
+def test_hyphenated_line_ends_are_joined_and_lists_found(tmp_path):
+    b = Builder()
+    b.new_page()
+    b.heading(72, 72, "1 Introduction")
+    b.text(72, 110, 468, "The evalu-\nation of every quadrat took one afternoon and a boat.", h=40)
+    b.text(72, 170, 468, "- first the stratum is chosen\n- then the plot is placed\n"
+                          "- finally the divers count", h=60)
+    data = parse_pdf(b.save(tmp_path / "list.pdf"), tmp_path / "pkg", "list")
+    assert "evaluation of every quadrat" in by_text(data, "The evalu")["text"]
+    lst = next(x for x in data["blocks"] if x["type"] == "list")
+    assert lst["text"].split("\n") == ["• first the stratum is chosen", "• then the plot is placed",
+                                       "• finally the divers count"]
+
+
+# --- tables and figures ---------------------------------------------------
+
+def draw_table(page, x, y, rows, col_w=90, row_h=18):
+    for r, row in enumerate(rows):
+        for c, cell in enumerate(row):
+            rect = pymupdf.Rect(x + c * col_w, y + r * row_h, x + (c + 1) * col_w, y + (r + 1) * row_h)
+            page.draw_rect(rect, width=0.8)
+            page.insert_text((rect.x0 + 4, rect.y1 - 5), cell, fontsize=9, fontname="helv")
+    return y + len(rows) * row_h
+
+
+def test_table_becomes_rows_with_caption_and_crop(tmp_path):
+    b = Builder()
+    page = b.new_page()
+    b.heading(72, 72, "1 Results")
+    b.text(72, 110, 468, "Table 1: Mussels per square metre at three invented sites.", size=9, h=20)
+    draw_table(page, 72, 135, [["Site", "Density", "Interval"], ["Alder Creek", "12.4", "10.1-14.8"],
+                               ["Birch Run", "7.9", "6.0-9.7"], ["Cedar Bend", "21.3", "18.2-24.5"]])
+    b.para(72, 230, 468, prose(3, 1))
+    out = tmp_path / "pkg"
+    data = parse_pdf(b.save(tmp_path / "table.pdf"), out, "table")
+    check_invariants(data)
+    table = next(x for x in data["blocks"] if x["type"] == "table")
+    assert table["label"] == "Table 1"
+    assert table["text"].split("\n") == [
+        "- Site = Alder Creek; Density = 12.4; Interval = 10.1-14.8",
+        "- Site = Birch Run; Density = 7.9; Interval = 6.0-9.7",
+        "- Site = Cedar Bend; Density = 21.3; Interval = 18.2-24.5",
+    ]
+    cap = next(x for x in data["blocks"] if x["id"] == table["caption"])
+    assert cap["type"] == "caption" and cap["label"] == "Table 1" and cap["text"].startswith("Table 1:")
+    assert (out / table["crop"]).is_file() and (out / table["crop"]).stat().st_size > 200
+    assert data["quality"]["flagged_pages"] == []
+
+
+def test_grouped_headers_are_joined_with_a_slash(tmp_path):
+    b = Builder()
+    page = b.new_page()
+    b.text(72, 110, 468, "Table 2: Counts by season.", size=9, h=20)
+    draw_table(page, 72, 135, [["", "Spring", ""], ["Site", "Adults", "Juveniles"], ["Alder", "14", "3"],
+                               ["Birch", "9", "5"]])
+    data = parse_pdf(b.save(tmp_path / "grp.pdf"), tmp_path / "pkg", "grp")
+    table = next(x for x in data["blocks"] if x["type"] == "table")
+    assert table["text"].split("\n")[0] == "- Site = Alder; Spring / Adults = 14; Spring / Juveniles = 3"
+
+
+def test_figure_with_caption(tmp_path):
+    b = Builder()
+    page = b.new_page()
+    b.heading(72, 72, "1 Results")
+    pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 160, 100), False)
+    pix.set_rect(pix.irect, (30, 120, 200))
+    page.insert_image(pymupdf.Rect(150, 110, 450, 300), pixmap=pix)
+    b.text(72, 310, 468, "Figure 1: Layout of the sampling plots along one reach.", size=9, h=20)
+    b.para(72, 345, 468, prose(3, 2))
+    out = tmp_path / "pkg"
+    data = parse_pdf(b.save(tmp_path / "fig.pdf"), out, "fig")
+    check_invariants(data)
+    fig = next(x for x in data["blocks"] if x["type"] == "figure")
+    assert fig["label"] == "Figure 1"
+    cap = next(x for x in data["blocks"] if x["id"] == fig["caption"])
+    assert cap["type"] == "caption" and cap["text"].startswith("Figure 1:")
+    assert (out / fig["crop"]).is_file()
+    pix = pymupdf.Pixmap(str(out / fig["crop"]))
+    assert pix.width > 100 and pix.height > 100
+    # The figure sits above its caption in the reading order.
+    ids = [x["id"] for x in data["blocks"]]
+    assert ids.index(fig["id"]) < ids.index(cap["id"])
+
+
+def test_a_table_caption_with_no_table_is_flagged(tmp_path):
+    b = Builder()
+    b.new_page()
+    b.text(72, 110, 468, "Table 3: Icons only, so the text layer has no cells.", size=9, h=20)
+    b.para(72, 400, 468, prose(3, 0))
+    data = parse_pdf(b.save(tmp_path / "lost.pdf"), tmp_path / "pkg", "lost")
+    table = next(x for x in data["blocks"] if x["type"] == "table")
+    assert table["text"] == "" and "table_lost" in table["flags"]
+    assert data["quality"]["flagged_pages"] == [{"page": 1, "reasons": ["table_lost"]}]
+
+
+# --- equations ------------------------------------------------------------
+
+def test_stacked_displayed_math_is_flagged_as_garbled(tmp_path):
+    # The Symbol font is how a text layer looks when it comes from a math font.
+    b = Builder()
+    page = b.new_page()
+    b.heading(72, 72, "1 Model")
+    y = b.para(72, 100, 468, prose(2, 0))
+    page.insert_text((250, y + 14), "(a + b)", fontsize=11, fontname="symb")
+    page.insert_text((258, y + 28), "g - d", fontsize=11, fontname="symb")
+    page.insert_text((258, y + 42), "e", fontsize=11, fontname="symb")
+    page.insert_text((500, y + 28), "(1)", fontsize=10, fontname="tiro")
+    b.para(72, y + 70, 468, prose(2, 1))
+    data = parse_pdf(b.save(tmp_path / "eq.pdf"), tmp_path / "pkg", "eq")
+    eq = [x for x in data["blocks"] if x["type"] == "equation"]
+    assert eq and all("garbled_math" in x["flags"] for x in eq)
+    assert data["quality"]["flagged_pages"] == [{"page": 1, "reasons": ["garbled_math"]}]
+
+
+def test_a_rotated_page_reports_boxes_in_the_displayed_frame(tmp_path):
+    b = Builder()
+    page = b.new_page()
+    b.heading(72, 72, "1 Results")
+    pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 160, 100), False)
+    pix.set_rect(pix.irect, (200, 40, 40))
+    page.insert_image(pymupdf.Rect(150, 110, 450, 300), pixmap=pix)
+    b.text(72, 310, 468, "Figure 1: Layout of the sampling plots along one reach.", size=9, h=20)
+    page.set_rotation(90)
+    out = tmp_path / "pkg"
+    data = parse_pdf(b.save(tmp_path / "rot.pdf"), out, "rot")
+    assert (data["pages"][0]["width"], data["pages"][0]["height"]) == (H, W)
+    check_invariants(data)
+    fig = next(x for x in data["blocks"] if x["type"] == "figure")
+    crop = pymupdf.Pixmap(str(out / fig["crop"]))
+    assert crop.height > crop.width * 0.9                 # the picture was 300x190 upright, so it is taller than wide here
+
+
+# --- scans and quality ----------------------------------------------------
+
+def image_page(b, shade=(240, 240, 235)):
+    page = b.new_page()
+    pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 306, 396), False)
+    pix.set_rect(pix.irect, shade)
+    page.insert_image(page.rect, pixmap=pix)
+    return page
+
+
+def test_an_image_only_page_is_flagged_low_text(tmp_path):
+    b = Builder()
+    b.new_page()
+    b.heading(72, 72, "1 Introduction")
+    b.para(72, 100, 468, prose(4, 0))
+    image_page(b)
+    b.new_page()
+    b.para(72, 72, 468, prose(4, 1))
+    out = tmp_path / "pkg"
+    data = parse_pdf(b.save(tmp_path / "scan1.pdf"), out, "scan1")
+    assert data["quality"]["flagged_pages"] == [{"page": 2, "reasons": ["low_text"]}]
+    assert data["quality"]["low_quality"] is False
+    page_blocks = [x for x in data["blocks"] if x["page"] == 2]
+    assert len(page_blocks) == 1 and page_blocks[0]["flags"] == ["low_text"]
+    assert (out / page_blocks[0]["crop"]).is_file()      # the page picture, for a better parser to read
+
+
+def test_a_fully_scanned_document_is_low_quality(tmp_path):
+    b = Builder()
+    for _ in range(3):
+        image_page(b)
+    data = parse_pdf(b.save(tmp_path / "scan.pdf"), tmp_path / "pkg", "scan")
+    assert [f["reasons"] for f in data["quality"]["flagged_pages"]] == [["low_text"]] * 3
+    assert data["quality"]["low_quality"] is True
+
+
+# --- errors ---------------------------------------------------------------
+
+def test_malformed_bytes_raise_pdferror(tmp_path):
+    bad = tmp_path / "bad.pdf"
+    bad.write_bytes(b"this is not a pdf at all, just some bytes " * 20)
+    with pytest.raises(PdfError, match="not a readable PDF"):
+        parse_pdf(bad, tmp_path / "pkg", "bad")
+
+
+def test_a_truncated_pdf_raises_pdferror(tmp_path, paper_pdf):
+    cut = tmp_path / "cut.pdf"
+    cut.write_bytes(paper_pdf.read_bytes()[:200])
+    with pytest.raises(PdfError):
+        parse_pdf(cut, tmp_path / "pkg", "cut")
+
+
+def test_empty_file_raises_pdferror(tmp_path):
+    empty = tmp_path / "empty.pdf"
+    empty.write_bytes(b"")
+    with pytest.raises(PdfError, match="empty"):
+        parse_pdf(empty, tmp_path / "pkg", "empty")
+
+
+def test_missing_file_raises_pdferror(tmp_path):
+    with pytest.raises(PdfError, match="no such file"):
+        parse_pdf(tmp_path / "nope.pdf", tmp_path / "pkg", "nope")
+
+
+def test_encrypted_pdf_raises_pdferror(tmp_path):
+    b = Builder()
+    b.new_page()
+    b.para(72, 72, 468, prose(3, 0))
+    doc = b.doc
+    path = tmp_path / "locked.pdf"
+    doc.save(path, encryption=pymupdf.PDF_ENCRYPT_AES_256, user_pw="reader", owner_pw="owner")
+    with pytest.raises(PdfError, match="password"):
+        parse_pdf(path, tmp_path / "pkg", "locked")
+    assert not (tmp_path / "pkg" / "blocks.json").exists()
+
+
+def test_cli_reports_errors_on_one_line(tmp_path, capsys):
+    bad = tmp_path / "bad.pdf"
+    bad.write_bytes(b"nope")
+    assert pdfparse.main(["pdfparse.py", str(bad), str(tmp_path / "pkg")]) == 1
+    err = capsys.readouterr().err
+    assert err.startswith("error: ") and err.count("\n") == 1
+
+
+def test_cli_prints_one_summary_line(paper_pdf, tmp_path, capsys):
+    assert pdfparse.main(["pdfparse.py", str(paper_pdf), str(tmp_path / "pkg"), "--id", "x1"]) == 0
+    out = capsys.readouterr().out
+    assert out.count("\n") == 1 and out.startswith("x1: 3 pages") and "sections" in out and "flagged pages" in out
+
+
+# --- determinism, progress, repair, size ----------------------------------
+
+def test_same_pdf_gives_identical_blocks_json(paper_pdf, tmp_path):
+    parse_pdf(paper_pdf, tmp_path / "a", "same")
+    parse_pdf(paper_pdf, tmp_path / "b", "same")
+    assert (tmp_path / "a" / "blocks.json").read_bytes() == (tmp_path / "b" / "blocks.json").read_bytes()
+
+
+def test_progress_is_called_once_per_page(paper_pdf, tmp_path):
+    calls = []
+    parse_pdf(paper_pdf, tmp_path / "pkg", "p", progress=lambda done, total: calls.append((done, total)))
+    assert calls == [(1, 3), (2, 3), (3, 3)]
+
+
+def test_repair_replaces_only_flagged_pages(tmp_path):
+    b = Builder()
+    b.new_page()
+    b.heading(72, 72, "1 Introduction")
+    b.para(72, 100, 468, prose(4, 0))
+    image_page(b)
+    b.new_page()
+    b.para(72, 72, 468, prose(4, 1))
+    pdf = b.save(tmp_path / "mixed.pdf")
+    plain = parse_pdf(pdf, tmp_path / "plain", "m")
+    asked = []
+
+    def repair(path, pages):
+        asked.append((path, pages))
+        return {2: [{"type": "heading", "text": "2 Recovered scan", "bbox": [72, 72, 300, 90]},
+                    {"type": "paragraph", "text": "Text read from the scan by a better parser.",
+                     "bbox": [72, 100, 500, 130]}]}
+
+    fixed = parse_pdf(pdf, tmp_path / "fixed", "m", repair=repair)
+    assert asked == [(str(pdf), [2])]
+    texts = lambda d, p: [x["text"] for x in d["blocks"] if x["page"] == p]
+    assert texts(fixed, 1) == texts(plain, 1) and texts(fixed, 3) == texts(plain, 3)
+    assert texts(fixed, 2) == ["2 Recovered scan", "Text read from the scan by a better parser."]
+    assert {s["title"] for s in fixed["sections"]} == {"1 Introduction", "2 Recovered scan"}
+    flagged = fixed["quality"]["flagged_pages"]
+    assert flagged == [{"page": 2, "reasons": ["low_text"], "repaired": True}]
+    assert all("repaired" in x["flags"] for x in fixed["blocks"] if x["page"] == 2)
+    check_invariants(fixed)
+
+
+def test_repair_is_not_called_when_nothing_is_flagged(paper_pdf, tmp_path):
+    parse_pdf(paper_pdf, tmp_path / "pkg", "p", repair=lambda *a: pytest.fail("called"))
+
+
+def test_repair_with_an_unknown_block_type_is_an_error(tmp_path):
+    b = Builder()
+    image_page(b)
+    pdf = b.save(tmp_path / "s.pdf")
+    with pytest.raises(PdfError, match="unknown block type"):
+        parse_pdf(pdf, tmp_path / "pkg", "s",
+                  repair=lambda path, pages: {1: [{"type": "banana", "text": "", "bbox": [0, 0, 1, 1]}]})
+
+
+def test_rerunning_clears_stale_crops(tmp_path):
+    out = tmp_path / "pkg"
+    (out / "figures").mkdir(parents=True)
+    (out / "figures" / "b999.png").write_bytes(b"stale")
+    b = Builder()
+    b.new_page()
+    b.para(72, 72, 468, prose(2, 0))
+    parse_pdf(b.save(tmp_path / "x.pdf"), out, "x")
+    assert not (out / "figures" / "b999.png").exists()
+
+
+@pytest.mark.slow
+def test_a_250_page_document_parses_in_reasonable_time(tmp_path):
+    b = Builder()
+    for n in range(1, 251):
+        page = b.new_page()
+        b.text(72, 28, 468, "Invented Rivers Handbook", size=8)
+        b.text(300, 760, 40, str(n), size=9)
+        y = b.heading(72, 72, f"{n} Chapter on reach {n}")
+        for k in range(3):
+            y = b.para(72, y, 468, prose(4, n + k))
+        if n % 25 == 0:
+            draw_table(page, 72, y + 10, [["Site", "Count"], ["A", str(n)], ["B", str(n + 1)]])
+    pdf = b.save(tmp_path / "big.pdf")
+    calls = []
+    start = time.time()
+    data = parse_pdf(pdf, tmp_path / "pkg", "big", progress=lambda d, t: calls.append(d))
+    seconds = time.time() - start
+    print(f"\n250-page parse: {seconds:.1f}s")
+    assert seconds < 180
+    assert len(data["pages"]) == 250 and calls == list(range(1, 251))
+    assert len([x for x in data["blocks"] if x["type"] == "heading"]) == 250
+    assert len([x for x in data["blocks"] if x["type"] == "table"]) == 10
+    check_invariants(data)
