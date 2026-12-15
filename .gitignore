@@ -5,10 +5,6 @@ models
 papers
 logs
 data
-# Personal notes from the first use of the app; no longer read by tutor.py, kept ignored so they are never committed
-context/justin.md
-context/accesspoint.md
-context/ranker.md
 .venv/
 .pytest_cache/
 test-results/

@@ -52,6 +52,21 @@ Decisions and the status log live in this file. The plan under discussion stays 
 ### 2026-12-15 — Repo cleanup
 The leftovers of the first use of the app were removed. Study copies: `reading/` (3 files). Hand-made single-paper notes: `context/main/` (7 files), `context/soars/summary.md`, `context/numtrace/summary.md`. One-off check reports: `checks/facts.md`, `checks/facts-recheck.md`, `checks/app.md`. Personal-profile hooks: `justin.md`, `accesspoint.md` and `ranker.md` are no longer loaded by `tutor.py` and the "About" sections are gone from `context/system.md`. The shipped notes lists are empty; `checks/questions.json` and the `.gitignore` lines for the personal files stay.
 
+### 2026-12-15 — Hosting: llama-server
+Local models are served by llama.cpp's `llama-server`. It already has every feature the plan uses (several models behind one server, embeddings and reranking, prompt cache saved to disk, grammars, image input). Other backends are only benchmarked, not adopted.
+
+### 2026-12-15 — Text comes from the PDF
+Every paper's text is parsed from its PDF from the start, for arXiv papers too. arXiv HTML is not a text source in the app; it is kept only as a reference for measuring parse quality on test papers that have it.
+
+### 2026-12-15 — Large-document goldens
+Four large documents from other fields get their own golden questions, after a cost estimate. The existing goldens cover five small papers from one subject area.
+
+### 2026-12-15 — Lead model
+An Opus session orchestrates; subagents stay Sonnet.
+
+### 2026-12-15 — Personal notes deleted
+The owner had the three untracked personal notes files (`context/justin.md`, `context/accesspoint.md`, `context/ranker.md`) deleted from his disk, so their `.gitignore` lines were removed.
+
 ## Status log
 
 - 2026-12-02: repo created (private), initial commit pushed, plan written. The three profile files, models, papers, logs and data are ignored by git.
@@ -59,3 +74,4 @@ The leftovers of the first use of the app were removed. Study copies: `reading/`
 - 2026-12-02 (later): Full Opus screen of the remaining 125 goldens (Justin approved): ok 93, fix 32, drop 0, 10 grader-breaking; fixes applied, notes that only silenced validator errors removed, weak equivalents removed; all 5 sets 0 errors, selftest passes; committed 16ec75d on goldens, NOT pushed (auto mode blocked push/PR edit; needs Justin's OK). Not frozen. Open: validator can't accept an equivalent for a non-numeric cross_section part without a note (2611.20423-q19 left unfixed for this); Codex cross-check. Opus PDF study done (8 runs, ~$2.14, isolation clean, coded in opus-study/coding/): 8/8 pass; Opus reads the whole PDF in one Read (attached as a document), no Grep/search/re-reads, cites section+page+table, turn 2 answers from cache (~$0.02); cost tracks the paper's token count; paged Read failed (no poppler). Implication for PR 5 context: whole paper as a stable cached prefix with page/section/table markers, own text layer, retrieval only as a later cost optimisation.
 - 2026-12-15: Plan rewritten at Justin's request: PDF viewer, selection to chat, highlights, branching chats, several models, online/offline context packs, live citation checks. 11 PRs in 5 waves became 5 phases with 6 new PRs. Old PR numbers above (PR 5, PR 7) refer to the old plan. Nothing built since 2026-12-02. Waiting for Justin's go and his answers on hosting and text source.
 - 2026-12-15 (later): Decisions and status log moved here from the handoff. Repo cleanup on branch `repo-cleanup`, stacked on #1: leftovers removed, `CLAUDE.md` and `DECISIONS.md` added. Test result on the branch: 142 passed, 7 xfailed (same as #1).
+- 2026-12-15 (evening): Draft PR opened for `repo-cleanup` (stacked on #1). Settled today: hosting stays on llama-server; text is parsed from the PDF for every paper; four large-document goldens to be added; an Opus session leads from here. The three personal notes files were deleted from disk and their ignore lines removed. Next: review cycle for #1 and #2, then Phase 1.
