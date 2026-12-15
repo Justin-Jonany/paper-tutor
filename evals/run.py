@@ -12,8 +12,9 @@ answered at the app's own sampling by accident; seed_sent / temperature_sent in 
 say what was sent.
 Goldens are keyed by arXiv id, the app's library by its own id (an upload is <slug>-<hash>). Before the
 first call the runner maps each paper it needs to the library: by the sha256 of papers/<id>.pdf, else by
-arXiv id, else by the uploaded file's name, or as --paper-map says. A paper that is missing, ambiguous or not
-`ready` refuses the run (exit 2) naming the id; each result line records "paper" (arXiv id) and "library_id".
+arXiv id, else by the uploaded file's name, or as --paper-map says; a library paper found by id or name whose
+bytes differ from a local papers/<id>.pdf is refused unless --paper-map names it. A paper that is missing,
+ambiguous or not `ready` refuses the run (exit 2) naming the id; each result line records "paper" (arXiv id) and "library_id".
 A two-turn follow-up sends turn 1, then turn 2 with turn 1's real answer in the history.
 One JSON line per finished call is appended to <out>/results.jsonl and fsynced. A call that
 finished (no error) is never repeated; a call with an error is retried on the next start.
@@ -149,7 +150,8 @@ def resolve_papers(entries, wanted, papers_dir, override=None):
     Goldens are keyed by arXiv id; the library stores an upload under <slug>-<hash>. Tried in order, the first
     rule that finds anything wins: the explicit map; the PDF bytes (sha256 of <papers_dir>/<id>.pdf equals the
     library's); a paper added by arXiv id (its library id is the arXiv id); the uploaded file's name (<id>.pdf).
-    Two papers matching one rule is an error rather than a guess. A match must be `ready`."""
+    When <papers_dir>/<id>.pdf exists but no library paper has its hash, a match by id or name is refused (its
+    bytes are known to differ) unless --paper-map names it. Two papers matching one rule is an error rather than a guess. A match must be `ready`."""
     by_id = {e["id"]: e for e in entries}
     out, problems = {}, []
     for arxiv in sorted(wanted):
@@ -169,6 +171,11 @@ def resolve_papers(entries, wanted, papers_dir, override=None):
                 hits = [e for e in entries if rule(e)]
                 if hits:
                     break
+            # a local PDF no library paper matches by hash: a paper found by id or name has other bytes
+            if hits and pdf.is_file() and rule is not rules[0]:
+                problems.append(f"{arxiv}: {', '.join(h['id'] for h in hits)} matches by id or file name, but its PDF "
+                                f"differs from {pdf}; name it with --paper-map if it is the right paper")
+                continue
         if not hits:
             problems.append(f"{arxiv}: not in the app's library ({how})")
         elif len(hits) > 1:

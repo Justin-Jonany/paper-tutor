@@ -463,6 +463,18 @@ def test_a_paper_map_overrides_the_automatic_match(tmp_path):
         run.resolve_papers(entries, {"2601.00001"}, tmp_path, {"2601.00001": "gone"})
 
 
+def test_a_local_pdf_whose_hash_no_library_paper_has_refuses_an_id_or_name_match(tmp_path):
+    (tmp_path / "2601.00001.pdf").write_bytes(b"%PDF-mine")
+    entries = [entry("other-11111111", filename="2601.00001.pdf", sha256="not-the-same")]
+    with pytest.raises(SystemExit) as e:
+        run.resolve_papers(entries, {"2601.00001"}, tmp_path)
+    assert "2601.00001: other-11111111 matches by id or file name, but its PDF differs" in str(e.value)
+    assert run.resolve_papers(entries, {"2601.00001"}, tmp_path, {"2601.00001": "other-11111111"}) == {
+        "2601.00001": "other-11111111"}
+    # no local PDF: nothing to compare, the name match stands
+    assert run.resolve_papers(entries, {"2601.00001"}, tmp_path / "none") == {"2601.00001": "other-11111111"}
+
+
 def test_a_paper_map_file_must_be_an_object_of_strings(tmp_path):
     f = tmp_path / "m.json"
     f.write_text('{"2601.00001": "z-1"}')
@@ -513,3 +525,4 @@ def test_a_golden_paper_the_library_lacks_stops_the_run_before_any_call(uploaded
     assert run.main(["--tutor", srv.base, "--model-label", "m1", "--goldens", str(GOLDENS), "--out", str(out),
                      "--no-pilot", "--only", QS[0], "--papers-dir", str(papers), "--paper-map", str(pm)]) == 0
     assert records(out)[0]["library_id"] == "upload-1a2b3c4d"
+
