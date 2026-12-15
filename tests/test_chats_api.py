@@ -3,6 +3,7 @@ fake engine. Nothing here needs a model."""
 import http.client
 import json
 import re
+import sqlite3
 import threading
 import time
 
@@ -13,7 +14,7 @@ import library
 from conftest import PAPER_ID, FIX, Tutor, make_doc_pdf, make_package
 from fake_engine import Turn, say
 from test_library import wait_for
-from test_chats_store import PNG, jpeg
+from test_chats_store import PNG, jpeg, turn
 
 from http.server import ThreadingHTTPServer
 
@@ -280,6 +281,20 @@ def test_a_second_question_in_a_chat_that_is_still_answering_is_refused(srv, eng
     assert [m["status"] for m in ok(srv, "GET", f"/api/chats/{chat['id']}")["messages"]] == ["complete", "complete"]
 
 
+def test_a_long_history_never_starts_with_an_answer_and_counts_every_cut_turn(srv, monkeypatch):
+    monkeypatch.setitem(srv.app.CFG, "ctx", 200)   # the character budget is 6 x ctx = 1200
+    store = srv.app.chat_store()
+    cid = new_chat(srv)["id"]
+    parent, last = None, None
+    for i in range(3):
+        q, a = turn(store, cid, parent, f"Q{i} " + "q" * 500, f"A{i} " + "a" * 500)
+        parent = last = a["id"]
+    msgs, cut = srv.app.saved_messages(store, cid, last)
+    # the 1200-character tail starts in the middle of turn 1 (with its answer): that answer goes too
+    assert [m["role"] for m in msgs] == ["user", "assistant"] and msgs[0]["content"].startswith("Q2 ")
+    assert cut == 2
+
+
 def test_the_answer_is_written_while_it_streams_and_a_closed_page_leaves_it_partial(srv, engine, monkeypatch):
     monkeypatch.setattr(chats, "FLUSH_SECONDS", 0.0)   # write on every token, so this does not depend on a clock
     chat = new_chat(srv)
@@ -323,6 +338,29 @@ def test_an_engine_failure_ends_the_answer_as_an_error_with_the_reason(srv, engi
     # the failed answers had no text, so later prompts name them instead of leaving two questions in a row
     sent = [(m["role"], m["content"]) for m in engine.chat_requests()[-1]["body"]["messages"]][1:]
     assert [r for r, _ in sent] == ["user", "assistant", "user", "assistant", "user"]
+
+
+def test_a_failed_final_write_still_ends_the_answer_and_does_not_lock_the_chat(srv, engine, monkeypatch):
+    chat = new_chat(srv)
+    store = srv.app.chat_store()
+    real, calls = store.finish, []
+
+    def flaky(*a, **kw):
+        calls.append(a[1])
+        if len(calls) == 1:
+            raise sqlite3.OperationalError("disk I/O error")
+        return real(*a, **kw)
+
+    monkeypatch.setattr(store, "finish", flaky)
+    engine.script(say("An answer."))
+    events = ask_saved(srv, chat, "q", parent=None)
+    assert of(events, "error")   # the page still hears about it
+    assert calls == ["complete", "error"]
+    a = ok(srv, "GET", f"/api/chats/{chat['id']}")["messages"][-1]
+    assert a["status"] == "error"
+    engine.script(say("Next."))
+    ask_saved(srv, chat, "again")   # not refused with 409
+    assert path_texts(srv, chat)[-1] == "Next."
 
 
 def test_an_engine_that_dies_mid_answer_leaves_a_partial_answer_with_the_reason(srv, engine):
@@ -626,6 +664,9 @@ def test_a_paper_with_an_answer_being_written_cannot_be_deleted(srv, engine):
     assert wait_for(lambda: ok(srv, "GET", f"/api/chats/{chat['id']}")["messages"][-1:] != [] and
                     ok(srv, "GET", f"/api/chats/{chat['id']}")["messages"][-1]["status"] == "generating")
     assert "being written" in ok(srv, "DELETE", f"/api/papers/{PAPER_ID}", status=409)["error"]
+    # refused before anything went: the paper is still in the library and the chat still there
+    assert PAPER_ID in [e["id"] for e in ok(srv, "GET", "/api/papers")]
+    assert ok(srv, "GET", f"/api/chats/{chat['id']}")["chat"]["id"] == chat["id"]
     gate.set()
     t.join()
     assert ok(srv, "DELETE", f"/api/papers/{PAPER_ID}")["chats"] == 1
@@ -760,6 +801,14 @@ def test_oversized_bodies_are_413_before_they_are_read(populated):
 BAD_IDS = ["..", "%2e%2e", "..%2f..%2ftutor.py", "%2e%2e%2f%2e%2e%2ftutor.py", "%2Fetc%2Fpasswd", "etc%5Cpasswd", "a%00b",
            "%00", ".hidden", "x" * 200, "0123456789ABCDEF", "0123456789abcde", "0123456789abcdef0", "0123456789abcdeg",
            "%E0%A4%A", "0123456789abcdef%2f..", "0123456789abcdef%0a", "chats.db", "%2e%2e%2fchats.db"]
+
+
+def test_an_oversized_saved_form_is_413_and_closes_the_connection(populated):
+    body = {"chat_id": populated.chat_id, "parent_id": None, "message": "q", "attachments": [],
+            "pad": "x" * (300 * 1024)}
+    s, data, r = req(populated, "POST", "/api/chat", body)
+    assert s == 413 and data["error"] and r.getheader("Connection") == "close"
+    assert len(ok(populated, "GET", f"/api/chats/{populated.chat_id}")["messages"]) == 2   # nothing added to the populated chat
 
 
 @pytest.mark.parametrize("cid", BAD_IDS)

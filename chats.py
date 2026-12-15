@@ -58,6 +58,7 @@ MAX_LIST = 500
 MAX_IMAGE_BYTES = 5 * 1024 * 1024
 MAX_IMAGE_SIDE = 8_000
 MAX_IMAGE_PIXELS = 25_000_000
+BUSY_TIMEOUT = 10   # seconds to wait for another connection holding chats.db; a test lowers it
 
 
 class ChatsError(Exception):
@@ -181,8 +182,16 @@ def _migrate(db, path):
         db.execute("COMMIT")
 
 
+class Corrupt(sqlite3.DatabaseError):
+    """The file is damaged (as opposed to busy or unreadable for another reason)."""
+
+
+def _damaged(e):
+    return isinstance(e, Corrupt) or getattr(e, "sqlite_errorcode", None) in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB)
+
+
 def _connect(path):
-    db = sqlite3.connect(str(path), isolation_level=None, check_same_thread=False, timeout=10)
+    db = sqlite3.connect(str(path), isolation_level=None, check_same_thread=False, timeout=BUSY_TIMEOUT)
     db.row_factory = sqlite3.Row
     try:
         have = db.execute("PRAGMA user_version").fetchone()[0]
@@ -192,7 +201,7 @@ def _connect(path):
         db.execute("PRAGMA foreign_keys = ON")
         db.execute("PRAGMA synchronous = FULL")
         if db.execute("PRAGMA quick_check").fetchone()[0] != "ok":
-            raise sqlite3.DatabaseError("the database failed its integrity check")
+            raise Corrupt("the database failed its integrity check")
         db.create_function("fold", 1, folded, deterministic=True)
         try:
             _migrate(db, path)
@@ -233,6 +242,9 @@ class ChatStore:
         except sqlite3.DatabaseError as e:
             if not self.path.exists():
                 raise
+            # A locked or otherwise unreadable-but-healthy file must not be thrown away.
+            if not _damaged(e):
+                raise Unusable(f"{self.path.name} cannot be opened: {e}") from e
             self.recovered = {"moved_to": _move_aside(self.path), "reason": str(e)}
             self.db = _connect(self.path)
         # Only a process that died leaves one: nothing else is writing, since the app runs one at a time.
@@ -357,6 +369,10 @@ class ChatStore:
     def delete_paper(self, paper_id):
         """Every chat (with its images) and highlight of a paper. Returns how many chats and highlights went."""
         with self._tx() as db:
+            # Checked again inside the transaction: a turn can begin between the caller's check and this delete.
+            if db.execute("SELECT 1 FROM messages m JOIN chats c ON c.id = m.chat_id "
+                          "WHERE c.paper_id = ? AND m.status = 'generating' LIMIT 1", (paper_id,)).fetchone():
+                raise ChatsError("an answer is being written in one of this paper's chats; stop it first", 409)
             ids = [r[0] for r in db.execute("SELECT id FROM chats WHERE paper_id = ?", (paper_id,))]
             db.execute("DELETE FROM chats WHERE paper_id = ?", (paper_id,))
             h = db.execute("DELETE FROM highlights WHERE paper_id = ?", (paper_id,)).rowcount
@@ -560,7 +576,10 @@ def _highlight(row):
 
 
 def _snippet(mid, content, needle, width=120):
-    i = max(0, content.casefold().find(needle))
+    # Found in the original text: casefolding can change lengths ("ß" becomes "ss"), so a position in the folded
+    # text is not one in `content`. If the SQL matched through another folding, show the start.
+    hit = re.search(re.escape(needle), content, re.IGNORECASE)
+    i = hit.start() if hit else 0
     start = max(0, i - width // 3)
     text = content[start:start + width]
     return {"message_id": mid, "snippet": ("..." if start else "") + text + ("..." if start + width < len(content) else "")}
@@ -720,7 +739,7 @@ def region_text(blocks, page, box):
 
 def _fence(text, tag):
     """Text that cannot close its own wrapper tag."""
-    return text.replace(f"</{tag}", f"<\\/{tag}")
+    return re.sub(rf"</(?=\s*{tag})", r"<\\/", text, flags=re.IGNORECASE)
 
 
 def prompt_text(content, attachments):

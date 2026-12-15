@@ -725,7 +725,8 @@ def prepare_saved(payload):
 
 def saved_messages(store, chat_id, leaf):
     """The model's view of the path from the first message to `leaf`: the user turns with their selected passages
-    in place. Only the tail that could fit the context is handed on; chat_turn trims it exactly."""
+    in place. Only the tail that could fit the context is handed on; chat_turn trims it exactly. Returns the
+    messages and how many turns were cut here."""
     out = []
     for role, content, attachments in store.history(chat_id, leaf):
         if role == "user":
@@ -738,7 +739,11 @@ def saved_messages(store, chat_id, leaf):
         keep += 1
         if size > CFG["ctx"] * 6:
             break
-    return out[-keep:]
+    start = len(out) - keep
+    # A history that opens with an answer is not a valid conversation; chat_turn only drops whole turns.
+    if out[start]["role"] == "assistant" and start + 1 < len(out):
+        start += 1
+    return out[start:], sum(1 for m in out[:start] if m["role"] == "user")
 
 
 def saved_turn(turn, user, answer, emit):
@@ -746,16 +751,18 @@ def saved_turn(turn, user, answer, emit):
     the row as complete, partial (the reader went away) or error (the engine failed). `emit` sends to the page."""
     store, chat = chat_store(), turn["chat"]
     aid = answer["id"]
-    st = {"text": "", "tools": [], "context": {}, "flushed": 0.0, "ended": False}
+    st = {"text": "", "tools": [], "context": {}, "flushed": 0.0, "ended": False, "cut": 0}
 
     def end(status, extra, warnings=()):
         ctx = st["context"]
-        if ctx.get("dropped_turns"):
-            warnings = [{"kind": "history_trimmed", "dropped_turns": len(ctx["dropped_turns"])}, *warnings]
-        st["ended"] = True
+        trimmed = st["cut"] + len(ctx.get("dropped_turns") or [])
+        if trimmed:
+            warnings = [{"kind": "history_trimmed", "dropped_turns": trimmed}, *warnings]
         store.finish(aid, status, st["text"],
                      {"tool_calls": st["tools"], "warnings": list(warnings), **extra,
                       "context": {k: ctx[k] for k in ("fixed_tokens", "history_tokens", "kept_messages") if k in ctx}})
+        # After the write: a finish that raised must leave the error path free to try again.
+        st["ended"] = True
 
     def on_event(ev):
         kind = ev["type"]
@@ -791,8 +798,8 @@ def saved_turn(turn, user, answer, emit):
         emit({**ev, "chat_id": chat["id"], "message_id": aid})
 
     try:
-        payload = {"paper": chat["paper_id"],
-                   "messages": saved_messages(store, chat["id"], user["id"] if user else turn["parent_id"])}
+        messages, st["cut"] = saved_messages(store, chat["id"], user["id"] if user else turn["parent_id"])
+        payload = {"paper": chat["paper_id"], "messages": messages}
         emit({"type": "saved", "chat_id": chat["id"], "message_id": aid, "user_message": user,
               "assistant_message": answer})
         chat_turn(payload, on_event)
@@ -802,7 +809,10 @@ def saved_turn(turn, user, answer, emit):
     except Exception as e:
         reason = str(e) if isinstance(e, EngineError) else f"{type(e).__name__}: {e}"
         if not st["ended"]:
-            end("error", {"error": reason})
+            try:
+                end("error", {"error": reason})
+            except (sqlite3.Error, OSError):
+                pass   # the page still hears the error; start-up turns a stuck row into a partial one
         try:
             emit({"type": "error", "message": reason, "chat_id": chat["id"], "message_id": aid, "status": "error"})
         except Closed:
@@ -1439,6 +1449,8 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             return self._send(400, {"error": "bad json"})
         if isinstance(payload, dict) and "chat_id" in payload:
+            if len(data) > MAX_CHATS_JSON:   # the saved form carries quotes, not a conversation: same cap as the other chat requests
+                return self._refuse(413, f"the body is larger than {MAX_CHATS_JSON // 2**10} KB")
             return self._post_saved_chat(payload)
         if not busy.acquire(timeout=15):
             return self._send(409, {"error": "another question is still running"})
