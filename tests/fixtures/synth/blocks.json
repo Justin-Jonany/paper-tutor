@@ -1,0 +1,773 @@
+{
+ "schema": 1,
+ "paper_id": "2608.26762",
+ "title": "Quadrat: Estimating Mussel Density With Few Plots",
+ "parser": {
+  "name": "hand-made",
+  "version": "0"
+ },
+ "pages": [
+  {
+   "page": 1,
+   "width": 612.0,
+   "height": 792.0
+  },
+  {
+   "page": 2,
+   "width": 612.0,
+   "height": 792.0
+  },
+  {
+   "page": 3,
+   "width": 612.0,
+   "height": 792.0
+  },
+  {
+   "page": 4,
+   "width": 612.0,
+   "height": 792.0
+  }
+ ],
+ "sections": [
+  {
+   "id": "s0",
+   "title": "Abstract",
+   "level": 1,
+   "zone": "body",
+   "page": 1,
+   "parent": null
+  },
+  {
+   "id": "s1",
+   "title": "1 Introduction",
+   "level": 1,
+   "zone": "body",
+   "page": 1,
+   "parent": null
+  },
+  {
+   "id": "s2",
+   "title": "2 Related Work",
+   "level": 1,
+   "zone": "body",
+   "page": 1,
+   "parent": null
+  },
+  {
+   "id": "s3",
+   "title": "3 Method",
+   "level": 1,
+   "zone": "body",
+   "page": 1,
+   "parent": null
+  },
+  {
+   "id": "s4",
+   "title": "3.1 Plot layout",
+   "level": 2,
+   "zone": "body",
+   "page": 2,
+   "parent": null
+  },
+  {
+   "id": "s5",
+   "title": "3.2 Estimator",
+   "level": 2,
+   "zone": "body",
+   "page": 2,
+   "parent": null
+  },
+  {
+   "id": "s6",
+   "title": "4 Experimental Setup",
+   "level": 1,
+   "zone": "body",
+   "page": 2,
+   "parent": null
+  },
+  {
+   "id": "s7",
+   "title": "5 Results",
+   "level": 1,
+   "zone": "body",
+   "page": 2,
+   "parent": null
+  },
+  {
+   "id": "s8",
+   "title": "6 Conclusion",
+   "level": 1,
+   "zone": "body",
+   "page": 3,
+   "parent": null
+  },
+  {
+   "id": "s9",
+   "title": "Acknowledgments",
+   "level": 1,
+   "zone": "body",
+   "page": 3,
+   "parent": null
+  },
+  {
+   "id": "s10",
+   "title": "Appendix A Proof of the estimator",
+   "level": 1,
+   "zone": "appendix",
+   "page": 3,
+   "parent": null
+  },
+  {
+   "id": "s11",
+   "title": "A.1 Variance bound",
+   "level": 2,
+   "zone": "appendix",
+   "page": 3,
+   "parent": null
+  },
+  {
+   "id": "s12",
+   "title": "Appendix B Extra results",
+   "level": 1,
+   "zone": "appendix",
+   "page": 4,
+   "parent": null
+  }
+ ],
+ "blocks": [
+  {
+   "id": "b1",
+   "type": "heading",
+   "zone": "body",
+   "section": "s0",
+   "page": 1,
+   "bbox": [
+    72.0,
+    100.0,
+    540.0,
+    130.0
+   ],
+   "text": "Abstract",
+   "label": null,
+   "caption": null,
+   "crop": null,
+   "flags": []
+  },
+  {
+   "id": "b2",
+   "type": "paragraph",
+   "zone": "body",
+   "section": "s0",
+   "page": 1,
+   "bbox": [
+    72.0,
+    100.0,
+    540.0,
+    130.0
+   ],
+   "text": "We present Quadrat, a sampling design that estimates the number of freshwater mussels in a river reach from 48 plots per site. On the invented Creek-9 benchmark it reaches a relative error of 2.7% while a full census needs 310 times more effort.",
+   "label": null,
+   "caption": null,
+   "crop": null,
+   "flags": []
+  },
+  {
+   "id": "b3",
+   "type": "heading",
+   "zone": "body",
+   "section": "s1",
+   "page": 1,
+   "bbox": [
+    72.0,
+    100.0,
+    540.0,
+    130.0
+   ],
+   "text": "1 Introduction",
+   "label": null,
+   "caption": null,
+   "crop": null,
+   "flags": []
+  },
+  {
+   "id": "b4",
+   "type": "paragraph",
+   "zone": "body",
+   "section": "s1",
+   "page": 1,
+   "bbox": [
+    72.0,
+    100.0,
+    540.0,
+    130.0
+   ],
+   "text": "Conservation teams survey mussel beds every summer. Counting every mussel is simple in a pond but costly in a river",
+   "label": null,
+   "caption": null,
+   "crop": null,
+   "flags": []
+  },
+  {
+   "id": "b5",
+   "type": "paragraph",
+   "zone": "body",
+   "section": "s1",
+   "page": 1,
+   "bbox": [
+    72.0,
+    100.0,
+    540.0,
+    130.0
+   ],
+   "text": "reach with 16 kilometres of bank.",
+   "label": null,
+   "caption": null,
+   "crop": null,
+   "flags": []
+  },
+  {
+   "id": "b6",
+   "type": "paragraph",
+   "zone": "body",
+   "section": "s1",
+   "page": 1,
+   "bbox": [
+    72.0,
+    100.0,
+    540.0,
+    130.0
+   ],
+   "text": "Our contribution is the Quadrat design, which places one small plot per stratum and reuses plots between years. We show that the estimate is unbiased up to a factor of 1 + ε.",
+   "label": null,
+   "caption": null,
+   "crop": null,
+   "flags": []
+  },
+  {
+   "id": "b7",
+   "type": "heading",
+   "zone": "body",
+   "section": "s2",
+   "page": 1,
+   "bbox": [
+    72.0,
+    100.0,
+    540.0,
+    130.0
+   ],
+   "text": "2 Related Work",
+   "label": null,
+   "caption": null,
+   "crop": null,
+   "flags": []
+  },
+  {
+   "id": "b8",
+   "type": "paragraph",
+   "zone": "body",
+   "section": "s2",
+   "page": 1,
+   "bbox": [
+    72.0,
+    100.0,
+    540.0,
+    130.0
+   ],
+   "text": "Earlier survey designs, such as the Transect walk and the Snorkel count, trade accuracy for effort. Neither supports reus-\ning plots between years, which Quadrat needs for long-term monitoring.",
+   "label": null,
+   "caption": null,
+   "crop": null,
+   "flags": []
+  },
+  {
+   "id": "b9",
+   "type": "heading",
+   "zone": "body",
+   "section": "s3",
+   "page": 1,
+   "bbox": [
+    72.0,
+    100.0,
+    540.0,
+    130.0
+   ],
+   "text": "3 Method",
+   "label": null,
+   "caption": null,
+   "crop": null,
+   "flags": []
+  },
+  {
+   "id": "b10",
+   "type": "paragraph",
+   "zone": "body",
+   "section": "s3",
+   "page": 1,
+   "bbox": [
+    72.0,
+    100.0,
+    540.0,
+    130.0
+   ],
+   "text": "Quadrat divides each reach into $q$ strata and counts the mussels in one plot per stratum.",
+   "label": null,
+   "caption": null,
+   "crop": null,
+   "flags": []
+  },
+  {
+   "id": "b11",
+   "type": "heading",
+   "zone": "body",
+   "section": "s4",
+   "page": 2,
+   "bbox": [
+    72.0,
+    100.0,
+    540.0,
+    130.0
+   ],
+   "text": "3.1 Plot layout",
+   "label": null,
+   "caption": null,
+   "crop": null,
+   "flags": []
+  },
+  {
+   "id": "b12",
+   "type": "paragraph",
+   "zone": "body",
+   "section": "s4",
+   "page": 2,
+   "bbox": [
+    72.0,
+    100.0,
+    540.0,
+    130.0
+   ],
+   "text": "Each plot is a one-metre square. With q = 48 plots per site the survey takes 3 ﬁeld days, which fits the team budget.",
+   "label": null,
+   "caption": null,
+   "crop": null,
+   "flags": []
+  },
+  {
+   "id": "b13",
+   "type": "heading",
+   "zone": "body",
+   "section": "s5",
+   "page": 2,
+   "bbox": [
+    72.0,
+    100.0,
+    540.0,
+    130.0
+   ],
+   "text": "3.2 Estimator",
+   "label": null,
+   "caption": null,
+   "crop": null,
+   "flags": []
+  },
+  {
+   "id": "b14",
+   "type": "paragraph",
+   "zone": "body",
+   "section": "s5",
+   "page": 2,
+   "bbox": [
+    72.0,
+    100.0,
+    540.0,
+    130.0
+   ],
+   "text": "The estimate scales the plot counts up to the whole reach:",
+   "label": null,
+   "caption": null,
+   "crop": null,
+   "flags": []
+  },
+  {
+   "id": "b15",
+   "type": "paragraph",
+   "zone": "body",
+   "section": "s5",
+   "page": 2,
+   "bbox": [
+    72.0,
+    100.0,
+    540.0,
+    130.0
+   ],
+   "text": "$$\\hat{N}=\\frac{A}{q}\\sum_{j=1}^{q}c_{j}$$",
+   "label": null,
+   "caption": null,
+   "crop": null,
+   "flags": []
+  },
+  {
+   "id": "b16",
+   "type": "paragraph",
+   "zone": "body",
+   "section": "s5",
+   "page": 2,
+   "bbox": [
+    72.0,
+    100.0,
+    540.0,
+    130.0
+   ],
+   "text": "where $c_{j}$ is the count in plot j and the area A is 0.72 hectares per site for our setting.",
+   "label": null,
+   "caption": null,
+   "crop": null,
+   "flags": []
+  },
+  {
+   "id": "b17",
+   "type": "heading",
+   "zone": "body",
+   "section": "s6",
+   "page": 2,
+   "bbox": [
+    72.0,
+    100.0,
+    540.0,
+    130.0
+   ],
+   "text": "4 Experimental Setup",
+   "label": null,
+   "caption": null,
+   "crop": null,
+   "flags": []
+  },
+  {
+   "id": "b18",
+   "type": "paragraph",
+   "zone": "body",
+   "section": "s6",
+   "page": 2,
+   "bbox": [
+    72.0,
+    100.0,
+    540.0,
+    130.0
+   ],
+   "text": "We use the Creek-9 benchmark, nine simulated reaches of 1.5 million mussels each, and compare against the Full census, the Transect walk and Quadrat. Every method is run 5 times with different seeds.",
+   "label": null,
+   "caption": null,
+   "crop": null,
+   "flags": []
+  },
+  {
+   "id": "b19",
+   "type": "heading",
+   "zone": "body",
+   "section": "s7",
+   "page": 2,
+   "bbox": [
+    72.0,
+    100.0,
+    540.0,
+    130.0
+   ],
+   "text": "5 Results",
+   "label": null,
+   "caption": null,
+   "crop": null,
+   "flags": []
+  },
+  {
+   "id": "b20",
+   "type": "paragraph",
+   "zone": "body",
+   "section": "s7",
+   "page": 2,
+   "bbox": [
+    72.0,
+    100.0,
+    540.0,
+    130.0
+   ],
+   "text": "Table 1 summarizes accuracy and effort. Quadrat reaches 2.7% relative error with 3 field days, close to the Transect walk but with a quarter of its effort.",
+   "label": null,
+   "caption": null,
+   "crop": null,
+   "flags": []
+  },
+  {
+   "id": "b21",
+   "type": "caption",
+   "zone": "body",
+   "section": "s7",
+   "page": 2,
+   "bbox": [
+    72.0,
+    100.0,
+    540.0,
+    130.0
+   ],
+   "text": "Table 1: Relative error and effort on Creek-9 (mean of five seeds).",
+   "label": "Table 1",
+   "caption": null,
+   "crop": null,
+   "flags": []
+  },
+  {
+   "id": "b22",
+   "type": "table",
+   "zone": "body",
+   "section": "s7",
+   "page": 2,
+   "bbox": [
+    72.0,
+    100.0,
+    540.0,
+    130.0
+   ],
+   "text": "- Method = Full census; Error (%) = 0.0; Coverage (%) = 100.0; Effort (days) = 930.0\n- Method = Transect walk; Error (%) = 2.4; Coverage (%) = 94.1; Effort (days) = 12.0\n- Method = Quadrat; Error (%) = 2.7; Coverage (%) = 95.3; Effort (days) = 3.0",
+   "label": "Table 1",
+   "caption": null,
+   "crop": null,
+   "flags": []
+  },
+  {
+   "id": "b23",
+   "type": "paragraph",
+   "zone": "body",
+   "section": "s7",
+   "page": 2,
+   "bbox": [
+    72.0,
+    100.0,
+    540.0,
+    130.0
+   ],
+   "text": "The error grows as the reach gets smaller, which Table 2 quantifies.",
+   "label": null,
+   "caption": null,
+   "crop": null,
+   "flags": []
+  },
+  {
+   "id": "b24",
+   "type": "caption",
+   "zone": "body",
+   "section": "s7",
+   "page": 2,
+   "bbox": [
+    72.0,
+    100.0,
+    540.0,
+    130.0
+   ],
+   "text": "Table 2: Quadrat error by reach size.",
+   "label": "Table 2",
+   "caption": null,
+   "crop": null,
+   "flags": []
+  },
+  {
+   "id": "b25",
+   "type": "table",
+   "zone": "body",
+   "section": "s7",
+   "page": 2,
+   "bbox": [
+    72.0,
+    100.0,
+    540.0,
+    130.0
+   ],
+   "text": "- Mussels = 10,000; Error (%) = 6.8\n- Mussels = 100,000; Error (%) = 3.9\n- Mussels = 1,500,000; Error (%) = 2.7",
+   "label": "Table 2",
+   "caption": null,
+   "crop": null,
+   "flags": []
+  },
+  {
+   "id": "b26",
+   "type": "heading",
+   "zone": "body",
+   "section": "s8",
+   "page": 3,
+   "bbox": [
+    72.0,
+    100.0,
+    540.0,
+    130.0
+   ],
+   "text": "6 Conclusion",
+   "label": null,
+   "caption": null,
+   "crop": null,
+   "flags": []
+  },
+  {
+   "id": "b27",
+   "type": "paragraph",
+   "zone": "body",
+   "section": "s8",
+   "page": 3,
+   "bbox": [
+    72.0,
+    100.0,
+    540.0,
+    130.0
+   ],
+   "text": "Quadrat gives small, repeatable density estimates. Future work will test it on real rivers.",
+   "label": null,
+   "caption": null,
+   "crop": null,
+   "flags": []
+  },
+  {
+   "id": "b28",
+   "type": "heading",
+   "zone": "body",
+   "section": "s9",
+   "page": 3,
+   "bbox": [
+    72.0,
+    100.0,
+    540.0,
+    130.0
+   ],
+   "text": "Acknowledgments",
+   "label": null,
+   "caption": null,
+   "crop": null,
+   "flags": []
+  },
+  {
+   "id": "b29",
+   "type": "paragraph",
+   "zone": "body",
+   "section": "s9",
+   "page": 3,
+   "bbox": [
+    72.0,
+    100.0,
+    540.0,
+    130.0
+   ],
+   "text": "The authors thank the imaginary river warden for lending a quiet bank.",
+   "label": null,
+   "caption": null,
+   "crop": null,
+   "flags": []
+  },
+  {
+   "id": "b30",
+   "type": "heading",
+   "zone": "appendix",
+   "section": "s10",
+   "page": 3,
+   "bbox": [
+    72.0,
+    100.0,
+    540.0,
+    130.0
+   ],
+   "text": "Appendix A Proof of the estimator",
+   "label": null,
+   "caption": null,
+   "crop": null,
+   "flags": []
+  },
+  {
+   "id": "b31",
+   "type": "paragraph",
+   "zone": "appendix",
+   "section": "s10",
+   "page": 3,
+   "bbox": [
+    72.0,
+    100.0,
+    540.0,
+    130.0
+   ],
+   "text": "We sketch why the scaled sum is unbiased. Let $X_{j}=c_{j}/a$ and note that the expected value is 0.31 for a plot that held one mussel.",
+   "label": null,
+   "caption": null,
+   "crop": null,
+   "flags": []
+  },
+  {
+   "id": "b32",
+   "type": "heading",
+   "zone": "appendix",
+   "section": "s11",
+   "page": 3,
+   "bbox": [
+    72.0,
+    100.0,
+    540.0,
+    130.0
+   ],
+   "text": "A.1 Variance bound",
+   "label": null,
+   "caption": null,
+   "crop": null,
+   "flags": []
+  },
+  {
+   "id": "b33",
+   "type": "heading",
+   "zone": "appendix",
+   "section": "s12",
+   "page": 4,
+   "bbox": [
+    72.0,
+    100.0,
+    540.0,
+    130.0
+   ],
+   "text": "Appendix B Extra results",
+   "label": null,
+   "caption": null,
+   "crop": null,
+   "flags": []
+  },
+  {
+   "id": "b34",
+   "type": "paragraph",
+   "zone": "appendix",
+   "section": "s12",
+   "page": 4,
+   "bbox": [
+    72.0,
+    100.0,
+    540.0,
+    130.0
+   ],
+   "text": "Table B.1 lists the per-reach errors that Table 1 averages.",
+   "label": null,
+   "caption": null,
+   "crop": null,
+   "flags": []
+  },
+  {
+   "id": "b35",
+   "type": "paragraph",
+   "zone": "appendix",
+   "section": "s12",
+   "page": 4,
+   "bbox": [
+    72.0,
+    100.0,
+    540.0,
+    130.0
+   ],
+   "text": "Table B.1: Per-reach Quadrat error on Creek-9.\n- [Dry year] Reach = Reach A; Error (%) = 1.9\n- [Dry year] Reach = Reach B; Error (%) = 2.2\n- [Flood year] Reach = Reach C; Error (%) = 3.8",
+   "label": null,
+   "caption": null,
+   "crop": null,
+   "flags": []
+  }
+ ],
+ "quality": {
+  "flagged_pages": [],
+  "low_quality": false
+ }
+}
