@@ -23,6 +23,7 @@ SCORE = {"correct": 1.0, "partial": 0.5, "wrong": 0.0, "invented": 0.0}
 OUTCOMES = ("correct", "partial", "wrong", "invented")
 BOOT_N = 2000
 BOOT_SEED = 20261215
+MIN_PAIRED = 10   # fewer paired questions than this give no verdict
 
 
 def md_table(head, rows):
@@ -77,8 +78,8 @@ def paired(rows_a, rows_b, key):
 
 
 def describe_diff(name, diffs):
-    if not diffs:
-        return f"- {name}: no question is graded in both cells."
+    if len(diffs) < MIN_PAIRED:
+        return f"- {name}: too few paired questions ({len(diffs)})"
     lo, hi = bootstrap_ci(diffs)
     m = statistics.fmean(diffs)
     win, loss = sum(d > 0 for d in diffs), sum(d < 0 for d in diffs)
@@ -96,20 +97,46 @@ def build_cells(results, grades):
     """{(model, condition): {"rows": joined result+grade, "errors", "pending", "ungraded"}}"""
     res = common.latest_by_key(results)
     gr = common.latest_by_key(grades)
-    cells = defaultdict(lambda: {"rows": [], "errors": 0, "pending": 0, "ungraded": 0})
+    cells = defaultdict(lambda: {"rows": [], "errors": 0, "pending": 0, "ungraded": 0, "why": {}})
     for key, r in res.items():
         c = cells[(key[0], key[1])]
         if r.get("error"):
             c["errors"] += 1
+            c["why"].setdefault(r["id"], set()).add("errored")
             continue
         g = gr.get(key)
         if g is None:
             c["ungraded"] += 1
+            c["why"].setdefault(r["id"], set()).add("not graded yet")
         elif g["outcome"] not in SCORE:
             c["pending"] += 1
+            c["why"].setdefault(r["id"], set()).add("awaiting the judge")
         else:
             c["rows"].append({**r, **{k: g.get(k) for k in ("outcome", "refused", "false_refusal", "correct_refusal", "cause")}})
     return cells
+
+
+def graded_ids(cell):
+    return {r["id"] for r in cell["rows"]}
+
+
+def dropped(cell, other):
+    """Questions the other cell graded but this one did not, by reason: {reason: count}."""
+    out = defaultdict(int)
+    for i in graded_ids(other) - graded_ids(cell):
+        why = cell["why"].get(i, set())
+        out[next((w for w in ("awaiting the judge", "not graded yet", "errored") if w in why), "missing")] += 1
+    return out
+
+
+def dropped_line(ca, cb):
+    parts = []
+    for side, c, other in (("first", ca, cb), ("second", cb, ca)):
+        d = dropped(c, other)
+        n = sum(d.values())
+        parts.append(f"{side} cell {n}" + (" (" + ", ".join(f"{k} {v}" for k, v in sorted(d.items())) + ")" if n else ""))
+    return (f"Questions graded in both cells: {len(graded_ids(ca) & graded_ids(cb))}. "
+            "Left out because the other cell has no grade for them: " + "; ".join(parts) + ".")
 
 
 def outcome_table(rows, group):
@@ -152,10 +179,11 @@ def cell_section(model, cond, c):
                    [["time to first token (s)", f2(mean(r.get("ttft_s") for r in rows)), f2(median(r.get("ttft_s") for r in rows))],
                     ["total seconds (last turn)", f2(mean(r.get("total_s") for r in rows)), f2(median(r.get("total_s") for r in rows))],
                     ["seconds per call (all turns)", f2(mean(r.get("wall_s") for r in rows)), f2(median(r.get("wall_s") for r in rows))],
-                    ["completion tokens per second", f2(mean(tps), 1), f2(median(tps), 1)]]), "",
-          "Tokens per second is completion tokens over the seconds spent inside engine calls, summed over "
-          "the whole turn (calls from an older app: the final call's tokens over the turn's total time, "
-          f"which reads low when tools were used). Available for {len(tps)} of {n} calls.", ""]
+                    ["completion tokens per engine-second (prompt processing included)", f2(mean(tps), 1), f2(median(tps), 1)]]), "",
+          "Completion tokens over the seconds spent inside engine calls, summed over the whole turn. Those "
+          "seconds include reading the prompt, so this is not generation speed (calls from an older app: the "
+          "final call's tokens over the turn's total time, which reads low when tools were used). "
+          f"Available for {len(tps)} of {n} calls.", ""]
     return "\n".join(L)
 
 
@@ -200,11 +228,17 @@ def main(argv=None):
               f"Bootstrap over questions: {BOOT_N} resamples, seed {BOOT_SEED}. Repeats are averaged within a question first.", ""]
         for first, second in a.compare:
             try:
-                ca, cb = cells[parse_cell(first)], cells[parse_cell(second)]
+                ka, kb = parse_cell(first), parse_cell(second)
             except ValueError as e:
                 print(e, file=sys.stderr)
                 return 2
-            L += [f"**{first} vs {second}**", "",
+            for name, k in ((first, ka), (second, kb)):
+                if k not in cells:
+                    print(f"no cell {name!r} in the data; cells that exist: "
+                          + ", ".join(f"{m}:{c}" for m, c in sorted(cells)), file=sys.stderr)
+                    return 2
+            ca, cb = cells[ka], cells[kb]
+            L += [f"**{first} vs {second}**", "", dropped_line(ca, cb), "",
                   describe_diff("score", paired(ca["rows"], cb["rows"], lambda r: SCORE[r["outcome"]])),
                   describe_diff("share correct", paired(ca["rows"], cb["rows"], lambda r: float(r["outcome"] == "correct"))), ""]
     text = "\n".join(L) + "\n"

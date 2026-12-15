@@ -70,7 +70,7 @@ def test_the_statement_says_when_the_interval_includes_zero():
     assert "includes zero" in report.describe_diff("score", [1.0, -1.0] * 10)
     assert "excludes zero: the second cell is better" in report.describe_diff("score", [1.0] * 20)
     assert "excludes zero: the second cell is worse" in report.describe_diff("score", [-1.0] * 20)
-    assert "no question" in report.describe_diff("score", [])
+    assert "too few paired questions (0)" in report.describe_diff("score", [])
 
 
 # ---- the report ------------------------------------------------------------------
@@ -103,7 +103,7 @@ def test_report_counts_rates_tools_and_timing(tmp_path):
     assert "| 2608.26762 | 10 |" in text
     # n % 3 over 1..10 = 1,2,0,1,2,0,1,2,0,1 -> 10 calls, mean 1.00, 7 with a call, one cap hit
     assert "| 1.00 | 7 (70.0%) | 1 |" in text
-    assert "| time to first token (s) | 0.50 | 0.50 |" in text and "| completion tokens per second | 10.0 | 10.0 |" in text
+    assert "| time to first token (s) | 0.50 | 0.50 |" in text and "| completion tokens per engine-second (prompt processing included) | 10.0 | 10.0 |" in text
     assert "secret answer text" not in text
 
 
@@ -116,10 +116,33 @@ def test_paired_difference_in_the_report(tmp_path):
     assert "10 questions" in text
 
 
-def test_a_cell_missing_from_the_data_gives_an_empty_comparison(tmp_path):
+def test_a_mistyped_cell_is_an_error_that_lists_the_cells_that_exist(tmp_path, capsys):
     rf, gf = build(tmp_path)
-    assert "no question is graded in both cells" in run_report(rf, gf, "--compare", "modelA:A", "nope:A")
+    out = tmp_path / "report.md"
+    assert report.main(["--results", str(rf), "--grades", str(gf), "--out", str(out),
+                        "--compare", "modelA:A", "nope:A"]) == 2
+    err = capsys.readouterr().err
+    assert "nope:A" in err and "modelA:A, modelB:A" in err and not out.exists()
     assert report.main(["--results", str(rf), "--grades", str(gf), "--compare", "modelA", "x:A"]) == 2
+
+
+def test_the_comparison_says_what_it_dropped_and_why(tmp_path):
+    rf, gf = build(tmp_path)
+    extra = [rec("modelB", "A", f"2608.26762-q{n}", "single_fact", "correct") for n in (99, 98, 97)]
+    extra.append(rec("modelA", "A", "2608.26762-q96", "single_fact", "correct"))      # only the first cell has it
+    rf.write_text(rf.read_text() + "".join(json.dumps(r) + "\n" for r, _ in extra))
+    gf.write_text(gf.read_text() + "".join(json.dumps(g) + "\n" for _, g in extra))
+    text = run_report(rf, gf, "--compare", "modelA:A", "modelB:A")
+    assert ("Questions graded in both cells: 10. Left out because the other cell has no grade for them: "
+            "first cell 3 (awaiting the judge 1, errored 1, missing 1); second cell 1 (missing 1).") in text
+
+
+def test_too_few_paired_questions_give_no_verdict(tmp_path):
+    pairs = [rec(m, "A", f"2608.26762-q{n:02d}", "single_fact", "correct" if m == "B" else "wrong")
+             for n in range(1, 10) for m in "AB"]
+    rf, gf = write(tmp_path, pairs)
+    text = run_report(rf, gf, "--compare", "A:A", "B:A")
+    assert "- score: too few paired questions (9)" in text and "interval" not in text.split("## Paired")[1]
 
 
 def test_heldout_cells_show_paper_and_category_only(tmp_path):
@@ -157,4 +180,4 @@ def test_report_uses_the_totals_when_the_runner_recorded_them(tmp_path):
     pairs = [rec("modelA", "A", "q1", "table_lookup", "correct", total=10.0, comp=20)]
     pairs[0][0].update({"completion_tokens_total": 200, "gen_seconds": 4.0})
     rf, gf = write(tmp_path, pairs)
-    assert "| completion tokens per second | 50.0 | 50.0 |" in run_report(rf, gf)
+    assert "| completion tokens per engine-second (prompt processing included) | 50.0 | 50.0 |" in run_report(rf, gf)
