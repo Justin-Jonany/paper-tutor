@@ -276,6 +276,23 @@ def test_table_becomes_rows_with_caption_and_crop(tmp_path):
     assert data["quality"]["flagged_pages"] == []
 
 
+def test_a_column_edge_through_a_word_does_not_cut_the_word_between_two_cells(tmp_path):
+    b = Builder()
+    page = b.new_page()
+    b.text(72, 110, 468, "Table 6: Totals by site.", size=9, h=20)
+    edges = [72, 142, 212, 282]
+    for r, (a, t, s) in enumerate([("Site", "Total", "Share"), ("Alder", "123456789.1234", "4.1"), ("Birch", "987654321.4567", "5.0")]):
+        for c, text in enumerate((a, t, s)):
+            page.draw_rect(pymupdf.Rect(edges[c], 135 + r * 18, edges[c + 1], 153 + r * 18), width=0.8)
+            # the long numbers start late in their cell and run over its right edge; the next cell starts later still
+            dx = 4 if not r else (8, 12)[c - 1] if c else 4
+            page.insert_text((edges[c] + dx, 148 + r * 18), text, fontsize=9, fontname="helv")
+    data = parse_pdf(b.save(tmp_path / "cut.pdf"), tmp_path / "pkg", "cut")
+    table = next(x for x in data["blocks"] if x["type"] == "table")
+    assert table["text"].split("\n") == ["- Site = Alder; Total = 123456789.1234; Share = 4.1",
+                                         "- Site = Birch; Total = 987654321.4567; Share = 5.0"]
+
+
 def test_a_header_or_cell_with_an_equals_sign_cannot_be_read_as_a_value(tmp_path):
     b = Builder()
     page = b.new_page()

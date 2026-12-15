@@ -676,6 +676,46 @@ def expand_rows(grid, geometry=None):
     return out
 
 
+def mend_cuts(page, tb, grid):
+    """The finder reads a cell's text by character, so a column edge it puts through a word (the
+    '98' and '.2' of a number set in two runs, a long header over two columns) cuts the word between two cells.
+    A row with such a word is read again: every word goes whole to the cell that holds its centre."""
+    box = pymupdf.Rect(tb.bbox)
+    words = None
+    out = list(grid)
+    for n, row in enumerate(tb.rows):
+        cells = [(i, c) for i, c in enumerate(row.cells) if c is not None]
+        if n >= len(grid) or len(cells) < 2:
+            continue
+        rect = pymupdf.Rect(row.bbox)
+        if words is None:
+            words = page.get_text("words", clip=box)
+        mine = [w for w in words if rect.y0 <= (w[1] + w[3]) / 2 <= rect.y1]
+        cut = any(sum(w[0] < c[2] - .5 and w[2] > c[0] + .5 for _, c in cells) >= 2 for w in mine)
+        if not cut:
+            continue
+        turned = [t for _, t in side_labels(page, rect)]        # a label written sideways is not a cell's text
+        by_cell = {}
+        for w in sorted(mine, key=lambda w: (w[1] + w[3]) / 2):
+            cx, cy = (w[0] + w[2]) / 2, (w[1] + w[3]) / 2
+            if any(t.contains(pymupdf.Point(cx, cy)) for t in turned):
+                continue
+            i = min(cells, key=lambda ic: max(ic[1][0] - cx, cx - ic[1][2], 0))[0]
+            by_cell.setdefault(i, []).append(w)
+        fixed = list(out[n])
+        for i, _ in cells:
+            lines, last = [], None
+            for w in sorted(by_cell.get(i, []), key=lambda w: ((w[1] + w[3]) / 2, w[0])):
+                cy = (w[1] + w[3]) / 2
+                if last is None or cy - last > .5 * (w[3] - w[1]):
+                    lines.append([])
+                lines[-1].append(w)
+                last = cy
+            fixed[i] = "\n".join(" ".join(x[4] for x in sorted(ln, key=lambda x: x[0])) for ln in lines)
+        out[n] = fixed
+    return out
+
+
 def header_rows_above(page, tb, lines, body):
     """Header text sitting above the first ruling line is not part of the grid the finder returns.
     Collect the lines right above the table that line up with its columns, as rows of cells."""
@@ -785,6 +825,7 @@ def find_tables(page, lines, drawings, body):
     for tb, grid in picked:
         cells = [c for r in grid for c in r]
         filled = sum(bool(c and c.strip()) for c in cells) / len(cells)
+        grid = mend_cuts(page, tb, grid)
         head, rect = header_rows_above(page, tb, lines, body)
         out.append((rect or pymupdf.Rect(tb.bbox), table_text(head + expand_rows(grid, tall_rows(page, tb, grid))), filled < .15))
     return out
