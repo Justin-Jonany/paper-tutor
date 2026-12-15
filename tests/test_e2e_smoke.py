@@ -2,27 +2,10 @@
 import pytest
 from playwright.sync_api import expect
 
-from conftest import make_package
+from conftest import make_package, open_ready
 from fake_engine import Turn, call, say
 
 pytestmark = pytest.mark.e2e
-
-
-@pytest.fixture
-def watched(page):
-    """Collect everything the page logs as an error, including blocked requests and uncaught exceptions."""
-    problems = []
-    page.on("console", lambda m: problems.append(f"console {m.type}: {m.text}") if m.type in ("error", "warning") else None)
-    page.on("pageerror", lambda e: problems.append(f"pageerror: {e}"))
-    page.on("requestfailed", lambda r: problems.append(f"request failed: {r.url}"))
-    return problems
-
-
-def open_ready(page, tutor_server):
-    """Open the page and wait until init() has filled the paper list: the select is empty until /api/papers answers."""
-    page.goto(tutor_server.base)
-    expect(page.locator("#paper option")).to_have_count(1)
-    expect(page.locator("#engine")).to_contain_text("ok, context")
 
 
 def test_page_loads_and_shows_the_engine_and_papers(page, tutor_server, watched):
@@ -30,6 +13,7 @@ def test_page_loads_and_shows_the_engine_and_papers(page, tutor_server, watched)
     expect(page).to_have_title("Paper tutor")
     expect(page.locator("#send")).to_be_enabled()
     expect(page.locator("#stop")).to_be_disabled()
+    expect(page.locator("h1")).to_have_text("Paper tutor")
     assert watched == []
 
 
@@ -37,16 +21,20 @@ def test_an_empty_library_says_how_to_add_papers(page, start_tutor, tmp_path, wa
     srv = start_tutor(data=tmp_path)
     page.goto(srv.base)
     expect(page.locator("#libnote")).to_contain_text("No papers yet")
-    expect(page.locator("#paper option")).to_have_count(0)
+    expect(page.locator(".paper")).to_have_count(0)
+    expect(page.locator("#q")).to_be_disabled()   # nothing to ask about, and the box says why
+    expect(page.locator("#chat-reason")).to_contain_text("Open a paper")
     assert watched == []
 
 
-def test_only_ready_papers_are_listed_and_the_others_are_counted(page, start_tutor, tmp_path, watched):
+def test_a_failed_paper_is_listed_with_its_message_and_cannot_be_asked_about(page, start_tutor, tmp_path, watched):
     make_package(tmp_path / "library", "broken", None, state="failed", error="the PDF could not be read")
     srv = start_tutor(data=tmp_path)
     page.goto(srv.base)
-    expect(page.locator("#libnote")).to_contain_text("1 paper(s) could not be read")
-    expect(page.locator("#paper option")).to_have_count(0)
+    expect(page.locator(".paper")).to_have_count(1)
+    expect(page.locator(".paper .perr")).to_have_text("the PDF could not be read")
+    expect(page.locator(".paper[aria-current]")).to_have_count(0)   # a failed paper is not opened by itself
+    expect(page.locator("#q")).to_be_disabled()
     assert watched == []
 
 
@@ -57,8 +45,8 @@ def test_a_paper_that_is_being_read_is_listed_once_it_is_ready(page, start_tutor
     lib.add_pdf(make_pdf(["A page of text."]), "slow one.pdf")   # parsed by the server's worker
     srv = start_tutor(data=tmp_path)
     page.goto(srv.base)
-    expect(page.locator("#paper option")).to_have_count(1, timeout=15000)   # the page asks again while papers are being read
-    expect(page.locator("#paper option")).to_have_text("slow one")   # no title found in the PDF: the file name
+    expect(page.locator('.paper[data-state="ready"]')).to_have_count(1, timeout=15000)   # the page asks again while papers are being read
+    expect(page.locator(".paper .ptitle")).to_have_text("slow one")   # no title found in the PDF: the file name
     expect(page.locator("#libnote")).to_have_text("")
     assert watched == []
 
@@ -81,8 +69,11 @@ def test_ask_a_question_and_see_the_streamed_answer_and_tool_log(page, tutor_ser
     expect(bot.locator("u.unv")).to_have_count(1)                        # and 2.7% (in the notes) is not
     expect(bot.locator(".chip")).to_have_text("search(scaled sum)")   # tool chip
 
+    page.click("#tab-ctx")   # the context panel is reached from the chat
     panel = page.locator("#panel")
-    expect(panel).to_contain_text("What Qwen sees")
+    expect(panel).to_be_visible()
+    expect(panel).to_contain_text("What the model sees")
+    expect(panel).not_to_contain_text("Qwen")
     expect(panel).to_contain_text("Tool calls (1)")
     expect(panel.locator("details summary")).to_contain_text("search")
     panel.locator("details summary").click()
@@ -102,8 +93,6 @@ def test_an_engine_error_is_shown_not_swallowed(page, tutor_server, engine, watc
     assert watched == []   # the engine's 500 reaches the page as an error event, not as a browser-level failure
 
 
-@pytest.mark.xfail(strict=True, reason="app.js fills the paper select only after /api/papers answers, but the form is "
-                   "usable at once; a question sent before that goes out with paper '' and fails with \"unknown paper ''\".")
 def test_a_question_sent_before_the_paper_list_loads_is_not_an_error(page, tutor_server, engine):
     engine.script(say("Early answer."))
     held = []
@@ -114,7 +103,7 @@ def test_a_question_sent_before_the_paper_list_loads_is_not_an_error(page, tutor
     page.wait_for_timeout(300)   # the early Enter has been handled (sent or ignored) before the list arrives
     assert held, "the page never asked for /api/papers"
     held[0].continue_()
-    expect(page.locator("#paper option")).to_have_count(1)
+    expect(page.locator(".paper")).to_have_count(1)
     if page.locator(".msg.user").count() == 0:
         # a fix may ignore Enter until the list is in; the text is then still in the box
         page.press("#q", "Enter")
