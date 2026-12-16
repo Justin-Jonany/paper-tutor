@@ -38,7 +38,7 @@ def make(rig, tmp_path):
 
     def build(**kw):
         opts = dict(dirs={"models": rig.models, "cache": rig.cache}, port=free_port(), data_dir=tmp_path / "data",
-                    log_path=tmp_path / "logs" / "llama.log", binary=str(rig.bin / "llama-server"), poll=0.05,
+                    log_dir=tmp_path / "logs", binary=str(rig.bin / "llama-server"), poll=0.05,
                     health_timeout=10, stop_timeout=5, memory=lambda: 64 * engine.GB)
         opts.update(kw)
         m = engine.ModelManager(engine.REGISTRY, **opts)
@@ -161,7 +161,7 @@ def test_the_registry_is_data_a_third_model_is_one_more_entry(rig, make, tmp_pat
     third = {**engine.REGISTRY[0], "id": "tiny", "label": "Tiny", "file": "tiny.gguf", "vision": None}
     tiny_gguf(rig.cache / "tiny.gguf")
     m = engine.ModelManager([*engine.REGISTRY, third], dirs={"models": rig.models, "cache": rig.cache}, port=free_port(),
-                            data_dir=tmp_path, log_path=tmp_path / "l.log", binary=str(rig.bin / "llama-server"),
+                            data_dir=tmp_path, log_dir=tmp_path / "logs", binary=str(rig.bin / "llama-server"),
                             poll=0.05, memory=lambda: 64 * engine.GB)
     try:
         assert [e["id"] for e in m.describe()["models"]] == ["9b", "27b", "tiny"]
@@ -230,6 +230,27 @@ def test_a_start_that_fails_reports_why_and_the_previous_model_is_back(rig, make
     assert "Fast (9B) is loaded again" in m.describe()["message"]
     assert rig.pid(F9) != first and alive(rig.pid(F9)) and "Qwen3.5-9B" in engine_says(m.port)
     assert not alive(first)
+
+
+def test_each_model_has_its_own_log_cut_at_that_models_start_and_a_failure_reads_the_right_one(rig, make, tmp_path):
+    logs = tmp_path / "logs"
+    rig.mode(F9, "exit")
+    m = make()
+    m.select("9b")
+    wait_failed(m, "9b")
+    assert "failed to load model" in (logs / "llama-9b.log").read_text()
+    rig.mode(F9, "")
+    m.select("9b")
+    wait_loaded(m, "9b")
+    assert "failed to load model" not in (logs / "llama-9b.log").read_text()   # cut at the start of that model
+    rig.mode(F27, "exit")
+    m.select("27b")
+    wait_failed(m, "27b")
+    wait_loaded(m, "9b")   # the failed switch went back to the 9B
+    assert any("failed to load model" in l for l in entry(m, "27b")["log"])   # read from the 27B's own log
+    assert "failed to load model" in (logs / "llama-27b.log").read_text()
+    assert "failed to load model" not in (logs / "llama-9b.log").read_text()
+    assert not (logs / "llama.log").exists()
 
 
 def test_a_model_that_never_becomes_healthy_fails_after_the_wait_and_is_stopped(rig, make):

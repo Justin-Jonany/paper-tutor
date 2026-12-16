@@ -168,7 +168,7 @@ def _gb(n):
 class ModelManager:
     managed = True
 
-    def __init__(self, registry, *, dirs, port, data_dir, log_path, ctx=None, binary="llama-server", gate=None,
+    def __init__(self, registry, *, dirs, port, data_dir, log_dir, ctx=None, binary="llama-server", gate=None,
                  memory=physical_memory, reserve=RESERVE, use_draft=None, health_timeout=240.0, stop_timeout=10.0,
                  poll=0.5, host="127.0.0.1"):
         """dirs maps a registry `dir` to a folder; `ctx` overrides every model's context size; `gate` is the
@@ -177,7 +177,7 @@ class ModelManager:
         self.registry = {m["id"]: m for m in registry}
         self.dirs, self.port, self.host = {k: Path(v) for k, v in dirs.items()}, port, host
         self.slot_dir = Path(data_dir) / "slots"   # where a model's saved processed paper will go; one folder per model id
-        self.log_path, self.ctx, self.binary, self.gate = Path(log_path), ctx, binary, gate
+        self.log_dir, self.ctx, self.binary, self.gate = Path(log_dir), ctx, binary, gate
         self.memory, self.reserve, self.use_draft = memory, reserve, use_draft
         self.health_timeout, self.stop_timeout, self.poll = health_timeout, stop_timeout, poll
         self._lock = threading.RLock()
@@ -192,6 +192,11 @@ class ModelManager:
         self._procs = []         # every child launched and not yet reaped, so shutdown can end one a load thread still holds
         self._thread = None
         self._checks = {}        # (path, size, mtime) -> gguf_problem, so polling does not re-read headers
+
+    def log_path(self, mid):
+        """One log per model, so a failed 27B's log is not lost when the 9B is started again; each is cut at the
+        start of that model."""
+        return self.log_dir / f"llama-{mid}.log"
 
     # -- files and plans ------------------------------------------------------
     def _path(self, m, key):
@@ -258,7 +263,7 @@ class ModelManager:
             if self._loaded and c is not None and c.poll() is not None and not self._switch:
                 mid, self._loaded, self._child, self._warning = self._loaded, None, None, ""
                 reason = f"the model program stopped by itself (exit code {c.returncode})"
-                self._fail[mid] = {"reason": reason, "log": log_tail(self.log_path)}
+                self._fail[mid] = {"reason": reason, "log": log_tail(self.log_path(mid))}
                 self._notice = f"{self.registry[mid]['label']} stopped: {reason}"
 
     def describe(self):
@@ -387,7 +392,7 @@ class ModelManager:
 
         def fail(reason):
             with self._lock:
-                self._fail[mid] = {"reason": reason, "log": log_tail(self.log_path)}
+                self._fail[mid] = {"reason": reason, "log": log_tail(self.log_path(mid))}
             self._stop_child()
             return False
 
@@ -399,8 +404,8 @@ class ModelManager:
             return fail(f"{self.binary} was not found on PATH (brew install llama.cpp)")
         cmd = [exe, "-m", str(plan["files"][0]), "--host", self.host, "--port", str(self.port), *plan["flags"]]
         try:
-            self.log_path.parent.mkdir(parents=True, exist_ok=True)
-            with open(self.log_path, "wb") as log:
+            self.log_dir.mkdir(parents=True, exist_ok=True)
+            with open(self.log_path(mid), "wb") as log:
                 # Checked and stored under the lock that shutdown takes: a stop that lands here either keeps the
                 # child from being launched or finds it stored, never a child nobody knows about.
                 with self._lock:

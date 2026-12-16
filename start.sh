@@ -73,7 +73,7 @@ cleanup() {
 trap 'cleanup; exit 130' INT TERM
 trap cleanup EXIT
 
-echo "starting the app with the $MODEL model (draft model asked for: $([ "$MTP" = 1 ] && echo yes || echo no)); it loads in the background (log logs/llama.log), and I wait for it"
+echo "starting the app with the $MODEL model (draft model asked for: $([ "$MTP" = 1 ] && echo yes || echo no)); it loads in the background (log logs/llama-$MODEL.log), and I wait for it"
 uv run --locked --no-dev python "$ROOT/tutor.py" --port "$TUTOR_PORT" --ctx "$CTX" \
   --context-dir "$CONTEXT_DIR" --data-dir "$DATA_DIR" "${TUTOR_ARGS[@]}" --quiet >"$ROOT/logs/tutor.log" 2>&1 &
 PID=$!
@@ -116,7 +116,7 @@ while :; do
   waited=$((SECONDS - T0))
   if [ "$waited" -ge "$READY_TIMEOUT" ]; then
     echo "the $MODEL model is still loading after $waited s, so I give up (READY_TIMEOUT=$READY_TIMEOUT). End of its log:" >&2
-    tail -n 15 "$ROOT/logs/llama.log" 2>/dev/null >&2
+    tail -n 15 "$ROOT/logs/llama-$MODEL.log" 2>/dev/null >&2
     exit 1   # the exit trap stops the app, which stops the llama-server it started
   fi
   [ $((waited % 10)) = 0 ] && [ "$waited" -gt 0 ] && echo "loading the $MODEL model... $waited s"

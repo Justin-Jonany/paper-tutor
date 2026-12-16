@@ -1813,7 +1813,7 @@ def main():
                     "Not with --engine, which starts no model")
     ap.add_argument("--llama-port", type=int, default=8091, help="the port of the llama-server the app launches")
     ap.add_argument("--models-dir", default=str(HERE / "models"))
-    ap.add_argument("--log-dir", default=str(HERE / "logs"), help="llama.log goes here")
+    ap.add_argument("--log-dir", default=str(HERE / "logs"), help="the llama-server logs (llama-<model id>.log) go here")
     ap.add_argument("--no-draft", action="store_true", help="never load a draft model")
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--context-dir", default=str(CFG["context_dir"]))
@@ -1838,7 +1838,7 @@ def main():
         CFG["engine"] = f"http://127.0.0.1:{a.llama_port}"
         MODELS = engine.ModelManager(
             engine.REGISTRY, dirs={"models": Path(a.models_dir), "cache": Path.home() / ".cache" / "klavis-models"},
-            port=a.llama_port, ctx=a.ctx, data_dir=CFG["data_dir"], log_path=Path(a.log_dir) / "llama.log", gate=busy,
+            port=a.llama_port, ctx=a.ctx, data_dir=CFG["data_dir"], log_dir=Path(a.log_dir), gate=busy,
             use_draft=False if a.no_draft else None)
     lib().start()
     try:
