@@ -950,3 +950,43 @@ def test_cli_adds_an_arxiv_id(tmp_path, capsys, net):
     out, err = capsys.readouterr()
     assert "arxiv 2401.00001: added" in out and "2401.00001  ready" in out
     assert "not an arXiv id" in err
+
+
+# ---- the app being told to stop --------------------------------------------------
+SERVER = """
+import sys
+sys.path.insert(0, sys.argv[1])
+import library, tutor
+code = sys.argv[5]
+library.parser_command = lambda pdf, out, pid: [sys.executable, "-c", code, str(pdf), str(out), "--id", pid, "--progress"]
+sys.argv = ["tutor.py", "--engine", "http://127.0.0.1:9", "--port", sys.argv[2], "--data-dir", sys.argv[3],
+            "--context-dir", sys.argv[4], "--quiet"]
+tutor.main()
+"""
+
+
+@pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGINT])
+def test_stopping_the_app_while_a_paper_is_parsing_ends_the_parser_child(tmp_path, context_dir, sig):
+    from conftest import ROOT, free_port
+    lib = library.Library(tmp_path / "library")
+    meta = lib.add_pdf(make_pdf(["a page"]), "slow.pdf")
+    pidfile = tmp_path / "library" / meta["id"] / "child.pid"
+    server = subprocess.Popen([sys.executable, "-c", SERVER, str(ROOT), str(free_port()), str(tmp_path), str(context_dir),
+                               "import os, sys, time\nopen(sys.argv[2] + '/child.pid', 'w').write(str(os.getpid()))\n"
+                               "print('progress', 1, 2, flush=True)\ntime.sleep(600)"],
+                              stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+    child = None
+    try:
+        assert wait_for(lambda: pidfile.exists() and pidfile.read_text().strip(), timeout=30), server.stderr
+        child = int(pidfile.read_text())
+        assert alive(child)
+        server.send_signal(sig)
+        server.wait(timeout=45)
+        assert wait_for(lambda: not alive(child), timeout=10), "the parser child outlived the app"
+    finally:
+        if server.poll() is None:   # only the processes this test started
+            server.kill()
+            server.wait()
+        if child and alive(child):
+            os.kill(child, signal.SIGKILL)
+        server.stderr.close()

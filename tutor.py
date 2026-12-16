@@ -16,6 +16,7 @@ import json
 import math
 import os
 import re
+import signal
 import sqlite3
 import sys
 import threading
@@ -1774,6 +1775,9 @@ def main():
         print(f"[tutor] {e}", file=sys.stderr, flush=True)
     srv = ThreadingHTTPServer(("127.0.0.1", a.port), Handler)
     srv.daemon_threads = True
+    # start.sh stops the app with SIGTERM, which would end the process at once and leave a parse child running; as
+    # an interrupt it takes the same way out as Ctrl-C, through the `finally` below.
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
     print(f"tutor on http://127.0.0.1:{a.port}  engine {CFG['engine']}  context {CFG['context_dir']}", flush=True)
     try:
         srv.serve_forever()
