@@ -916,7 +916,7 @@ def two_column_first_page(path, acronym_lead=False):
         x = 318 + pymupdf.get_text_length(lead, fontname="hebo", fontsize=9) + 3
         b.page.insert_text((318, y + 9), lead, fontsize=9, fontname="hebo")
         b.page.insert_text((x, y + 9), "We describe how the", fontsize=9, fontname="tiro")
-        b.page.insert_text((318, y + 20), "filings are read in practice and why it matters.", fontsize=9, fontname="tiro")
+        b.page.insert_text((318, y + 20), "plots are read in practice and why it matters.", fontsize=9, fontname="tiro")
         b.page.insert_text((318, y + 31), "A last line of this short opening paragraph follows.", fontsize=9, fontname="tiro")
         y += 50
     for k in range(3):
@@ -968,7 +968,7 @@ def roman_paper(path, extra=()):
     b.text(72, 50, 468, "Counting Mussels With Few Plots", size=18, font="hebo", h=40)
     y = b.para(72, 120, 468, "Abstract " + prose(4, 0))
     plan = [("I. Introduction", "hebo"), ("II. Study Area", "hebo"), ("A. Sampling Design", "hebi"),
-            ("B. Detection Model", "hebi"), ("III. Results", "hebo"), ("A. Counts per Site", "hebi")]
+            ("B. Count Method", "hebi"), ("III. Results", "hebo"), ("A. Counts per Site", "hebi")]
     for title, font in plan:
         y = b.para(72, y, 468, prose(2, len(title)))
         b.text(72, y, 400, title, size=BODY, font=font, h=22)
@@ -985,7 +985,7 @@ def test_roman_sections_with_lettered_subsections_nest_letters_under_romans(tmp_
     data = parse_pdf(roman_paper(tmp_path / "r.pdf"), tmp_path / "pkg", "r")
     got = [(s["level"], s["title"], s["zone"]) for s in data["sections"]]
     assert got == [(1, "I. Introduction", "body"), (1, "II. Study Area", "body"), (2, "A. Sampling Design", "body"),
-                   (2, "B. Detection Model", "body"), (1, "III. Results", "body"), (2, "A. Counts per Site", "body")]
+                   (2, "B. Count Method", "body"), (1, "III. Results", "body"), (2, "A. Counts per Site", "body")]
     assert [s["parent"] for s in data["sections"]] == [None, None, "s2", "s2", None, "s5"]
 
 
@@ -1007,7 +1007,7 @@ def test_sequence_kind_reads_a_bare_i_v_x_by_what_is_due():
     for t in ("C. Third", "D. Fourth", "E. Fifth", "F. Sixth", "G. Seventh", "H. Eighth"):
         assert pdfparse.sequence_kind(t, seq) == ("sub", 2)
     assert pdfparse.sequence_kind("I. Letter Nine", seq) == ("sub", 2)      # the next letter is due, not roman I
-    assert pdfparse.sequence_kind("Zhong, V. and Li", seq) is None
+    assert pdfparse.sequence_kind("Hale, V. and Li", seq) is None
 
 
 def test_a_numbered_subheading_under_a_title_of_the_same_weight_starts_its_own_block():
@@ -1047,7 +1047,7 @@ def runin_paper(path, items):
         if plain_stop:
             b.page.insert_text((x, y + 10), ".", fontsize=BODY, fontname="tiro")
             x += 3
-        b.page.insert_text((x + 4, y + 10), "We describe how the filings are read", fontsize=BODY, fontname="tiro")
+        b.page.insert_text((x + 4, y + 10), "We describe how the plots are read", fontsize=BODY, fontname="tiro")
         y = b.para(72, y + 12, 468, "in practice and why it matters. " + prose(2, 3)) + 4
     return b.save(path)
 
@@ -1071,10 +1071,10 @@ def test_run_in_titles_of_one_rank_are_siblings(tmp_path):
 
 
 def test_lettered_italic_run_in_titles_count_only_in_sequence(tmp_path):
-    items = [("a)", "tiit", "Practice rollouts.", "tiit", False), ("b)", "tiit", "Failure diagnosis.", "tiit", False),
+    items = [("a)", "tiit", "Test firings.", "tiit", False), ("b)", "tiit", "Crack diagnosis.", "tiit", False),
              ("e)", "tiit", "Out of sequence.", "tiit", False)]
     data = parse_pdf(runin_paper(tmp_path / "r.pdf", items), tmp_path / "pkg", "r")
-    assert [s["title"] for s in data["sections"]][2:] == ["a) Practice rollouts", "b) Failure diagnosis"]
+    assert [s["title"] for s in data["sections"]][2:] == ["a) Test firings", "b) Crack diagnosis"]
     assert any(b["text"].startswith("e) Out of sequence. We describe how") for b in data["blocks"])
 
 
@@ -1144,29 +1144,29 @@ def test_a_row_of_wrapped_prose_cells_is_one_row_not_one_per_line(tmp_path, row_
 
 
 def test_wrapped_prose_is_told_from_one_table_row_per_line():
-    prose_row = ["Memory poisoning", "Malicious context is\ninserted into persistent\nor short-term memory", "Edge,\ncloud\nlayers"]
+    prose_row = ["Glaze crawling", "Thick glaze is\napplied over a bisque\nor a once-fired body", "Shelf,\nwall\nrows"]
     assert pdfparse.wrapped_prose(prose_row)
-    per_line = ["merkle.py\naudit.py\nstorage.py", "digests, leaves\nproofs, all\nS3 client wrapper", "69\n136\n34"]
+    per_line = ["alder.py\nbirch.py\ncedar.py", "ash, frit\nslips, all\nkiln shelf wrapper", "52\n117\n28"]
     assert not pdfparse.wrapped_prose(per_line)                 # a key on every line
     numbers = ["Reeds", "12.4\n7.9\n21.3", "10\n6\n18"]
     assert not pdfparse.wrapped_prose(numbers)                  # a label for rows of numbers
 
 
 def test_a_continuation_line_joins_the_row_above_but_a_number_row_does_not():
-    grid = [["Dim.", "Example"], ["Entity", "256 shares from one"], ["", "member filer reported"],
-            ["Concept", "debt due within"], ["", "one year (XOM)"]]
-    assert pdfparse.join_wrapped(grid) == [["Dim.", "Example"], ["Entity", "256 shares from one member filer reported"],
-                                           ["Concept", "debt due within one year (XOM)"]]
+    grid = [["Dim.", "Example"], ["Cone", "256 pots from one"], ["", "member shelf reported"],
+            ["Glaze", "slip fired within"], ["", "one week (K7)"]]
+    assert pdfparse.join_wrapped(grid) == [["Dim.", "Example"], ["Cone", "256 pots from one member shelf reported"],
+                                           ["Glaze", "slip fired within one week (K7)"]]
     same_as_above = [["Group", "n"], ["Reeds", "12"], ["", "7"], ["Gravel", "3"]]
     assert pdfparse.join_wrapped(same_as_above) == same_as_above
-    new_entry = [["Dim.", "Note"], ["Entity", "per member filer"], ["", "Capitalised start, a new row"]]
+    new_entry = [["Dim.", "Note"], ["Cone", "per member shelf"], ["", "Capitalised start, a new row"]]
     assert pdfparse.join_wrapped(new_entry) == new_entry
 
 
 def test_a_table_of_words_has_a_one_row_header_and_a_number_still_ends_it():
-    words = [["Threat", "Effect"], ["Poisoning", "Persistent drift"], ["Misuse", "Unsafe actions in 6G cells"]]
-    assert pdfparse.table_text(words).split("\n") == ["- Threat = Poisoning; Effect = Persistent drift",
-                                                      "- Threat = Misuse; Effect = Unsafe actions in 6G cells"]
+    words = [["Fault", "Effect"], ["Crawling", "Patchy surface"], ["Pinholing", "Rough spots in 4B zones"]]
+    assert pdfparse.table_text(words).split("\n") == ["- Fault = Crawling; Effect = Patchy surface",
+                                                      "- Fault = Pinholing; Effect = Rough spots in 4B zones"]
     grouped = [["Site", "Counts", ""], ["", "Spring", "Summer"], ["Alder", "12", "9"], ["Birch", "7", "6"]]
     assert pdfparse.table_text(grouped).split("\n")[0] == "- Site = Alder; Counts / Spring = 12; Counts / Summer = 9"
 
@@ -1239,7 +1239,7 @@ def test_a_ruled_read_with_fewer_columns_than_the_word_read_does_not_stop_the_re
 
 
 def test_a_header_cell_wrapped_onto_a_row_with_no_key_stays_in_the_header_of_a_table_of_words():
-    grid = [["Work", "Reference", "Fields"], ["", "answers", "checked"], ["Alpha", "Human labels", "None"],
-            ["Beta", "Experts", "Entity and period"]]
-    assert pdfparse.table_text(grid).split("\n") == ["- Work = Alpha; Reference / answers = Human labels; Fields / checked = None",
-                                                     "- Work = Beta; Reference / answers = Experts; Fields / checked = Entity and period"]
+    grid = [["Work", "Reference", "Fields"], ["", "answers", "checked"], ["Alpha", "Hand notes", "None"],
+            ["Beta", "Potters", "Cone and shelf"]]
+    assert pdfparse.table_text(grid).split("\n") == ["- Work = Alpha; Reference / answers = Hand notes; Fields / checked = None",
+                                                     "- Work = Beta; Reference / answers = Potters; Fields / checked = Cone and shelf"]

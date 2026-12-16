@@ -389,7 +389,7 @@ BULLET = re.compile(r"^(?:[•◦▪●·‣⁃*\-–—])\s+")
 ENUM = re.compile(r"^\(?(\d{1,2}|[a-z]|[ivx]{1,4})[.)]\s+\S")
 REF_START = re.compile(r"^(?:\[[^\]]{1,12}\]|\d{1,3}\.)\s*\S")
 
-NUMBER_DELIMITED = re.compile(r"^(?:\d|[A-Z]\.|[IVX]{1,5}\.)")      # a letter or numeral counts as a number only with its full stop: "A Better Model" is words
+NUMBER_DELIMITED = re.compile(r"^(?:\d|[A-Z]\.|[IVX]{1,5}\.)")      # a letter or numeral counts as a number only with its full stop: "A Better Kiln" is words
 NUMBERING = re.compile(r"^(?:(\d{1,2}(?:\.\d{1,2}){0,3})\.?|([A-Z](?:\.\d{1,2}){0,3})\.?|([IVX]{1,5})\.)\s+(?=[A-Z0-9])")
 APPENDIX_WORD = re.compile(r"^(?:appendix|appendices|supplement(?:ary|al)?\b|supporting information|online supplement)", re.I)
 REFERENCES_WORD = re.compile(r"^(?:references?(?: and notes| cited| list)?|bibliography|works cited|literature cited)$", re.I)
@@ -582,7 +582,7 @@ def is_number(text):
     return bool(re.match(r"^[\\$\s{}+\-−±~≈<>]*\d", text))
 
 
-NUMERIC_CELL = re.compile(r"^[\s$\\{}+\-\u2212\u00b1~\u2248<>(\[]*\d[\d\s.,%/()\[\]*\u2020\u2021\u00b1+\-\u2212^]*$")   # a number, not "6G" or "3 models"
+NUMERIC_CELL = re.compile(r"^[\s$\\{}+\-\u2212\u00b1~\u2248<>(\[]*\d[\d\s.,%/()\[\]*\u2020\u2021\u00b1+\-\u2212^]*$")   # a number, not "4B" or "3 models"
 
 
 class GroupRow(list):

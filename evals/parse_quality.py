@@ -97,7 +97,7 @@ def match_sentences(ref_sents, tri_pos):
 
 # A section number as the reference or the PDF prints it: "2", "2.1.", "A.", "IV.1", "II-A", "B)"; the
 # parts are digits, a roman numeral or one capital letter, joined by a dot or a dash. Case matters
-# (a lower-case word after a dash is not a part), so "X-ray" keeps its start. An appendix title may
+# (a lower-case word after a dash is not a part), so "U-bend" keeps its start. An appendix title may
 # come with the dash left over from "Appendix -A".
 SECTION_NUMBER = re.compile(r"^(?:(?i:appendix)\s+)?[\-\u2013]?(?:\d+|[IVX]+|[A-Z])(?:[.\-\u2013](?:\d+|[IVX]+|[A-Z])(?![a-z]))*[.)]?\s+")
 
@@ -149,7 +149,7 @@ def number_tokens(text):
     the numbers they hold. Words that merely contain digits ("A2", "v3") are left out, so label
     formatting cannot break a match."""
     text = text.replace("\\%", "%").replace("\u2212", "-")
-    # LaTeX leftovers of the reference: a minus set as math, thousands set as "1{,}446".
+    # LaTeX leftovers of the reference: a minus set as math, thousands set as "2{,}718".
     text = re.sub(r"\$\s*([+\-])\s*\$\s*(?=\d)", r"\1", text).replace("{,}", ",")
     toks = GLUE.sub(" ", MARKUP.sub(" ", text)).split()
     return tuple(t for t in toks if NUMBER.match(t))
