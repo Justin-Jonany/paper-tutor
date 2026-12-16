@@ -106,10 +106,32 @@ def test_get_table_appendix_number_and_group_label(app):
     assert "- [Flood year] Reach = Reach C; Error (%) = 3.8" in out
 
 
-def test_get_table_row_filter(app):
+def test_get_table_row_filter_on_a_table_that_fits_returns_the_whole_table(app):
+    # The wanted value may sit in a row that does not repeat the name, so a small table is never cut down.
     out = app.tool_get_table({"number": "1", "rows": "transect"}, PAPER_ID)
-    assert "Transect walk" in out and "Quadrat;" not in out and "Table 1:" in out   # caption stays
-    assert "No row contains 'zzz'" in app.tool_get_table({"number": "1", "rows": "zzz"}, PAPER_ID)
+    for method in ("Full census", "Transect walk", "Quadrat"):
+        assert f"Method = {method};" in out
+    assert "Table 1:" in out and "whole table is shown" in out and "'transect' was not applied" in out
+    out = app.tool_get_table({"number": "1", "rows": "zzz"}, PAPER_ID)   # no match, still the whole table
+    assert "Method = Quadrat;" in out and "whole table is shown" in out
+
+
+def test_get_table_row_filter_on_a_big_table_adds_the_rows_that_continue_the_match(big_app, engine):
+    big_app.CFG["tool_cap"] = 500
+    out = big_app.tool_get_table({"number": "8", "rows": "m07"}, PAPER_ID)
+    assert engine.count(out) <= 500
+    assert out.splitlines()[1].startswith("Table 8: Scores")
+    assert re.findall(r"^- .*$", out, re.M) == ["- Model = M07; Setting = base; Score = 7.1",
+                                                  "- Setting = tuned; Score = 7.2", "- Setting = full; Score = 7.3"]
+    assert "117 other row(s) of 120 left out" in out
+    # A match in a continuation row brings its own followers, not the entry above.
+    two = big_app.tool_get_table({"number": "8", "rows": "score = 3.2"}, PAPER_ID)
+    assert re.findall(r"^- .*$", two, re.M) == ["- Setting = tuned; Score = 3.2", "- Setting = full; Score = 3.3"]
+    # Two entries that both match come back in table order, each once.
+    big_app.CFG["tool_cap"] = 1200   # room for all thirty rows, still less than the table
+    both = big_app.tool_get_table({"number": "8", "rows": "m1"}, PAPER_ID)   # M10..M19
+    assert len(re.findall(r"^- ", both, re.M)) == 30 and both.index("M10") < both.index("M19")
+    assert "No row contains 'zzz'" in big_app.tool_get_table({"number": "8", "rows": "zzz"}, PAPER_ID)
 
 
 def test_get_table_does_not_confuse_1_with_10(app):

@@ -524,6 +524,25 @@ def tool_read_section(args, default_pid):
     return text
 
 
+ROW_KEY = re.compile(r"^- (?:\[[^\]]*\] )?(.*?) = ")
+
+
+def matching_rows(rows, flt):
+    """The rows containing `flt`, each with the rows right after it that continue the same entry: a row with no
+    value of its own in the key column (the first one), which leaves its entry's name off."""
+    keys = [m.group(1) if (m := ROW_KEY.match(r)) else None for r in rows]
+    key = keys[0]   # the first column's name, as the table's first row writes it
+    out = set()
+    for i, r in enumerate(rows):
+        if flt not in r.lower():
+            continue
+        j = i + 1
+        while j < len(rows) and keys[j] != key:
+            j += 1
+        out.update(range(i, j))
+    return [rows[i] for i in sorted(out)]
+
+
 def tool_get_table(args, default_pid):
     pid = resolve_paper(args.get("paper"), default_pid)
     if not pid:
@@ -547,13 +566,26 @@ def tool_get_table(args, default_pid):
             head = f"[{pid} | {s['title']}]\n" + "\n".join(lines[:rows_at[0]])   # caption and header repeat
             tail = "\n".join(lines[rows_at[-1] + 1:])                           # footnotes repeat
             rows = [lines[i] for i in rows_at]
+            hint = f"get_table(number={num!r}" + (f", rows={flt!r}" if flt else "") + ")"
             if flt:
-                rows = [r for r in rows if flt in r.lower()]
-                if not rows:
+                whole = count_tokens(head) + sum(count_tokens(r) + 1 for r in rows) + count_tokens(tail)
+                if whole + 150 <= CFG["tool_cap"] - 110:   # paginate's own room, and the note below
+                    # A filter only helps when the table is too big; a small one is better read whole, since
+                    # a match can sit in a row that does not repeat the name of its entry.
+                    out.append(paginate(head, rows, tail + ("\n" if tail else "") +
+                                        f"[The whole table is shown, because it fits: the row filter {flt!r} was not applied.]",
+                                        to_int(args.get("part")), hint))
+                    continue
+                picked = matching_rows(rows, flt)
+                if not picked:
                     out.append(f"{head}\nNo row contains {flt!r}.")
                     continue
-            out.append(paginate(head, rows, tail, to_int(args.get("part")),
-                                f"get_table(number={num!r}" + (f", rows={flt!r}" if flt else "") + ")"))
+                left = len(rows) - len(picked)
+                tail += ("\n" if tail else "") + (
+                    f"[Rows shown: those containing {flt!r} and the rows after each that continue it (they carry no "
+                    f"value of their own in the first column); {left} other row(s) of {len(rows)} left out.]")
+                rows = picked
+            out.append(paginate(head, rows, tail, to_int(args.get("part")), hint))
     if not out:
         return f"Table {num} not found in {pid}. Check the number or use search."
     return "\n\n".join(out)

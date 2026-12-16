@@ -278,10 +278,17 @@ def big_data_dir(tmp_path_factory):
     rows = [f"- Station = S{i:03d}; Error (%) = {i % 10}.{(i * 3) % 10}; Effort (days) = {i + 1}.0" for i in range(250)]
     table = ("Table 7: Per-station errors on the invented long run.\n" + "\n".join(rows)
              + "\nNote: errors are means of five seeds.")
+    # Entries of three rows each: only the first row names the entry, the other two continue it.
+    entry_rows = []
+    for i in range(40):
+        entry_rows += [f"- Model = M{i:02d}; Setting = base; Score = {i}.1",
+                       f"- Setting = tuned; Score = {i}.2", f"- Setting = full; Score = {i}.3"]
+    table8 = "Table 8: Scores per model and setting.\n" + "\n".join(entry_rows)
     title = "Appendix C Long digression"
     # An appendix too long for the fixed prompt (big_app lowers its limit), so it is reachable only through the tools.
     blocks["sections"].append({"id": "s99", "title": title, "level": 1, "zone": "appendix", "page": 4, "parent": None})
-    for i, (typ, text) in enumerate([("heading", title), ("paragraph", " ".join(sents)), ("paragraph", table)]):
+    for i, (typ, text) in enumerate([("heading", title), ("paragraph", " ".join(sents)), ("paragraph", table),
+                                     ("paragraph", table8)]):
         blocks["blocks"].append({"id": f"b{900 + i}", "type": typ, "zone": "appendix", "section": "s99", "page": 4,
                                  "bbox": [72, 100, 540, 130], "text": text, "label": None, "caption": None,
                                  "crop": None, "flags": []})
