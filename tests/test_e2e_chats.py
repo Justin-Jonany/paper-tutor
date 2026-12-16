@@ -150,6 +150,11 @@ def test_an_answer_that_ended_in_an_error_is_marked_and_stays_after_a_reload(pag
     open_page(page, srv)
     ask(page, "hello")
     expect(page.locator(".msg.err")).to_contain_text("HTTP 500")
+    # The mark shows before the answer's stream, the PDF and the chat list have finished. A reload
+    # cancels whatever is still in flight and the browser reports that as a failed request, which
+    # `watched` would count as a page error.
+    expect(page.locator("#send")).to_be_enabled()
+    page.wait_for_load_state("networkidle")
     page.reload()
     expect(page.locator(".msg.user")).to_have_text("hello")
     expect(page.locator(".msg.err")).to_contain_text("HTTP 500")
