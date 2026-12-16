@@ -388,3 +388,29 @@ def test_enter_pressed_while_the_new_papers_chats_are_loading_asks_that_paper_on
     assert questions_in(two_papers, PAPER_ID) == ["question one"]
     assert len(engine.chat_requests()) == 2
     assert watched == []
+
+
+def test_media_and_svg_images_in_an_answer_are_never_requested_but_the_math_s_own_svg_stays(page, tutor_server, engine, watched):
+    remote = "http://203.0.113.9"   # a documentation address: nothing answers there, so any request would also fail
+    reqs = []
+    page.on("request", lambda r: reqs.append(r.url) if "203.0.113.9" in r.url else None)
+    engine.script(say("Start.\n\n"
+                      f'<video poster="{remote}/p.png" src="{remote}/v.mp4"></video>\n\n'
+                      f'<audio src="{remote}/a.mp3"></audio>\n\n'
+                      f'<svg width="20" height="20"><image href="{remote}/i.png" width="10" height="10"/></svg>\n\n'
+                      f'<picture><source srcset="{remote}/s.png"><track src="{remote}/t.vtt"></picture>\n\n'
+                      "A root $\\sqrt{x+1}$ and an arrow $A \\xrightarrow{f} B$. End."))
+    open_ready(page, tutor_server)
+    page.fill("#q", "go")
+    page.press("#q", "Enter")
+    expect(page.locator("#send")).to_be_enabled()
+    expect(page.locator(".msg.bot .katex")).to_have_count(2)
+    expect(page.locator(".msg.bot")).to_contain_text("End.")
+    expect(page.locator(".msg.bot video, .msg.bot audio, .msg.bot source, .msg.bot track, .msg.bot picture, .msg.bot image")).to_have_count(0)
+    assert page.locator(".msg.bot .katex svg").count() >= 2   # KaTeX draws the root sign and the arrow with svg
+    assert page.locator(".msg.bot .katex svg path").count() >= 2
+    assert page.evaluate("document.querySelectorAll('.msg.bot > svg, .msg.bot :not(.katex *) > svg').length") == 0
+    page.reload()   # the saved answer goes through the same sanitiser when its chat opens
+    expect(page.locator(".msg.bot .katex")).to_have_count(2)
+    assert reqs == []
+    assert [w for w in watched if "/pdf" not in w] == []   # no CSP violation was logged
