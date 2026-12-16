@@ -7,6 +7,7 @@ pointed at an engine that is already running: nothing is started or stopped, and
 Standard library only.
 """
 import http.client
+import json
 import os
 import shutil
 import socket
@@ -176,7 +177,7 @@ class ModelManager:
         memory in bytes (injected by tests); use_draft=False turns every draft model off."""
         self.registry = {m["id"]: m for m in registry}
         self.dirs, self.port, self.host = {k: Path(v) for k, v in dirs.items()}, port, host
-        self.slot_dir = Path(data_dir) / "slots"   # where a model's saved processed paper will go; one folder per model id
+        self.slot_dir = Path(data_dir) / "slots"   # llama-server's --slot-save-path: the saved processed prompts (papercache.py)
         self.log_dir, self.ctx, self.binary, self.gate = Path(log_dir), ctx, binary, gate
         self.memory, self.reserve, self.use_draft = memory, reserve, use_draft
         self.health_timeout, self.stop_timeout, self.poll = health_timeout, stop_timeout, poll
@@ -192,6 +193,8 @@ class ModelManager:
         self._procs = []         # every child launched and not yet reaped, so shutdown can end one a load thread still holds
         self._thread = None
         self._checks = {}        # (path, size, mtime) -> gguf_problem, so polling does not re-read headers
+        self._ident = None       # what a saved processed prompt of the loaded model depends on (see state_identity)
+        self._starts = 0         # how many times a llama-server has been launched; a new one starts with an empty slot
 
     def log_path(self, mid):
         """One log per model, so a failed 27B's log is not lost when the 9B is started again; each is cut at the
@@ -306,6 +309,14 @@ class ModelManager:
         with self._lock:
             return bool(self._loaded and self._plan_on["vision"])
 
+    def state_identity(self):
+        """What makes a saved processed prompt valid for the loaded model, or None when none is loaded: its files
+        (path, size, mtime), the flags it was started with (context size, template, draft, pictures) and the program's
+        build when it says one. `start` counts launches: it is not part of the validity, it tells a caller that the
+        slot was emptied."""
+        with self._lock:
+            return {**self._ident, "start": self._starts} if self._loaded and self._ident else None
+
     def check_ready(self):
         """Raise NoModel, with what to do about it, unless a model is loaded and running."""
         self._reap()
@@ -402,9 +413,11 @@ class ModelManager:
         exe = shutil.which(self.binary)
         if not exe:
             return fail(f"{self.binary} was not found on PATH (brew install llama.cpp)")
-        cmd = [exe, "-m", str(plan["files"][0]), "--host", self.host, "--port", str(self.port), *plan["flags"]]
+        cmd = [exe, "-m", str(plan["files"][0]), "--host", self.host, "--port", str(self.port), *plan["flags"],
+               "--slot-save-path", str(self.slot_dir)]
         try:
             self.log_dir.mkdir(parents=True, exist_ok=True)
+            self.slot_dir.mkdir(parents=True, exist_ok=True)
             with open(self.log_path(mid), "wb") as log:
                 # Checked and stored under the lock that shutdown takes: a stop that lands here either keeps the
                 # child from being launched or finds it stored, never a child nobody knows about.
@@ -428,7 +441,17 @@ class ModelManager:
             if time.monotonic() > deadline:
                 return fail(f"not ready after {self.health_timeout:g} s")
             time.sleep(self.poll)
+        files = []
+        for p in plan["files"]:
+            try:
+                st = p.stat()
+                files.append([str(p), st.st_size, st.st_mtime_ns])
+            except OSError:
+                files.append([str(p), None, None])   # gone since the load: a state saved now can never match a file that is back
+        ident = {"model": mid, "files": files, "flags": plan["flags"], "build": self._build()}
         with self._lock:
+            self._starts += 1
+            self._ident = ident
             self._loaded, self._plan_on, self._fail = mid, plan["on"], {k: v for k, v in self._fail.items() if k != mid}
             fit = self._fit(m, plan)
             self._warning = fit["message"] if fit["status"] == "tight" else ""
@@ -443,6 +466,20 @@ class ModelManager:
             return False
         finally:
             c.close()
+
+    def _build(self):
+        """The build string llama-server reports in /props, or None when it does not say (it is then left out of
+        what a saved state depends on)."""
+        c = http.client.HTTPConnection(self.host, self.port, timeout=5)
+        try:
+            c.request("GET", "/props")
+            r = c.getresponse()
+            build = json.loads(r.read()).get("build_info") if r.status == 200 else None
+        except (OSError, http.client.HTTPException, ValueError, AttributeError):
+            return None
+        finally:
+            c.close()
+        return build if isinstance(build, str) and build else None
 
     def _stop_child(self):
         """Stop the program this app launched, and only it: SIGTERM, a wait, then SIGKILL to the same pid."""
@@ -511,6 +548,9 @@ class External:
 
     def loaded_has_vision(self):
         return False
+
+    def state_identity(self):
+        return None   # the engine's save folder is not known, so nothing can be saved or restored
 
     def check_ready(self):
         pass
