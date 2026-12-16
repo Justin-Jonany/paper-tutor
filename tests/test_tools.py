@@ -124,9 +124,13 @@ def test_get_table_row_filter_on_a_big_table_adds_the_rows_that_continue_the_mat
     assert re.findall(r"^- .*$", out, re.M) == ["- Model = M07; Setting = base; Score = 7.1",
                                                   "- Setting = tuned; Score = 7.2", "- Setting = full; Score = 7.3"]
     assert "117 other row(s) of 120 left out" in out
-    # A match in a continuation row brings its own followers, not the entry above.
+    # A match in a continuation row brings the row that names its entry, once, and its own followers.
     two = big_app.tool_get_table({"number": "8", "rows": "score = 3.2"}, PAPER_ID)
-    assert re.findall(r"^- .*$", two, re.M) == ["- Setting = tuned; Score = 3.2", "- Setting = full; Score = 3.3"]
+    assert re.findall(r"^- .*$", two, re.M) == ["- Model = M03; Setting = base; Score = 3.1",
+                                                  "- Setting = tuned; Score = 3.2", "- Setting = full; Score = 3.3"]
+    # Matches in two rows of one entry still bring its head once.
+    twice = big_app.tool_get_table({"number": "8", "rows": "score = 3."}, PAPER_ID)
+    assert re.findall(r"^- .*$", twice, re.M).count("- Model = M03; Setting = base; Score = 3.1") == 1
     # Two entries that both match come back in table order, each once.
     big_app.CFG["tool_cap"] = 1200   # room for all thirty rows, still less than the table
     both = big_app.tool_get_table({"number": "8", "rows": "m1"}, PAPER_ID)   # M10..M19
@@ -140,6 +144,9 @@ def test_get_table_row_filter_when_the_first_column_has_no_heading_stays_on_the_
     out = big_app.tool_get_table({"number": "9", "rows": "m07"}, PAPER_ID)
     assert re.findall(r"^- .*$", out, re.M) == ["- M07; Setting = base; Score = 7.1", "- Setting = tuned; Score = 7.2"]
     assert "78 other row(s) of 80 left out" in out
+    # A match in the continuation row finds the bare head above it.
+    out = big_app.tool_get_table({"number": "9", "rows": "score = 12.2"}, PAPER_ID)
+    assert re.findall(r"^- .*$", out, re.M) == ["- M12; Setting = base; Score = 12.1", "- Setting = tuned; Score = 12.2"]
 
 
 def test_matching_rows_reads_a_bare_first_value_as_an_entry_head(app):

@@ -590,6 +590,8 @@ def matching_rows(rows, flt):
         if flt not in r.lower():
             continue
         head = i
+        while head > 0 and keys[head] != key:
+            head -= 1
         j = i + 1
         while j < len(rows) and keys[j] != key:
             j += 1
@@ -636,8 +638,9 @@ def tool_get_table(args, default_pid):
                     continue
                 left = len(rows) - len(picked)
                 tail += ("\n" if tail else "") + (
-                    f"[Rows shown: those containing {flt!r} and the rows after each that continue it (they carry no "
-                    f"value of their own in the first column); {left} other row(s) of {len(rows)} left out.]")
+                    f"[Rows shown: those containing {flt!r}, each with the row that names its entry and the rows after it that "
+                    f"continue it (they carry no value of their own in the first column); {left} other row(s) of "
+                    f"{len(rows)} left out.]")
                 rows = picked
             out.append(paginate(head, rows, tail, to_int(args.get("part")), hint))
     if not out:
