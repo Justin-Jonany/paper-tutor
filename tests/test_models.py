@@ -75,6 +75,27 @@ def engine_says(port):
     return text
 
 
+# ---- the rig itself ------------------------------------------------------------------
+def test_closing_the_rig_ends_a_stand_in_left_behind_and_only_a_stand_in(tmp_path):
+    rig = StandIn(tmp_path / "rig")
+    env = rig.env
+    orphan = subprocess.Popen([str(rig.bin / "llama-server"), "-m", F9, "--port", str(free_port())], env=env,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)   # not registered with the rig
+    bystander = subprocess.Popen(["sleep", "60"])   # a pid file that now names some other program
+    try:
+        assert wait_for(lambda: rig.pid(F9) == orphan.pid)
+        (rig.ctl / "stale.gguf.pid").write_text(str(bystander.pid))
+        (rig.ctl / "stale.gguf.args").write_text(json.dumps(["-m", "stale.gguf"]))
+        rig.close()
+        assert orphan.wait(timeout=10) == -signal.SIGKILL
+        assert bystander.poll() is None, "close() killed a process that is not the stand-in"
+    finally:
+        for p in (orphan, bystander):
+            if p.poll() is None:
+                p.kill()
+            p.wait()
+
+
 # ---- switching ----------------------------------------------------------------------
 def test_a_switch_stops_the_old_child_starts_the_new_one_and_it_answers(rig, make):
     m = make()
@@ -98,6 +119,7 @@ def test_the_flags_are_the_ones_start_sh_used_and_the_files_each_model_has(rig, 
     wait_loaded(m, "9b")
     a = rig.args(F9)
     assert a[:2] == ["-m", str(rig.cache / F9)] and a[a.index("--port") + 1] == str(m.port)
+    assert a[a.index("--host") + 1] == "127.0.0.1"   # never reachable from other machines
     assert a[a.index("-c") + 1] == "30000" and a[a.index("-np") + 1] == "1" and "--jinja" in a
     assert a[a.index("--reasoning") + 1] == "off" and a[a.index("--mmproj") + 1] == str(rig.cache / V9)
     assert "-md" not in a and m.loaded_has_vision()
@@ -324,7 +346,7 @@ def test_a_port_taken_by_another_program_fails_the_model_and_stops_nothing(rig, 
         reason = entry(m, "9b")["reason"]
         assert f"port {port}" in reason and "nothing was stopped" in reason
         assert rig.pid(F9) is None, "a model was launched on a taken port"
-        assert s.fileno() != -1
+        socket.create_connection(("127.0.0.1", port), timeout=2).close()   # still the other program's, still listening
     assert alive(other)
 
 

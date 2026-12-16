@@ -65,11 +65,27 @@ class StandIn:
         wait_for(lambda: self.pid("other.gguf") == p.pid)
         return p.pid
 
+    def _is_stand_in(self, model_file, pid):
+        """Whether `pid` is still the stand-in that wrote ctl/<model_file>.pid: its command line must carry the
+        arguments it recorded in the .args file, so a pid the system gave to something else is never touched."""
+        try:
+            argv = " ".join(self.args(model_file))
+            cmd = subprocess.run(["ps", "-p", str(pid), "-o", "command="], capture_output=True, text=True).stdout
+        except (OSError, ValueError):
+            return False
+        return bool(argv) and str(self.bin / "llama-server") in cmd and cmd.strip().endswith(argv)
+
     def close(self):
         for p in self.processes:   # only what this helper started
             if p.poll() is None:
                 p.send_signal(signal.SIGKILL)
                 p.wait()
+        # A stand-in whose tutor was killed rather than stopped has no parent to end it; its own pid file finds it.
+        for f in self.ctl.glob("*.pid"):
+            model_file = f.name[:-len(".pid")]
+            pid = self.pid(model_file)
+            if pid and alive(pid) and self._is_stand_in(model_file, pid):
+                os.kill(pid, signal.SIGKILL)
 
 
 def wait_for(cond, timeout=20):
