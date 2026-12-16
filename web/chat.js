@@ -632,13 +632,15 @@ async function submit() {
   if (!text) return;
   const atts = composer.attachments.map((a) => (a.type === "quote" ? { type: "quote", text: a.text, page: a.page, block_id: a.block_id ?? null }
     : { type: "region", page: a.page, box: a.box, image: a.image }));
+  // The box is filed under this key until the chat exists; ensureChat then changes it, so it is read first.
+  const boxKey = draftKey();
   let c;
   try { c = await ensureChat(); } catch (e) { flash("The chat could not be created: " + e.message); return; }
   if (!c || S.paper?.id !== paperId) return;
   const parent = editing ? editing.parent : (c.messages.at(-1)?.id ?? null);
   const body = { chat_id: c.chat.id, parent_id: parent, message: text, ...(atts.length ? { attachments: atts } : {}) };
   const sent = composer.snapshot(), was = editing;
-  composer.restore(null); setEditing(null); drafts.delete(draftKey());
+  composer.restore(null); setEditing(null); drafts.delete(boxKey); drafts.delete(draftKey());
   follow = true;
   if (!await run(c, body)) {   // refused before anything was saved: the question is not lost
     if (!$("q").value) { setEditing(was); composer.restore(sent); }

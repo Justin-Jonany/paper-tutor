@@ -795,3 +795,26 @@ def test_a_draft_survives_opening_two_other_chats_in_quick_succession(page, srv,
     expect(item(page, "Chat A")).to_have_attribute("aria-current", "true")
     expect(page.locator("#q")).to_have_value("my draft for A")
     assert watched == []
+
+
+def test_a_question_sent_from_a_new_chat_does_not_come_back_as_a_draft(page, srv, engine, watched):
+    # The reader typed in a new chat, went to another chat (filing the box under the new chat's key) and came back:
+    # sending that text must clear that draft too, not only the one under the key of the chat just created.
+    older = make_chat(srv, "Older chat")
+    say_in(srv, older, None, "older question")
+    open_page(page, srv)
+    chats_tab(page)
+    page.click("#new")
+    page.fill("#q", "the question I will send")
+    item(page, "Older chat").locator(".copen").click()
+    expect(item(page, "Older chat")).to_have_attribute("aria-current", "true")
+    page.click("#new")
+    expect(page.locator("#q")).to_have_value("the question I will send")   # the draft was kept
+    engine.script(say("an answer"))
+    page.press("#q", "Enter")
+    expect(page.locator(".msg.bot")).to_have_text("an answer")
+    expect(page.locator("#send")).to_be_enabled()
+    page.click("#new")
+    expect(page.locator("#log .msg")).to_have_count(0)
+    expect(page.locator("#q")).to_have_value("")   # the sent text is not a draft any more
+    assert watched == []
