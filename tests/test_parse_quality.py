@@ -26,6 +26,14 @@ def test_row_numbers_are_the_numeric_cell_words_in_order():
     assert pq.row_numbers("- [Group 3] Site = Birch2; Count = 7.9; Range = $-2.5 \\pm 0.1$") == ("7.9", "-2.5", "0.1")
     assert pq.row_numbers("- Site = Birch 2; Count = 7.9; Share = 5%; Range = −2.5 ± 0.1") == ("2", "7.9", "5%", "-2.5", "0.1")
     assert pq.row_numbers("- Site = Alder; Note = none") == ()
+    assert pq.row_numbers("- B = 1 = 5") == ("5",)                  # a column name with ' = ' in it
+    assert pq.row_numbers("- Site = Alder; B = 1 = 5; C = 2 = 7.5") == ("5", "7.5")
+
+
+def test_a_header_with_an_equals_sign_does_not_make_a_right_row_wrong_and_a_wrong_number_still_fails():
+    ref = {"sections": [{"title": "R", "appendix": False, "text": "- Site = Alder; B = 1 = 5; C = 2 = 7.5"}]}
+    assert pq.measure(parse_of(["- Site = Alder; B=1 = 5; C=2 = 7.5"]), ref, 0)["rows_exact"] == 100.0
+    assert pq.measure(parse_of(["- Site = Alder; B=1 = 6; C=2 = 7.5"]), ref, 0)["rows_exact"] == 0.0
 
 
 def test_a_correct_parse_has_every_row_exact():

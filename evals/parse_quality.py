@@ -119,8 +119,9 @@ def ref_tables(ref):
 
 
 def cell_words(row):
-    """Words of a row's values, not its column names or math markup."""
-    vals = [part.split(" = ", 1)[-1] for part in re.sub(r"^- (\[[^\]]*\] )?", "", row).split("; ")]
+    """Words of a row's values, not its column names or math markup. A value never holds ' = ' but a column
+    name can (the reference keeps 'B = 1'), so the value is what follows the last one."""
+    vals = [part.rsplit(" = ", 1)[-1] for part in re.sub(r"^- (\[[^\]]*\] )?", "", row).split("; ")]
     return Counter(w for v in vals for w in words(MATH.sub(" ", v)))
 
 
@@ -157,7 +158,7 @@ def number_tokens(text):
 
 def row_numbers(row):
     """The numbers of a row's values, in order (see number_tokens)."""
-    vals = [part.split(" = ", 1)[-1] for part in re.sub(r"^- (\[[^\]]*\] )?", "", row).split("; ")]
+    vals = [part.rsplit(" = ", 1)[-1] for part in re.sub(r"^- (\[[^\]]*\] )?", "", row).split("; ")]
     return number_tokens(" ".join(vals))
 
 
