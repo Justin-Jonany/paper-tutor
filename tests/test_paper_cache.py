@@ -363,7 +363,7 @@ def test_the_engine_gets_the_save_folder_and_it_exists(api):
     assert a[a.index("--slot-save-path") + 1] == str(api.models.slot_dir) and api.models.slot_dir.is_dir()
     d = ok(api, "GET", "/api/models")
     assert d["slot_dir"] == str(api.models.slot_dir)
-    assert d["paper_cache"]["enabled"] is True and d["paper_cache"]["cap_bytes"] == 8 * 1000 ** 3
+    assert d["paper_cache"]["enabled"] is True and d["paper_cache"]["cap_bytes"] == 20 * 1000 ** 3
     assert set(d["paper_cache"]) == {"enabled", "reason", "cap_bytes", "files", "bytes", "problem"}   # counts, never names
 
 
