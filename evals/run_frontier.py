@@ -73,12 +73,7 @@ def claude_call(cmd, prompt, timeout):
             out["total_s"] = time.monotonic() - t0
             return out
     out["total_s"] = time.monotonic() - t0
-    try:
-        data = json.loads(r.stdout)
-        if not isinstance(data, dict):
-            raise ValueError("not an object")
-    except ValueError:
-        data = None
+    data = common.cli_envelope(r.stdout)
     text = (r.stderr or "") + (r.stdout if data is None else str(data.get("result", "")))
     if r.returncode != 0 or data is None or data.get("is_error"):
         limited = any(w in text.lower() for w in LIMIT_WORDS)

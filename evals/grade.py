@@ -35,9 +35,16 @@ CAUSES = ("bad parse", "fact not in the context", "not retrieved", "dropped for 
           "read wrong", "reasoning wrong", "refused wrongly", "key wrong")
 
 # Real judge command for Sonnet (documented, never run by the harness's own tests; the owner
-# approves the frontier-model calls first). The prompt arrives on stdin; tools off; the
-# grader runs it in an empty temporary directory:
-#   claude -p --model sonnet --tools "" --no-session-persistence --output-format text
+# approves the frontier-model calls first). The prompt arrives on stdin; the grader runs it in an
+# empty temporary directory. The judge reads model answers built from untrusted paper text, so each lock matters:
+#   claude -p --model sonnet --tools "" --no-session-persistence --setting-sources "" \
+#     --strict-mcp-config --disable-slash-commands --output-format text
+#   --tools ""                 no tool use, so injected text in an answer cannot act
+#   --no-session-persistence   nothing about the answers is kept in a session
+#   --setting-sources ""       no user, project or local settings, hooks or CLAUDE.md are loaded
+#   --strict-mcp-config        no MCP servers, which would be tools by another door
+#   --disable-slash-commands   no skills or slash commands
+#   --output-format text       just the reply; "json" also works (the envelope's `result` field is read)
 # Check the flags against `claude --help` of the installed version before the first run.
 
 UNITS = set("ms millisecond milliseconds s sec secs second seconds min mins minute minutes hour hours day days x percent pct pp kb mb gb "
@@ -390,6 +397,12 @@ class CommandJudge:
                 self.errors += 1
                 return None
         out = r.stdout or "" if r.returncode == 0 else ""
+        env = common.cli_envelope(out)
+        if env is not None and isinstance(env.get("result"), str):   # --output-format json wraps the reply
+            if env.get("is_error"):
+                self.errors += 1
+                return None
+            out = env["result"]
         m = _LABEL_JSON.search(out) or _LABEL_LINE.search(out)
         if not m:
             self.errors += 1

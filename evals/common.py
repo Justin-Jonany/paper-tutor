@@ -27,6 +27,15 @@ def split_of(paper_id):
     return "heldout" if paper_id in HELDOUT_PAPERS else "dev"
 
 
+def cli_envelope(stdout):
+    """The object `claude -p --output-format json` prints, or None when stdout is not one JSON object."""
+    try:
+        data = json.loads(stdout)
+    except ValueError:
+        return None
+    return data if isinstance(data, dict) else None
+
+
 def papers_of(split):
     return list(HELDOUT_PAPERS if split == "heldout" else DEV_PAPERS)
 

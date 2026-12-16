@@ -576,3 +576,24 @@ def test_a_kill_during_judge_all_keeps_the_labels_already_returned(judged):
     assert len(log.read_text().splitlines()) - before == 2      # only the two unlabelled items are sent again
     by_id = {k[2]: v for k, v in latest(judged).items()}
     assert {i: by_id[i]["outcome"] for i in JUDGED} == JUDGED and by_id[f"{PAPER}-q01"]["outcome"] == "wrong"
+
+
+# ---- the judge command may print the CLI's --output-format json envelope ----------------
+def _judge_printing(tmp_path, payload):
+    stub = tmp_path / "env.py"
+    stub.write_text("import sys, json\nsys.stdin.read()\nprint(json.dumps(%r))\n" % (payload,))
+    return grade.CommandJudge(f"{sys.executable} {stub}")
+
+
+ONE_ITEM = [{"question": "q", "answer_key": "k", "required": ["a"], "answer": "x"}]
+
+
+def test_a_json_envelope_from_the_cli_yields_its_label(tmp_path):
+    j = _judge_printing(tmp_path, {"type": "result", "is_error": False,
+                                   "result": '{"label": "partial", "reason": "ok"}'})
+    assert j.judge(ONE_ITEM) == ["partial"] and j.errors == 0
+
+
+def test_an_error_envelope_is_a_failed_call(tmp_path):
+    j = _judge_printing(tmp_path, {"type": "result", "is_error": True, "result": '{"label": "correct"}'})
+    assert j.judge(ONE_ITEM) == [None] and j.errors == 1
