@@ -417,7 +417,8 @@ class ModelManager:
                "--slot-save-path", str(self.slot_dir)]
         try:
             self.log_dir.mkdir(parents=True, exist_ok=True)
-            self.slot_dir.mkdir(parents=True, exist_ok=True)
+            self.slot_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+            os.chmod(self.slot_dir, 0o700)   # also a folder an earlier version made with the default mode
             with open(self.log_path(mid), "wb") as log:
                 # Checked and stored under the lock that shutdown takes: a stop that lands here either keeps the
                 # child from being launched or finds it stored, never a child nobody knows about.

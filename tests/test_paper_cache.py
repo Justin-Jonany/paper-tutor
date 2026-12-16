@@ -188,17 +188,13 @@ def test_without_a_build_in_props_the_key_is_made_without_it(api):
 
 
 # ---- failures never fail an answer ---------------------------------------------------------
-@pytest.mark.parametrize("damage", ["garbage", "restore_fails"])
-def test_a_saved_state_that_cannot_be_restored_is_deleted_and_the_answer_still_arrives(api, damage):
+def test_a_saved_state_the_engine_calls_bad_is_deleted_and_the_answer_still_arrives(api):
     load(api, "9b")
     ask_paper(api)
     load(api, "27b")
     load(api, "9b")
     (f,) = [p for p in slot_files(api)]
-    if damage == "garbage":
-        f.write_text("not a saved state")
-    else:
-        (api.rig.ctl / f"{F9}.slot_fail").write_text("restore")
+    f.write_text("not a saved state")   # the engine answers HTTP 400 to this one
     events = ask_paper(api)
     assert of(events, "done")[0]["finish"] == "stop" and of(events, "token")
     info = pc(events)
@@ -207,10 +203,83 @@ def test_a_saved_state_that_cannot_be_restored_is_deleted_and_the_answer_still_a
     assert "restoring" in ok(api, "GET", "/api/models")["paper_cache"]["problem"]
     # the file was deleted, then this answer saved a good one under the same name
     assert info["saved"] is True and f.is_file() and json.loads(f.read_text())["tokens"]
-    (api.rig.ctl / f"{F9}.slot_fail").unlink(missing_ok=True)
     load(api, "27b")
     load(api, "9b")
     assert pc(ask_paper(api))["used"] is True   # and it works
+
+
+@pytest.mark.parametrize("how", ["server_error", "unreachable"])
+def test_a_restore_that_fails_for_another_reason_keeps_the_good_file_and_skips_the_cache_for_the_question(api, monkeypatch, how):
+    load(api, "9b")
+    ask_paper(api)
+    load(api, "27b")
+    load(api, "9b")
+    (f,) = slot_files(api)
+    good = f.read_text()
+    real = api.app.engine_json
+    if how == "server_error":
+        (api.rig.ctl / f"{F9}.slot_fail").write_text("restore")   # HTTP 500
+    else:
+
+        def engine_json(path, payload=None, timeout=120):
+            if "action=restore" in path:
+                raise api.app.EngineError("engine not reachable at x: timed out")   # no HTTP status at all
+            return real(path, payload, timeout)
+        monkeypatch.setattr(api.app, "engine_json", engine_json)
+    events = ask_paper(api)
+    assert of(events, "done")[0]["finish"] == "stop" and of(events, "token")
+    info = pc(events)
+    assert info["restored"] is False and info["saved"] is False and "kept" in info["reason"]
+    assert f.read_text() == good
+    assert "restoring" in ok(api, "GET", "/api/models")["paper_cache"]["problem"]
+    (api.rig.ctl / f"{F9}.slot_fail").unlink(missing_ok=True)
+    monkeypatch.setattr(api.app, "engine_json", real)
+    load(api, "27b")
+    load(api, "9b")
+    assert pc(ask_paper(api))["used"] is True   # the file was fine all along
+
+
+def test_the_slot_calls_time_out_after_a_minute_not_five(api, monkeypatch):
+    seen = []
+    monkeypatch.setattr(api.app, "engine_json", lambda path, payload=None, timeout=120: seen.append(timeout) or {})
+    api.app.slot_post("/slots/0?action=save", {"filename": "x.bin"})
+    assert seen == [60]
+
+
+def test_a_cleanup_error_never_fails_the_answer(api, monkeypatch):
+    import pathlib
+    load(api, "9b")
+    ask_paper(api)
+    load(api, "27b")
+    load(api, "9b")
+    (f,) = slot_files(api)
+    f.write_text("not a saved state")   # before() will want to delete it
+    real = pathlib.Path.unlink
+    folder = api.models.slot_dir
+
+    def unlink(self, *a, **k):
+        if self.parent == folder:
+            raise PermissionError(13, "simulated: cannot remove")
+        return real(self, *a, **k)
+    monkeypatch.setattr(pathlib.Path, "unlink", unlink)
+    events = ask_paper(api)
+    assert of(events, "done")[0]["finish"] == "stop" and of(events, "token")
+    assert "cannot remove" in ok(api, "GET", "/api/models")["paper_cache"]["problem"]
+
+
+def test_a_trim_that_cannot_remove_a_file_never_fails_the_answer(api, monkeypatch):
+    import pathlib
+    add_paper(api, "second-paper", "A second paper")
+    load(api, "9b")
+    ask_paper(api)
+    (a,) = slot_files(api)
+    monkeypatch.setitem(api.app.CFG, "paper_cache_bytes", a.stat().st_size + 1)   # room for one
+    real = pathlib.Path.unlink
+    folder = api.models.slot_dir
+    monkeypatch.setattr(pathlib.Path, "unlink", lambda self, *x, **k: (_ for _ in ()).throw(OSError(5, "simulated"))
+                        if self.parent == folder else real(self, *x, **k))
+    events = ask_paper(api, "second-paper")
+    assert of(events, "done")[0]["finish"] == "stop" and pc(events)["saved"] is True
 
 
 def test_a_failed_save_is_recorded_leaves_no_file_and_is_not_tried_again(api):
@@ -365,3 +434,127 @@ def test_state_identity_is_none_with_nothing_loaded_and_with_an_external_engine(
     m = make()
     assert m.state_identity() is None
     assert engine.External(lambda: "http://x", lambda: None).state_identity() is None
+
+
+# ---- a restored state that the engine did not reuse ---------------------------------------------
+def cut_state(f, share):
+    """Make the saved file hold only the first `share` of its tokens: it still restores, but covers little."""
+    tokens = json.loads(f.read_text())["tokens"]
+    f.write_text(json.dumps({"tokens": tokens[:int(len(tokens) * share)]}))
+    return len(tokens)
+
+
+def test_a_restored_state_the_engine_barely_reuses_is_saved_again_after_the_answer(api):
+    load(api, "9b")
+    ask_paper(api)
+    (f,) = slot_files(api)
+    full = cut_state(f, 0.1)
+    load(api, "27b")
+    load(api, "9b")
+    info = pc(ask_paper(api))
+    assert info["restored"] is True and info["tokens_reused"] < full / 2
+    assert "stale" in info["reason"] and info["saved"] is True
+    assert len(json.loads(f.read_text())["tokens"]) >= full   # the file covers the whole prompt again
+    load(api, "27b")
+    load(api, "9b")
+    assert pc(ask_paper(api))["used"] is True and pc(ask_paper(api))["saved"] is False
+
+
+def test_a_restored_state_that_covers_most_of_the_prompt_is_kept_as_it_is(api):
+    load(api, "9b")
+    ask_paper(api)
+    (f,) = slot_files(api)
+    cut_state(f, 0.8)
+    kept = f.read_text()
+    load(api, "27b")
+    load(api, "9b")
+    info = pc(ask_paper(api))
+    assert info["restored"] is True and info["used"] is True and info["saved"] is False
+    assert f.read_text() == kept
+
+
+def unit(tmp_path, cap=10 ** 9, post=None, start=1):
+    """A PaperCache with stubs: `post(path, payload)` is the engine; the identity is fixed."""
+    state = {"start": start}
+    return papercache.PaperCache(tmp_path, cap, lambda: dict(state, model="m"), post or (lambda path, payload: {}))
+
+
+def test_a_restore_that_turned_out_useless_does_not_become_the_most_recently_used(tmp_path):
+    f = unit(tmp_path)._file(unit(tmp_path).key({"model": "m"}, "the fixed prompt"))
+    f.write_bytes(b"x" * 10)
+    os.utime(f, (1, 1))
+    use = unit(tmp_path).before("the fixed prompt", 1000)   # a fresh cache: the slot holds nothing yet
+    assert use.info["restored"] is True
+    c = unit(tmp_path)
+    c.after(use, 3, finished=False)   # reused 3 of 1000 tokens
+    assert f.stat().st_mtime_ns == 1_000_000_000
+    c.after(use, 900, finished=False)
+    assert f.stat().st_mtime > 100   # a restore that helped is a use
+
+
+def test_the_file_just_written_is_not_the_one_trimmed_even_when_the_others_look_newer(tmp_path):
+    c = unit(tmp_path, cap=25)
+    others = []
+    for i in range(2):
+        p = tmp_path / (f"{i}" * 64 + ".bin")
+        p.write_bytes(b"x" * 10)
+        os.utime(p, (4_000_000_000 + i, 4_000_000_000 + i))   # in the future
+        others.append(p)
+    use = c.before("p", 10)
+    c._post = lambda path, payload: (tmp_path / payload["filename"]).write_bytes(b"y" * 10)
+    c.after(use, None, finished=True)
+    assert use.info["saved"] is True and c._file(use.key).is_file()
+    assert not others[0].exists() and others[1].exists()
+
+
+def test_a_cap_smaller_than_one_file_removes_that_file_and_leaves_the_others(tmp_path):
+    c = unit(tmp_path, cap=15)
+    old = tmp_path / ("a" * 64 + ".bin")
+    old.write_bytes(b"x" * 10)
+    use = c.before("p", 10)
+    c._post = lambda path, payload: (tmp_path / payload["filename"]).write_bytes(b"y" * 40)   # alone over the cap
+    c.after(use, None, finished=True)
+    assert use.info["saved"] is False and "larger than the whole size cap" in use.info["reason"]
+    assert old.exists() and not c._file(use.key).exists()
+
+
+def test_a_cap_of_zero_keeps_nothing_and_does_not_fail(tmp_path):
+    c = unit(tmp_path, cap=0)
+    use = c.before("p", 10)
+    c._post = lambda path, payload: (tmp_path / payload["filename"]).write_bytes(b"y" * 5)
+    c.after(use, None, finished=True)
+    assert use.info["saved"] is False and list(tmp_path.iterdir()) == []
+
+
+# ---- construction, folder and file modes -------------------------------------------------------------
+def test_two_first_requests_build_one_cache(api, monkeypatch):
+    load(api, "9b")
+    monkeypatch.setattr(api.app, "_paper_cache", None)
+    built, real = [], papercache.PaperCache
+
+    def slow(*a, **k):
+        built.append(1)
+        time.sleep(0.2)   # a window wide enough that an unguarded second caller is inside it
+        return real(*a, **k)
+    monkeypatch.setattr(papercache, "PaperCache", slow)
+    got, start = [], threading.Barrier(6)
+
+    def first():
+        start.wait()
+        got.append(api.app.paper_cache())
+    threads = [threading.Thread(target=first) for _ in range(6)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert len(built) == 1 and len({id(c) for c in got}) == 1
+
+
+def test_the_save_folder_is_private_even_when_it_already_existed_and_a_saved_file_is_not_readable_by_others(api):
+    api.models.slot_dir.mkdir(parents=True, exist_ok=True)
+    os.chmod(api.models.slot_dir, 0o755)   # as an earlier version would have left it
+    load(api, "9b")
+    assert api.models.slot_dir.stat().st_mode & 0o777 == 0o700
+    ask_paper(api)
+    (f,) = slot_files(api)
+    assert f.stat().st_mode & 0o077 == 0

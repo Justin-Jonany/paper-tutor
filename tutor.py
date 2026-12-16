@@ -74,7 +74,9 @@ MARGIN = 300          # chat-template overhead
 
 
 class EngineError(Exception):
-    pass
+    def __init__(self, message, status=None):
+        super().__init__(message)
+        self.status = status   # the HTTP status when the engine answered at all
 
 
 # The model manager (engine.py). Until main() starts one, the engine in CFG is taken as already running.
@@ -103,7 +105,7 @@ def engine_json(path, payload=None, timeout=120):
         r = conn.getresponse()
         body = r.read()
         if r.status != 200:
-            raise EngineError(f"engine {path} returned HTTP {r.status}: {body[:200]!r}")
+            raise EngineError(f"engine {path} returned HTTP {r.status}: {body[:200]!r}", r.status)
         return json.loads(body)
     except (OSError, http.client.HTTPException) as e:
         raise EngineError(f"engine not reachable at {CFG['engine']}: {e}") from e
@@ -198,13 +200,15 @@ def read_note(rel):
 
 # ---- saved processed papers (papercache.py) ---------------------------------
 _paper_cache = None
+_paper_cache_lock = threading.Lock()
+SLOT_TIMEOUT = 60   # s; a save or restore of a ~1 GB state measured 0.5-1.0 s and 0.1-0.33 s, and the question lock is held meanwhile
 
 
 def slot_post(path, payload):
     try:
-        return engine_json(path, payload, timeout=300)
+        return engine_json(path, payload, timeout=SLOT_TIMEOUT)
     except (EngineError, ValueError) as e:
-        raise papercache.SlotError(str(e)) from e
+        raise papercache.SlotError(str(e), getattr(e, "status", None)) from e
 
 
 def paper_cache():
@@ -213,11 +217,12 @@ def paper_cache():
     global _paper_cache
     if not MODELS.managed or CFG["paper_cache_bytes"] <= 0:
         return None
-    if _paper_cache is None or _paper_cache.folder != MODELS.slot_dir or _paper_cache.cap != CFG["paper_cache_bytes"]:
-        # the tool definitions are rendered into the engine's prompt before the system text, so they are part of the key
-        _paper_cache = papercache.PaperCache(MODELS.slot_dir, CFG["paper_cache_bytes"], lambda: MODELS.state_identity(),
-                                             slot_post, extra=json.dumps(TOOLS, sort_keys=True))
-    return _paper_cache
+    with _paper_cache_lock:   # two first requests must not build two (each would have its own held-prompt memory)
+        if _paper_cache is None or _paper_cache.folder != MODELS.slot_dir or _paper_cache.cap != CFG["paper_cache_bytes"]:
+            # the tool definitions are rendered into the engine's prompt before the system text, so they are part of the key
+            _paper_cache = papercache.PaperCache(MODELS.slot_dir, CFG["paper_cache_bytes"], lambda: MODELS.state_identity(),
+                                                 slot_post, extra=json.dumps(TOOLS, sort_keys=True))
+        return _paper_cache
 
 
 def paper_cache_status():
@@ -1165,7 +1170,7 @@ def chat_turn(payload, emit):
     # Restore the saved state of this paper for this model, if the engine does not hold it. Under the question lock
     # (every caller holds it), so it never overlaps a generation.
     pc = paper_cache()
-    use = pc.before(fixed_text) if pc else papercache.off(paper_cache_status()["reason"])
+    use = pc.before(fixed_text, fixed_tokens) if pc else papercache.off(paper_cache_status()["reason"])
     emit({"type": "context", "paper": key, "items": items, "dropped": dropped, "paper_cache": dict(use.info),
           "fixed_tokens": fixed_tokens, "fixed_limit": CFG["fixed_limit"], "ctx": ctx,
           "history_tokens": hist_tokens + q_tokens, "kept_messages": len(kept) + 1,
