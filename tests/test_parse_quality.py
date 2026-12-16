@@ -53,22 +53,22 @@ def test_no_table_in_the_parse_gives_zero_not_a_crash():
 
 
 def test_marks_glued_to_numbers_are_split_off_the_same_way_on_both_sides():
-    assert pq.number_tokens("[+0.298, +0.423]") == ("+0.298", "+0.423")
-    assert pq.number_tokens("[+0.298,+0.423]") == ("+0.298", "+0.423")
-    assert pq.number_tokens("91.1† 88.0* 5→ (0.3) 1.5±0.2") == ("91.1", "88.0", "5", "0.3", "1.5", "0.2")
+    assert pq.number_tokens("[+0.2176, +0.3519]") == ("+0.2176", "+0.3519")
+    assert pq.number_tokens("[+0.2176,+0.3519]") == ("+0.2176", "+0.3519")
+    assert pq.number_tokens("77.3† 52.6* 5→ (0.3) 1.5±0.2") == ("77.3", "52.6", "5", "0.3", "1.5", "0.2")
     assert pq.number_tokens("range 0–3 and 12,345.6") == ("0", "3", "12,345.6")
     assert pq.number_tokens("5\\% and A2, v3") == ("5%",)
-    assert pq.number_tokens("P(g\u22652) 402(i) (\u00d710)") == ("2", "10")
-    assert pq.number_tokens("P(g\\geq 2) $\\times$ 10") == ("2", "10")
-    assert pq.number_tokens("T{=}1 and T=5 and (\u03bb = 5)") == ("1", "5", "5")
+    assert pq.number_tokens("Q(k\u22653) 118(b) (\u00d710)") == ("3", "10")
+    assert pq.number_tokens("Q(k\\geq 3) $\\times$ 10") == ("3", "10")
+    assert pq.number_tokens("N{=}1 and N=7 and (\u03bb = 7)") == ("1", "7", "7")
 
 
 def test_a_row_with_glued_marks_is_exact_against_a_reference_that_splits_them():
-    ref = {"sections": [{"title": "R", "appendix": False, "text": "- Site = Alder; Gain = [+0.298, +0.423]; Acc = 91.1"}]}
-    for parsed in ("- Site = Alder; Gain = [+0.298, +0.423]; Acc = 91.1†", "- Site = Alder; Gain = +0.298 +0.423; Acc = 91.1"):
+    ref = {"sections": [{"title": "R", "appendix": False, "text": "- Site = Alder; Gain = [+0.2176, +0.3519]; Acc = 77.3"}]}
+    for parsed in ("- Site = Alder; Gain = [+0.2176, +0.3519]; Acc = 77.3†", "- Site = Alder; Gain = +0.2176 +0.3519; Acc = 77.3"):
         assert pq.measure(parse_of([parsed]), ref, 0)["rows_exact"] == 100.0
     # a number that really differs is still wrong: the split makes the test no looser
-    assert pq.measure(parse_of(["- Site = Alder; Gain = [+0.298, +0.425]; Acc = 91.1"]), ref, 0)["rows_exact"] == 0.0
+    assert pq.measure(parse_of(["- Site = Alder; Gain = [+0.2176, +0.3522]; Acc = 77.3"]), ref, 0)["rows_exact"] == 0.0
 
 
 def test_norm_title_strips_every_form_of_section_number_the_same_way():

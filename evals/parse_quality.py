@@ -139,13 +139,13 @@ MARKUP = re.compile(r"\\[a-zA-Z]+|[${}^_]")
 # Marks a table sets against a number without a space: brackets, daggers and asterisks, arrows,
 # plus-minus and comparison signs (a reference writes them as LaTeX commands, which become spaces),
 # a dash between two numbers (a range), a parenthesis around a number only (not the "(i)" of a
-# label such as "402(i)"). A comma is one only when no digit follows it ("1,000" is one number).
+# label such as "118(b)"). A comma is one only when no digit follows it ("1,000" is one number).
 GLUE = re.compile(r"[\[\]{};\u2020\u2021*\u2217\u22c6\u00a7\u00b6\u00b1\u2191\u2193\u2192\u2190\u00d7\u2265\u2264\u2248~<>=]|\((?=[+\-]?\d)|(?<=\d)\)|,(?!\d)|(?<=\d)[\u2013\u2014](?=\d)")
 
 
 def number_tokens(text):
     """The purely numeric words of a cell text, in order. Marks glued to a number are split off
-    first, the same way for the reference and the parsed text, so `[+0.298,` and `91.1\u2020` count as
+    first, the same way for the reference and the parsed text, so `[+0.2176,` and `77.3\u2020` count as
     the numbers they hold. Words that merely contain digits ("A2", "v3") are left out, so label
     formatting cannot break a match."""
     text = text.replace("\\%", "%").replace("\u2212", "-")
