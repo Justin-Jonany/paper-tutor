@@ -545,3 +545,17 @@ def test_a_resume_that_resolves_a_paper_to_another_library_id_is_refused(uploade
     engine.script(responder())
     assert run.main(["--tutor", srv.base, "--model-label", "m1", "--goldens", str(GOLDENS), "--out", str(out),
                      "--no-pilot", "--only", QS[0], "--papers-dir", str(papers)]) == 0
+
+
+def test_a_versioned_id_of_a_heldout_paper_is_still_heldout(fake_heldout, tmp_path):
+    assert common.split_of(PAPER + "v2") == "heldout" and common.split_of(PAPER + "x2") == "dev"
+    doc = json.loads((FIX / "goldens_synth.json").read_text())
+    doc["paper"] = PAPER + "v2"
+    by_content = tmp_path / "other.json"
+    by_content.write_text(json.dumps(doc))
+    with pytest.raises(SystemExit, match="heldout split"):
+        run.collect_goldens([by_content], "dev")
+    by_name = tmp_path / f"{PAPER}v2.json"
+    by_name.write_text("not even json")      # refused by name, before it is opened
+    with pytest.raises(SystemExit, match="held-out paper"):
+        run.collect_goldens([by_name], "dev")

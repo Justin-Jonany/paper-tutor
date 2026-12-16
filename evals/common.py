@@ -21,10 +21,15 @@ DEV_PAPERS = ("2611.32917", "2610.34887")
 HELDOUT_PAPERS = ("2608.12875", "2610.12083", "2611.20423")
 
 
+def strip_version(paper_id):
+    """'<id>v2' is the same paper as '<id>': a revision must not slip past the held-out list."""
+    return re.sub(r"v\d+$", "", paper_id)
+
+
 def split_of(paper_id):
     # Anything not listed as held out (the synthetic test paper, new papers) is dev:
     # the dangerous mistake is leaking a held-out paper, not the reverse.
-    return "heldout" if paper_id in HELDOUT_PAPERS else "dev"
+    return "heldout" if strip_version(paper_id) in HELDOUT_PAPERS else "dev"
 
 
 def cli_envelope(stdout):

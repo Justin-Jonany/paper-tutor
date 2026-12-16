@@ -308,9 +308,10 @@ def collect_goldens(paths, split):
     items = []
     for p in map(Path, paths):
         # By file name first, so a held-out file is not even opened by a dev run.
-        if split == "dev" and p.stem in common.HELDOUT_PAPERS:
+        stem = common.strip_version(p.stem)
+        if split == "dev" and stem in common.HELDOUT_PAPERS:
             raise SystemExit(f"refusing: {p.name} is a held-out paper; use --split heldout --final-run")
-        if split == "heldout" and p.stem in common.DEV_PAPERS:
+        if split == "heldout" and stem in common.DEV_PAPERS:
             raise SystemExit(f"refusing: {p.name} is a dev paper, not held out")
         try:
             paper, its = common.load_goldens(p)
