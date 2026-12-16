@@ -63,6 +63,7 @@ DROP_ORDER = [
 # Last resort keeps method and results as long as anything else is left.
 KEEP_LAST = re.compile(r"method|result", re.I)
 
+DROPPED_FOR_PASSAGES = "to make room for the passages found for this question"
 RESERVE_TOOL = 2500   # room kept for one tool result when trimming history
 MARGIN = 300          # chat-template overhead
 
@@ -1069,17 +1070,28 @@ def chat_turn(payload, emit):
     # Its room is what the window has left for this turn, not what the fixed prompt has left of its own limit:
     # a paper too long for that limit is exactly the one whose dropped sections the search is for.
     block, found, auto_tokens = auto_search(key, query, loaded, budget - q_tokens)
-    q_tokens += auto_tokens + (2 if block else 0)
+    block_cost = auto_tokens + (2 if block else 0)
     sizes = [count_tokens(m["content"]) + 8 for m in hist]
+
+    def first_kept(extra):
+        """Index of the oldest message kept (a question stays with its answer) when `extra` tokens ride on the question."""
+        start = 0
+        while start < len(hist) and sum(sizes[start:]) + q_tokens + extra > budget:
+            end = start + 1 if hist[start]["role"] == "user" and start + 1 < len(hist) and \
+                hist[start + 1]["role"] == "assistant" else start
+            start = end + 1
+        return start
+
+    # The passages for this question take precedence over the oldest turns: a turn that would have fitted without
+    # them is dropped for them, and says so.
+    start, start_without = first_kept(block_cost), first_kept(0)
     dropped_turns = []
-    start = 0
-    while start < len(hist) and sum(sizes[start:]) + q_tokens > budget:
-        end = start + 1 if hist[start]["role"] == "user" and start + 1 < len(hist) and \
-            hist[start + 1]["role"] == "assistant" else start
-        end += 1
-        dropped_turns.append({"role": hist[start]["role"], "preview": hist[start]["content"][:80],
-                              "tokens": sum(sizes[start:end])})
-        start = end
+    i = 0
+    while i < start:
+        end = i + 2 if hist[i]["role"] == "user" and i + 1 < len(hist) and hist[i + 1]["role"] == "assistant" else i + 1
+        dropped_turns.append({"role": hist[i]["role"], "preview": hist[i]["content"][:80], "tokens": sum(sizes[i:end]),
+                              "reason": DROPPED_FOR_PASSAGES if i >= start_without else ""})
+        i = end
     kept = hist[start:]
     hist_tokens = sum(sizes[start:])
     emit({"type": "context", "paper": key, "items": items, "dropped": dropped,

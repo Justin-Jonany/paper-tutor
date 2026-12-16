@@ -414,3 +414,33 @@ def test_media_and_svg_images_in_an_answer_are_never_requested_but_the_math_s_ow
     expect(page.locator(".msg.bot .katex")).to_have_count(2)
     assert reqs == []
     assert [w for w in watched if "/pdf" not in w] == []   # no CSP violation was logged
+
+
+def test_the_panel_says_when_a_turn_was_dropped_for_the_passages(page, tutor_server, engine, watched):
+    # The server's side is tested in test_autosearch.py; this is the page showing the reason it sends.
+    reason = "to make room for the passages found for this question"
+
+    def patch(route):
+        real = route.fetch()
+        out = []
+        for line in real.text().split("\n"):
+            if line.startswith("data: ") and json.loads(line[6:]).get("type") == "context":
+                ev = json.loads(line[6:])
+                ev["dropped_turns"] = [{"role": "user", "preview": "the oldest question", "tokens": 321, "reason": reason},
+                                       {"role": "user", "preview": "an older one", "tokens": 99, "reason": ""}]
+                line = "data: " + json.dumps(ev)
+            out.append(line)
+        route.fulfill(response=real, body="\n".join(out))
+
+    engine.script(say("fine"))
+    open_ready(page, tutor_server)
+    page.route("**/api/chat", lambda r: patch(r) if r.request.method == "POST" else r.continue_())
+    page.fill("#q", "a question")
+    page.press("#q", "Enter")
+    expect(page.locator(".msg.bot")).to_have_text("fine")
+    page.click("#tab-ctx")
+    items = page.locator("#panel h3.dropped + ul li")
+    expect(items).to_have_count(2)
+    expect(items.nth(0)).to_contain_text("(321 tokens) — " + reason)
+    assert "—" not in items.nth(1).inner_text()
+    assert watched == []

@@ -4,7 +4,7 @@ import re
 
 from conftest import PAPER_ID, ask, ev, run_turn
 from fake_engine import say
-from test_budget import full_fixed_tokens, set_cfg
+from test_budget import full_fixed_tokens, pairs, set_cfg
 from test_chats_api import ask_saved, new_chat, ok, of, srv  # noqa: F401  (srv is a fixture)
 
 QUESTION = "Which reach had the flood year error?"   # the answer is in the last appendix section
@@ -116,3 +116,53 @@ def test_saved_form_searches_on_the_question_not_on_the_quoted_passages(srv, eng
     sent = last_user(engine)
     assert sent.index("<quote") < sent.index("<auto_search>") or sent.index("<auto_search>") < sent.index("<quote")
     assert sent.endswith(QUESTION)
+
+
+def test_history_tokens_leave_out_the_block_and_the_block_is_counted_on_its_own(app, engine):
+    set_cfg(app, engine, ctx=40000, max_gen=100)
+    history = pairs(2)
+    engine.script(say("ok"))
+    app.CFG["fixed_limit"] = 10**9   # everything loaded: no block
+    plain = ev(run_turn(app, ask(QUESTION, history)), "context")[0]
+    drop_last_appendix(app)
+    engine.script(say("ok"))
+    with_block = ev(run_turn(app, ask(QUESTION, history)), "context")[0]
+    assert plain["auto_search"]["tokens"] == 0 and with_block["auto_search"]["tokens"] > 0
+    assert with_block["history_tokens"] == plain["history_tokens"]
+
+
+def test_a_turn_that_would_have_fitted_is_dropped_for_the_passages_and_says_so(app, engine):
+    set_cfg(app, engine, ctx=40000, max_gen=100)
+    history = pairs(3)
+    engine.script(say("ok"))
+    drop_last_appendix(app)
+    first = ev(run_turn(app, ask(QUESTION, history)), "context")[0]
+    block = first["auto_search"]["tokens"]
+    assert block > 0 and first["dropped_turns"] == []
+    # A window with exactly the room the conversation needs without the passages.
+    ctx = first["fixed_tokens"] + 100 + app.RESERVE_TOOL + app.MARGIN + first["history_tokens"]
+    set_cfg(app, engine, ctx=ctx)
+    engine.script(say("ok"))
+    tight = ev(run_turn(app, ask(QUESTION, history)), "context")[0]
+    assert tight["auto_search"]["tokens"] == block
+    gone = tight["dropped_turns"]
+    assert [g["role"] for g in gone] == ["user"] and gone[0]["preview"].startswith("TURNQ0")
+    assert gone[0]["reason"] == app.DROPPED_FOR_PASSAGES and "passages" in gone[0]["reason"]
+    # One token short even without the passages: that turn goes for space alone, and no reason is given.
+    set_cfg(app, engine, ctx=ctx - 1)
+    engine.script(say("ok"))
+    short = ev(run_turn(app, ask(QUESTION, history)), "context")[0]
+    assert [g["preview"][:6] for g in short["dropped_turns"]] == ["TURNQ0"]
+    assert short["dropped_turns"][0]["reason"] == ""
+
+
+def test_the_stored_meta_counts_the_conversation_without_the_block(srv, engine):
+    app = srv.app
+    drop_last_appendix(app)
+    chat = new_chat(srv)
+    engine.script(say("Reach C."))
+    events = ask_saved(srv, chat, QUESTION)
+    shown = of(events, "context")[0]
+    stored = ok(srv, "GET", f"/api/chats/{chat['id']}")["messages"][1]["meta"]["context"]
+    assert shown["auto_search"]["tokens"] > 0 and stored["history_tokens"] == shown["history_tokens"]
+    assert stored["history_tokens"] == engine.count(QUESTION) + 8

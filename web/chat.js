@@ -125,7 +125,7 @@ function drawPanel() {
   if (x) {
     html += `<div>Fixed prompt (measured with the engine's /tokenize): <b>${fmt(x.fixed_tokens)}</b> of ${fmt(x.fixed_limit)} allowed</div>
     <div class="bar ${x.fixed_tokens > x.fixed_limit ? "over" : ""}"><i style="width:${pct(x.fixed_tokens, x.fixed_limit)}%"></i></div>`;
-    const total = x.fixed_tokens + x.history_tokens;
+    const total = x.fixed_tokens + x.history_tokens + (x.auto_search?.tokens || 0);
     html += `<div>Fixed + conversation: <b>${fmt(total)}</b> of ${fmt(x.ctx)} context</div>
     <div class="bar"><i style="width:${pct(total, x.ctx)}%"></i></div>`;
     if (done && done.prompt_tokens != null)
@@ -144,7 +144,7 @@ function drawPanel() {
     }
     if (x.dropped_turns.length) {
       html += `<h3 class="dropped">Oldest turns dropped to fit</h3><ul>` +
-        x.dropped_turns.map((d) => `<li>${esc(d.role)}: &ldquo;${esc(d.preview)}&hellip;&rdquo; (${fmt(d.tokens)} tokens)</li>`).join("") + `</ul>`;
+        x.dropped_turns.map((d) => `<li>${esc(d.role)}: &ldquo;${esc(d.preview)}&hellip;&rdquo; (${fmt(d.tokens)} tokens)${d.reason ? " &mdash; " + esc(d.reason) : ""}</li>`).join("") + `</ul>`;
     }
     if (x.auto_search?.passages?.length) {
       html += `<h3>Found by the automatic search (${fmt(x.auto_search.tokens)} tokens)</h3><ul>` +
