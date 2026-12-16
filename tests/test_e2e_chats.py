@@ -764,3 +764,29 @@ def test_what_is_typed_while_another_chat_is_opening_stays_and_goes_to_that_chat
     assert [m["content"] for m in jget(srv, f"/api/chats/{b}")["messages"] if m["role"] == "user"] == ["typed while opening"]
     assert not jget(srv, f"/api/chats/{a}")["messages"]
     assert watched == []
+
+
+def test_a_draft_survives_opening_two_other_chats_in_quick_succession(page, srv, engine, watched):
+    # B's chat is still on its way when C is clicked: the emptied box must not be filed under A and wipe A's draft.
+    make_chat(srv, "Chat A")
+    b = make_chat(srv, "Chat B")
+    make_chat(srv, "Chat C")
+    open_page(page, srv)
+    chats_tab(page)
+    item(page, "Chat A").locator(".copen").click()
+    expect(item(page, "Chat A")).to_have_attribute("aria-current", "true")
+    page.fill("#q", "my draft for A")
+    held = []
+    page.route(f"**/api/chats/{b}", lambda r: held.append(r) if r.request.method == "GET" else r.continue_())
+    item(page, "Chat B").locator(".copen").click()
+    deadline = time.monotonic() + 10
+    while not held and time.monotonic() < deadline:
+        page.wait_for_timeout(20)
+    assert held
+    item(page, "Chat C").locator(".copen").click()
+    expect(item(page, "Chat C")).to_have_attribute("aria-current", "true")
+    held[0].continue_()   # B arrives late and is ignored
+    item(page, "Chat A").locator(".copen").click()
+    expect(item(page, "Chat A")).to_have_attribute("aria-current", "true")
+    expect(page.locator("#q")).to_have_value("my draft for A")
+    assert watched == []

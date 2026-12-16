@@ -64,7 +64,7 @@ function underline(root, bad) {
 // ---- state -------------------------------------------------------------------------
 // cur: the chat on screen, {chat, messages (the path to its active leaf), byId}, or null for a new chat that is not
 // saved yet (it is created with its first question).
-const S = { paper: null, libLoaded: false, pending: false, list: [], cur: null, loading: null, seq: 0, unavailable: "", keepBox: false };
+const S = { paper: null, libLoaded: false, pending: false, list: [], cur: null, loading: null, seq: 0, unavailable: "", keepBox: false, boxKey: null };
 const streams = new Map();     // answer id -> the stream writing it
 const ctxs = new Map();        // chat id -> { ctx, done } of its last answer, for the panel
 const drafts = new Map();      // what was typed and quoted per chat ("new:<paper>" before it exists)
@@ -75,7 +75,9 @@ let composer = null, listeners = [], syncTimer = 0;
 let editing = null;            // {id, parent, saved}: a question being rewritten
 
 const paperTitle = () => (S.paper ? S.paper.title || S.paper.id : "");
-const draftKey = () => (S.cur ? S.cur.chat.id : "new:" + (S.paper?.id ?? ""));
+// While a chat is on its way, S.cur is still the old one but the box belongs to the arriving one (boxKey): a save in
+// that gap must not file the emptied box under the old chat, which would delete its draft.
+const draftKey = () => S.boxKey ?? (S.cur ? S.cur.chat.id : "new:" + (S.paper?.id ?? ""));
 const changed = () => listeners.forEach((f) => f());
 
 function adopt(view) {
@@ -362,6 +364,7 @@ async function refreshList() {
 }
 
 function showChat(view, keepBox) {
+  S.boxKey = null;
   S.cur = view ? adopt(view) : null;
   if (!keepBox) loadDraft();
   renderLog();
@@ -393,7 +396,7 @@ function open(id) {
   if (S.cur?.chat.id === id) return;
   saveDraft();
   // Same as a paper change: the old chat's draft leaves the box now, and what is typed until the chat arrives stays.
-  setEditing(null); composer.restore(null); S.keepBox = true;
+  setEditing(null); composer.restore(null); S.keepBox = true; S.boxKey = id;
   const seq = ++S.seq;
   flash("");
   // A question typed while the chat is still on its way waits for it (see submit).
@@ -404,6 +407,7 @@ function open(id) {
     } catch (e) {
       if (seq !== S.seq) return;
       flash("The chat could not be opened: " + e.message);
+      S.boxKey = null;
       loadDraft();   // the old chat stays open: its draft comes back unless the reader typed something since
     }
   })().finally(() => { if (seq === S.seq) S.loading = null; });
