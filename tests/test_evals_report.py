@@ -199,3 +199,18 @@ def test_agreement_of_code_and_judge_is_shown_only_when_both_graded(tmp_path):
     assert "secret answer text" not in text
     plain = run_report(*write(tmp_path, [rec("modelA", "A", "q01", "single_fact", "correct")]))
     assert "Code grader and judge" not in plain
+
+
+def test_calls_the_judge_failed_on_are_counted_in_the_agreement_section(tmp_path):
+    pairs = []
+    for i in range(3):
+        r, g = rec("modelA", "A", f"q{i:02d}", CATS[i % 4], "correct")
+        g.update(code_outcome="correct", graded_by="judge")
+        pairs.append((r, g))
+    r, g = rec("modelA", "A", "q09", "single_fact", "correct")
+    g["graded_by"] = "code"               # its judge call failed, so it kept the code grade
+    pairs.append((r, g))
+    text = run_report(*write(tmp_path, pairs))
+    assert "1 of the counted calls were graded by code alone because the judge call failed." in text
+    clean = run_report(*write(tmp_path, pairs[:3]))
+    assert "Code grader and judge" in clean and "graded by code alone" not in clean

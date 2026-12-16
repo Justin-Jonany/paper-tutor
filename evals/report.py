@@ -113,7 +113,7 @@ def build_cells(results, grades):
             c["pending"] += 1
             c["why"].setdefault(r["id"], set()).add("awaiting the judge")
         else:
-            c["rows"].append({**r, **{k: g.get(k) for k in ("outcome", "refused", "false_refusal", "correct_refusal", "cause", "code_outcome")}})
+            c["rows"].append({**r, **{k: g.get(k) for k in ("outcome", "refused", "false_refusal", "correct_refusal", "cause", "code_outcome", "graded_by")}})
     return cells
 
 
@@ -206,6 +206,10 @@ def agreement_section(rows):
             split[(r["code_outcome"], r["outcome"])] += 1
     if split:
         L += ["", md_table(["code said", "judge said", "calls"], [[c, j, n] for (c, j), n in sorted(split.items())])]
+    # A judge-all call whose judge call failed keeps its code grade (grade.py), and is counted in the rates above.
+    code_only = sum(r.get("graded_by") == "code" for r in rows)
+    if code_only:
+        L += ["", f"{code_only} of the counted calls were graded by code alone because the judge call failed."]
     return L + [""]
 
 
