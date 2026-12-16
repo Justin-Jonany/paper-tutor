@@ -42,6 +42,7 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 import pdfparse
+from chats import defuse_markers
 
 MAX_PDF = 200 * 1024 * 1024
 MAX_TITLE = 200
@@ -686,8 +687,10 @@ def paper_from_blocks(data, pid):
             sections.append(cur)
         cur["parts"].append(text)
     unique_titles(sections, parent_of)
-    out = [{"title": s["title"], "text": "\n\n".join(s["parts"]), "appendix": s["appendix"]} for s in sections]
-    return {"id": pid, "title": data.get("title") or pid, "sections": out, "chunks": pack(out)}
+    # The one place paper text becomes what the app shows a model: sections, chunks and the title all come from here.
+    out = [{"title": defuse_markers(s["title"]), "text": defuse_markers("\n\n".join(s["parts"])),
+            "appendix": s["appendix"]} for s in sections]
+    return {"id": pid, "title": defuse_markers(data.get("title") or pid), "sections": out, "chunks": pack(out)}
 
 
 # ---- command line --------------------------------------------------------------

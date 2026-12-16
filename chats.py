@@ -744,6 +744,17 @@ def _fence(text, tag):
     return re.sub(rf"</(?=\s*{tag})", r"<\\/", text, flags=re.IGNORECASE)
 
 
+# Chat-template markers such as <|im_start|>. Paper text is untrusted, and a server that reads these in a message as
+# real markers would let a PDF fake a turn. UNVERIFIED against the real llama-server: whether it does is not tested.
+MARKER = re.compile(r"<\|[^<>|\n]{0,40}\|>")
+
+
+def defuse_markers(text):
+    """`text` with every marker-like `<|...|>` broken by a space after the `<`. A lone `<` or `|`, which maths and
+    tables use, is left alone."""
+    return MARKER.sub(lambda m: "< " + m.group(0)[1:], text)
+
+
 def prompt_text(content, attachments):
     """The user turn as the model sees it: the selected passages in clearly marked, quoted blocks, then the question."""
     if not attachments:
@@ -753,11 +764,11 @@ def prompt_text(content, attachments):
     for i, a in enumerate(attachments, 1):
         if a["type"] == "quote":
             ref = f'page {a["page"]}' + (f', block {a["block_id"]}' if a.get("block_id") else "")
-            parts.append(f'<quote n="{i}">\n({ref})\n{_fence(a["text"], "quote")}\n</quote>')
+            parts.append(f'<quote n="{i}">\n({ref})\n{_fence(defuse_markers(a["text"]), "quote")}\n</quote>')
         else:
             parts.append(f'<region n="{i}">\n(the reader selected a rectangular region of page {a["page"]}; '
                          f"no picture of it is available to you, so this is the text of the blocks that overlap it)\n"
-                         f'{_fence(a.get("text") or "[no text under the region]", "region")}\n</region>')
+                         f'{_fence(defuse_markers(a.get("text") or "[no text under the region]"), "region")}\n</region>')
     return "\n\n".join(parts) + "\n\n" + content
 
 
