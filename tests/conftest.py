@@ -279,7 +279,7 @@ def big_data_dir(tmp_path_factory):
     table = ("Table 7: Per-station errors on the invented long run.\n" + "\n".join(rows)
              + "\nNote: errors are means of five seeds.")
     title = "Appendix C Long digression"
-    # An appendix, so it stays out of the fixed prompt and is reachable only through the tools.
+    # An appendix too long for the fixed prompt (big_app lowers its limit), so it is reachable only through the tools.
     blocks["sections"].append({"id": "s99", "title": title, "level": 1, "zone": "appendix", "page": 4, "parent": None})
     for i, (typ, text) in enumerate([("heading", title), ("paragraph", " ".join(sents)), ("paragraph", table)]):
         blocks["blocks"].append({"id": f"b{900 + i}", "type": typ, "zone": "appendix", "section": "s99", "page": 4,
@@ -292,6 +292,7 @@ def big_data_dir(tmp_path_factory):
 @pytest.fixture
 def big_app(app, big_data_dir, monkeypatch):
     monkeypatch.setitem(app.CFG, "data_dir", big_data_dir)
+    monkeypatch.setitem(app.CFG, "fixed_limit", 4000)   # the long appendix is dropped; the rest of the paper fits
     return app
 
 

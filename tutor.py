@@ -194,12 +194,14 @@ def build_fixed(pid):
     paper = load_paper(pid)
     if paper is None:
         raise EngineError(f"paper {pid!r} is not ready")
-    main_secs = [s for s in paper["sections"] if not s["appendix"]]
+    # The appendix goes in after the main text: where a fact sits is not known in advance, and a model
+    # that is not shown it tends to answer or refuse without looking. It is the first thing dropped.
+    secs = [s for s in paper["sections"] if not s["appendix"]] + [s for s in paper["sections"] if s["appendix"]]
     parts.append({"name": "paper header", "kind": "head",
                   "text": f"=== PAPER: {paper['title']} (id {paper['id']}) ===\n"
-                          "Main text only. The appendix is reachable with the tools."})
-    for i, s in enumerate(main_secs):
-        parts.append({"name": f"paper: {s['title']}", "kind": "section", "idx": i,
+                          "Sections that are not loaded here are listed in the loading notice, if there is one."})
+    for i, s in enumerate(secs):
+        parts.append({"name": f"paper: {s['title']}", "kind": "section", "idx": i, "appendix": s["appendix"],
                       "text": f"## {s['title']}\n{s['text']}"})
     for p in parts:
         if p["kind"] == "file":
@@ -247,6 +249,11 @@ def build_fixed(pid):
         texts = [p["text"] for p in loaded] + ([notice["text"]] if notice else [])
         return "\n\n".join(texts), notice
 
+    for p in reversed(parts):
+        if total() <= CFG["fixed_limit"]:
+            break
+        if p["kind"] == "section" and p.get("appendix") and p["status"] == "loaded":
+            drop(p, f"over the {CFG['fixed_limit']:,}-token limit: the appendix goes first")
     for label, rx in DROP_ORDER:
         if total() <= CFG["fixed_limit"]:
             break

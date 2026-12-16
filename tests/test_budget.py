@@ -56,7 +56,10 @@ def test_drops_are_visible_to_the_page_and_to_the_model(app, engine):
     context = ev(events, "context")[0]
     assert context["dropped"], "the panel needs a list of what was dropped"
     names = [d["name"].replace("paper: ", "") for d in context["dropped"]]
-    assert names[0] == "2 Related Work"            # DROP_ORDER: related work goes first
+    appendix = {x["title"] for x in app.load_paper(PAPER_ID)["sections"] if x["appendix"]}
+    main_names = [n for n in names if n not in appendix]
+    assert names[:len(names) - len(main_names)] == [n for n in names if n in appendix]   # the appendix goes before any main text
+    assert main_names[0] == "2 Related Work"       # then DROP_ORDER: related work goes first
     assert {i["name"] for i in context["items"] if i["status"] == "dropped"} >= {f"paper: {n}" for n in names}
     system = sent_messages(engine)[0]["content"]
     assert "=== LOADING NOTICE ===" in system
@@ -257,3 +260,38 @@ def test_app_runs_with_no_notes_as_shipped(engine, data_dir, tmp_path, monkeypat
     assert "system.md" in names and any(n.startswith("paper: ") for n in names)
     assert not any(i["status"] in ("missing", "error") for i in context["items"])
     assert ev(events, "done") and not ev(events, "error")
+
+
+def appendix_titles(app):
+    return {s["title"] for s in app.load_paper(PAPER_ID)["sections"] if s["appendix"]}
+
+
+def test_appendix_is_in_the_fixed_prompt_when_the_paper_fits(app):
+    total = full_fixed_tokens(app)
+    app.CFG["fixed_limit"] = total
+    text, items, dropped, _ = app.build_fixed(PAPER_ID)
+    loaded = {i["name"].replace("paper: ", "") for i in items if i["status"] == "loaded"}
+    assert appendix_titles(app) and appendix_titles(app) <= loaded and not dropped
+    assert "## Appendix A Proof of the estimator\n" in text
+    assert "References" not in loaded and "Preamble" not in loaded   # references and front matter stay out
+
+
+def test_appendix_is_dropped_before_any_main_section_and_the_drop_is_listed(app):
+    total = full_fixed_tokens(app)
+    appendix = appendix_titles(app)
+    app.CFG["fixed_limit"] = total - 1
+    text, items, dropped, measured = app.build_fixed(PAPER_ID)
+    names = [d["name"].replace("paper: ", "") for d in dropped]
+    assert names and set(names) <= appendix and measured <= total - 1    # only the appendix went, as little as needed
+    assert {i["name"].replace("paper: ", "") for i in items if i["status"] == "dropped"} == set(names)
+    notice = text.split("=== LOADING NOTICE ===")[1]
+    assert all(n in notice for n in names)
+    # Lower still: every appendix section is gone before the first main section is.
+    app.CFG["fixed_limit"] = total - 100
+    seen_main = False
+    dropped = app.build_fixed(PAPER_ID)[2]
+    assert "the appendix goes first" in dropped[0]["reason"]
+    for d in dropped:
+        is_appendix = d["name"].replace("paper: ", "") in appendix
+        assert not (is_appendix and seen_main)
+        seen_main = seen_main or not is_appendix
