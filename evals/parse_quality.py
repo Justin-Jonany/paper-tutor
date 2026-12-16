@@ -95,9 +95,14 @@ def match_sentences(ref_sents, tri_pos):
     return out
 
 
+# A section number as the reference or the PDF prints it: "2", "2.1.", "A.", "IV.1", "II-A", "B)"; the
+# parts are digits, a roman numeral or one capital letter, joined by a dot or a dash. Case matters
+# (a lower-case word after a dash is not a part), so "X-ray" keeps its start.
+SECTION_NUMBER = re.compile(r"^(?:(?i:appendix)\s+)?(?:\d+|[IVX]+|[A-Z])(?:[.\-\u2013](?:\d+|[IVX]+|[A-Z])(?![a-z]))*[.)]?\s+")
+
+
 def norm_title(t):
-    t = re.sub(r"^\s*(?:appendix\s+)?(?:\d+(?:\.\d+)*|[A-Z](?:\.\d+)*|[IVX]+)\.?\s+", "", t.strip(), flags=re.I)
-    return " ".join(words(t))
+    return " ".join(words(SECTION_NUMBER.sub("", t.strip(), count=1)))
 
 
 def ref_tables(ref):
@@ -143,6 +148,8 @@ def number_tokens(text):
     the numbers they hold. Words that merely contain digits ("A2", "v3") are left out, so label
     formatting cannot break a match."""
     text = text.replace("\\%", "%").replace("\u2212", "-")
+    # LaTeX leftovers of the reference: a minus set as math, thousands set as "1{,}446".
+    text = re.sub(r"\$\s*([+\-])\s*\$\s*(?=\d)", r"\1", text).replace("{,}", ",")
     toks = GLUE.sub(" ", MARKUP.sub(" ", text)).split()
     return tuple(t for t in toks if NUMBER.match(t))
 

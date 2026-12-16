@@ -69,3 +69,18 @@ def test_a_row_with_glued_marks_is_exact_against_a_reference_that_splits_them():
         assert pq.measure(parse_of([parsed]), ref, 0)["rows_exact"] == 100.0
     # a number that really differs is still wrong: the split makes the test no looser
     assert pq.measure(parse_of(["- Site = Alder; Gain = [+0.298, +0.425]; Acc = 91.1"]), ref, 0)["rows_exact"] == 0.0
+
+
+def test_norm_title_strips_every_form_of_section_number_the_same_way():
+    for t in ("II-A Robot Skills", "IV.1 Robot Skills", "A. Robot Skills", "I. Robot Skills", "B.2 Robot Skills",
+              "Appendix C Robot Skills", "3.1. Robot Skills", "C) Robot Skills", "Robot Skills"):
+        assert pq.norm_title(t) == "robot skills", t
+    assert pq.norm_title("X-ray Sources") == "x ray sources"
+    assert pq.norm_title("A Study of Skills") == pq.norm_title("A. Study of Skills")
+
+
+def test_number_tokens_reads_the_reference_latex_for_a_minus_and_for_thousands():
+    assert pq.number_tokens("r = $-$ 0.12 (0.60)") == ("-0.12", "0.60")
+    assert pq.number_tokens("$n=1{,}446$ and 12{,}000") == ("1,446", "12,000")
+    assert pq.row_numbers("- A = $-$ 3.5; B = $1{,}446$") == ("-3.5", "1,446")
+    assert pq.number_tokens("$+$ 2 and $-$x") == ("+2",)
