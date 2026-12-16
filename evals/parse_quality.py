@@ -97,8 +97,9 @@ def match_sentences(ref_sents, tri_pos):
 
 # A section number as the reference or the PDF prints it: "2", "2.1.", "A.", "IV.1", "II-A", "B)"; the
 # parts are digits, a roman numeral or one capital letter, joined by a dot or a dash. Case matters
-# (a lower-case word after a dash is not a part), so "X-ray" keeps its start.
-SECTION_NUMBER = re.compile(r"^(?:(?i:appendix)\s+)?(?:\d+|[IVX]+|[A-Z])(?:[.\-\u2013](?:\d+|[IVX]+|[A-Z])(?![a-z]))*[.)]?\s+")
+# (a lower-case word after a dash is not a part), so "X-ray" keeps its start. An appendix title may
+# come with the dash left over from "Appendix -A".
+SECTION_NUMBER = re.compile(r"^(?:(?i:appendix)\s+)?[\-\u2013]?(?:\d+|[IVX]+|[A-Z])(?:[.\-\u2013](?:\d+|[IVX]+|[A-Z])(?![a-z]))*[.)]?\s+")
 
 
 def norm_title(t):

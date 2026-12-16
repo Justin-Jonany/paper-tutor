@@ -75,6 +75,7 @@ def test_norm_title_strips_every_form_of_section_number_the_same_way():
     for t in ("II-A Robot Skills", "IV.1 Robot Skills", "A. Robot Skills", "I. Robot Skills", "B.2 Robot Skills",
               "Appendix C Robot Skills", "3.1. Robot Skills", "C) Robot Skills", "Robot Skills"):
         assert pq.norm_title(t) == "robot skills", t
+    assert pq.norm_title("-A Robot Skills") == "robot skills"
     assert pq.norm_title("X-ray Sources") == "x ray sources"
     assert pq.norm_title("A Study of Skills") == pq.norm_title("A. Study of Skills")
 
