@@ -101,6 +101,41 @@ class Line:
         return (self.y0 + self.y1) / 2
 
 
+RUNIN_NUMBER = re.compile(r"^(?:\d{1,2}(?:\.\d{1,2}){1,3}\.?|[A-Z](?:\.\d{1,2}){1,3}\.?|\d{1,2}\)|[a-z]\))$")
+
+
+def numbered_lead(segs):
+    """'1.1. Title.' from a line set as a section number, a bold or italic title, then plain text.
+    The number may be in the body font, so the styled lead does not start the line, or in the
+    title's style. segs are the line's (text, bold, italic) spans. Returns '' when the line has
+    another shape."""
+    k = next((i for i, sg in enumerate(segs) if sg[0].strip()), None)
+    if k is None:
+        return ""
+    tok, _, tail = segs[k][0].strip().partition(" ")
+    if not RUNIN_NUMBER.match(tok):
+        return ""
+    if tail:                                     # number and title in one run of text
+        segs = segs[:k] + [(tok,) + segs[k][1:], (" " + tail,) + segs[k][1:]] + segs[k + 1:]
+    title, style, j = "", "b" if segs[k][1] else "i" if segs[k][2] else None, k + 1
+    while j < len(segs):
+        t, bold, ital = segs[j]
+        if t.strip():
+            now = "b" if bold else "i" if ital else None
+            if now is None or style not in (None, now):
+                break
+            style = now
+        title += t
+        j += 1
+    rest = "".join(sg[0] for sg in segs[j:]).lstrip()
+    if style is None or not rest:
+        return ""
+    title = title.strip()
+    if title[-1] not in ".:" and rest[0] in ".:":
+        title += rest[0]                         # the full stop after the title is set in the body font
+    return clean(segs[k][0].strip() + " " + title)
+
+
 def upright(page):
     """The page rectangle in the frame the text, drawing and image queries use: the page before
     its /Rotate is applied. Output coordinates are turned into the displayed frame at the end."""
@@ -128,12 +163,18 @@ def read_lines(page):
                 continue
             sizes, bold, ital, math_n, bad, n = Counter(), 0, 0, 0, 0, 0
             parts, lead, leading, ilead, ileading = [], [], True, [], True
+            segs = []
             for sp in ln["spans"]:
                 t = sp["text"]
-                if not t.strip():
-                    parts.append(t)
-                    continue
+                segs.append((t, bool(sp["flags"] & 16 or BOLD_FONT.search(sp["font"])),
+                             bool(sp["flags"] & 2 or ITAL_FONT.search(sp["font"]))))
                 parts.append(t)
+                if not t.strip():
+                    if leading:                  # a space set as its own span still belongs to the lead
+                        lead.append(t)
+                    if ileading:
+                        ilead.append(t)
+                    continue
                 k = len(t.replace(" ", ""))
                 n += k
                 sizes[round(sp["size"], 1)] += k
@@ -169,6 +210,8 @@ def read_lines(page):
             ln_.ilead = clean("".join(ilead)) if not ileading else ""
             if not ln_.lead and NUMBERING.match(ln_.ilead):
                 ln_.lead = ln_.ilead                                 # an italic numbered run-in heading
+            if not ln_.lead:
+                ln_.lead = numbered_lead(segs)
             out.append(ln_)
     return out, rotated, vertical
 
@@ -259,6 +302,7 @@ class Blk:
         self.cap_taken = False
         self.marker = None
         self.kind, self.depth = None, 0   # section numbering, for headings
+        self.rest = None        # on a run-in title: the paragraph it was cut from, whose text it can be put back into
         self.zone = self.section = None
 
     @property
@@ -283,6 +327,8 @@ def breaks(a, b, c, left, right):
         return True
     if b.y0 - a.y1 > 0.4 * size:
         return True
+    if a.bold >= .8 and b.bold >= .8 and a.x1 < right - 6 and NUMBERING.match(b.text) and NUMBER_DELIMITED.match(b.text):
+        return True                 # a numbered subheading set right under a section title in the same weight
     indent = b.x0 - left
     centred = abs(a.cx - b.cx) < 3
     if 6 <= indent <= 45 and not centred and (a.x1 < right - 6 or (c is not None and c.x0 < b.x0 - 5)):
@@ -343,6 +389,7 @@ BULLET = re.compile(r"^(?:[•◦▪●·‣⁃*\-–—])\s+")
 ENUM = re.compile(r"^\(?(\d{1,2}|[a-z]|[ivx]{1,4})[.)]\s+\S")
 REF_START = re.compile(r"^(?:\[[^\]]{1,12}\]|\d{1,3}\.)\s*\S")
 
+NUMBER_DELIMITED = re.compile(r"^(?:\d|[A-Z]\.|[IVX]{1,5}\.)")      # a letter or numeral counts as a number only with its full stop: "A Better Kiln" is words
 NUMBERING = re.compile(r"^(?:(\d{1,2}(?:\.\d{1,2}){0,3})\.?|([A-Z](?:\.\d{1,2}){0,3})\.?|([IVX]{1,5})\.)\s+(?=[A-Z0-9])")
 APPENDIX_WORD = re.compile(r"^(?:appendix|appendices|supplement(?:ary|al)?\b|supporting information|online supplement)", re.I)
 REFERENCES_WORD = re.compile(r"^(?:references?(?: and notes| cited| list)?|bibliography|works cited|literature cited)$", re.I)
@@ -376,6 +423,44 @@ def numbering_of(text):
     if m:
         return "letter", 1
     return None, 0
+
+
+ITEM_NUMBER = re.compile(r"^(?:(\d{1,2})|([a-z]))\)\s")
+ROMAN_VALUE = re.compile(r"^(X{0,3})(IX|IV|V?I{0,3})$")
+ROMAN_TOKEN = re.compile(r"^([IVX]{1,5}|[A-Z])\.\s+(?=[A-Z0-9])")
+
+
+def roman_value(tok):
+    """1 to 39 for a roman numeral, else None."""
+    m = ROMAN_VALUE.match(tok)
+    if not m or not tok:
+        return None
+    tens, ones = m.groups()
+    return 10 * len(tens) + {"": 0, "I": 1, "II": 2, "III": 3, "IV": 4, "V": 5, "VI": 6, "VII": 7, "VIII": 8, "IX": 9}[ones]
+
+
+def sequence_kind(text, seq):
+    """(kind, depth) of a heading that starts 'II.' or 'B.' when it fits the numbering seen so far
+    (seq: last roman value and last letter, advanced here), else None. A bare 'I.', 'V.' or 'X.'
+    is a roman numeral when the next roman is due and a letter when the next letter is due. A
+    letter under a roman section is a subsection ('sub'), not an appendix. The first numeral may
+    be the 2nd or 3rd, and one or two may be skipped, because the parser can miss a heading."""
+    m = ROMAN_TOKEN.match(text)
+    if not m:
+        return None
+    tok = m.group(1)
+    r = roman_value(tok)
+    letter = ord(tok) - 64 if len(tok) == 1 else 0
+    if letter and seq["roman"] and seq["letter"] and letter == seq["letter"] + 1:
+        seq["letter"] = letter
+        return "sub", 2
+    if r and (seq["roman"] < r <= seq["roman"] + 3 if seq["roman"] else r <= 3):
+        seq["roman"], seq["letter"] = r, 0
+        return "roman", 1
+    if letter and seq["roman"] and seq["letter"] < letter <= seq["letter"] + (2 if seq["letter"] else 3):
+        seq["letter"] = letter
+        return "sub", 2
+    return None
 
 
 def caption_of(b):
@@ -438,13 +523,21 @@ def split_runin(b):
     if not (4 <= len(lead) <= 100 and lead[-1] in ".:" and len(lead.split()) <= 12 and b.text.startswith(lead)):
         return None
     rest = b.text[len(lead):].strip()
-    if not rest or PROOF_WORD.match(lead) or not lead[0].isupper() and not lead[0].isdigit() and lead[0] != "(":
+    if rest[:1] in tuple(",;)]"):
+        return None                    # not the start of a sentence: a name followed by a citation's punctuation
+    number = lead.split(" ", 1)[0]
+    if RUNIN_NUMBER.match(number):
+        title = lead[len(number):].strip()          # "1.1. Title." and "a) Title.": the number sets the rank
+        if not rest or not title[:1].isupper():
+            return None
+    elif not rest or PROOF_WORD.match(lead) or not lead[0].isupper() and not lead[0].isdigit() and lead[0] != "(":
         return None
     first = b.lines[0]
     h = Blk([line_of(pymupdf.Rect(b.x0, first.y0, b.x1, first.y1), lead)], b.page)
     h.type, h.text, h.size, h.hc, h.words = "paragraph", lead.rstrip(".:"), b.size, "runin", len(lead.split())
-    h.x0, h.x1 = first.x0, first.x1
+    h.x0, h.x1 = b.x0, first.x1          # not the indent: a block that starts at the same height sorts by x0, and the paragraph must come second
     h.key = f"{h.page}:{id(h)}"
+    h.rest, h.lead_text = b, lead
     b.text, b.words = rest, len(rest.split())
     return h
 
@@ -489,6 +582,9 @@ def is_number(text):
     return bool(re.match(r"^[\\$\s{}+\-−±~≈<>]*\d", text))
 
 
+NUMERIC_CELL = re.compile(r"^[\s$\\{}+\-\u2212\u00b1~\u2248<>(\[]*\d[\d\s.,%/()\[\]*\u2020\u2021\u00b1+\-\u2212^]*$")   # a number, not "4B" or "3 models"
+
+
 class GroupRow(list):
     """A one-cell row that names the group (a side label) of the rows after it; an empty label ends the group."""
 
@@ -512,8 +608,11 @@ def table_text(grid):
     width = max(len(r) for r in grid)
     grid = [r if isinstance(r, GroupRow) else r + [""] * (width - len(r)) for r in grid]
     n_head = 1
+    # A table of words only has no number to say where the data starts: its header is the first row,
+    # and a row with no key (first cell) after it, the wrapped end of a header cell.
+    words_only = len(grid) >= 3 and not any(NUMERIC_CELL.match(c) for r in grid[1:] if not isinstance(r, GroupRow) for c in r[1:])
     while (n_head < min(4, len(grid) - 1) and not isinstance(grid[n_head], GroupRow)
-           and not any(is_number(c) for c in grid[n_head][1:])):
+           and not any(is_number(c) for c in grid[n_head][1:]) and not (words_only and grid[n_head][0])):
         n_head += 1
     if n_head >= len(grid):
         n_head = 1
@@ -547,11 +646,92 @@ def table_text(grid):
     return "\n".join(lines)
 
 
-def whole_words(page, rect):
+EXPONENT = re.compile(r"^[+\-−]?\d{1,3}$")
+EXPONENT_PIECE = re.compile(r"^[+\-\u2212]?\d{0,3}$")      # a sign may be a span of its own
+
+
+def exponents(page):
+    """(base end + exponent, box) for each run of digits set smaller and raised right after a base
+    that ends in a letter, digit or closing bracket: the '25' of 10^25. The finder and the word reader
+    glue it to the base ('1025'), so a table cell would read as another number. The base's last
+    character comes along because it tells which of several equal digits the exponent is. Marks
+    set as a superscript (daggers, letters) are not digits and stay as they are. Spans are matched
+    across lines: the reader may put a raised run on a line of its own."""
+    spans = [sp for blk in page.get_text("dict", flags=pymupdf.TEXT_MEDIABOX_CLIP)["blocks"] if blk["type"] == 0
+             for ln in blk["lines"] for sp in ln["spans"] if sp["text"].strip()]
+    rows = {}
+    for sp in spans:
+        rows.setdefault(int(sp["origin"][1] // 4), []).append(sp)
+
+    def raised_on(sp, base, edge):
+        return (sp["size"] <= .85 * base["size"] and base["origin"][1] - sp["origin"][1] >= .15 * base["size"]
+                and -1 <= sp["bbox"][0] - edge < .3 * base["size"]
+                and sp["bbox"][3] > base["bbox"][1] and sp["bbox"][1] < base["bbox"][3])
+
+    out, used = [], set()
+    for sp in sorted((sp for sp in spans if EXPONENT_PIECE.match(sp["text"].strip())), key=lambda sp: sp["bbox"][0]):
+        if id(sp) in used:
+            continue
+        y = int(sp["origin"][1] // 4)
+        near = [b for k in range(y, y + 6) for b in rows.get(k, []) if b is not sp]
+        base = min((b for b in near if raised_on(sp, b, b["bbox"][2])), key=lambda b: sp["bbox"][0] - b["bbox"][2], default=None)
+        if base is None:
+            continue
+        run, edge = [sp], sp["bbox"][2]
+        for nxt in sorted((n for n in near if n is not sp and n["bbox"][0] >= edge - 1), key=lambda n: n["bbox"][0]):
+            if raised_on(nxt, base, edge) and EXPONENT_PIECE.match(nxt["text"].strip()):
+                run.append(nxt)
+                edge = nxt["bbox"][2]
+        text = "".join(r["text"] for r in run).strip()
+        tail = base["text"].rstrip()[-1:]
+        if EXPONENT.match(text) and (tail.isalnum() or tail in ")]"):
+            used.update(id(r) for r in run)
+            box = pymupdf.Rect(run[0]["bbox"])
+            for r in run:
+                box |= pymupdf.Rect(r["bbox"])
+            out.append((tail + text, box))
+    return out
+
+
+def mark_exponents(text, sups):
+    """text with '^' before each exponent of sups (from exponents()) that it holds. Each is looked
+    for from the start: a marked one no longer matches, so a repeated key marks the next place."""
+    for key, _ in sups:
+        i = text.find(key)
+        if i >= 0:
+            text = text[:i + 1] + "^" + text[i + 1:]
+    return text
+
+
+def marked_cell(text, box, sups):
+    """A finder cell's text (the cell's box) with the exponents that sit inside the cell marked."""
+    inside = [s for s in sups if box.contains(pymupdf.Point((s[1].x0 + s[1].x1) / 2, (s[1].y0 + s[1].y1) / 2))]
+    return mark_exponents(text, inside) if inside else text
+
+
+def marked_grid(tb, grid, sups):
+    """The finder's grid with the exponents of its cells marked."""
+    if not sups:
+        return grid
+    out = []
+    for row, cells in zip(grid, [r.cells for r in tb.rows] + [[]] * len(grid)):
+        out.append([marked_cell(t, pymupdf.Rect(c), sups) if t and c else t for t, c in zip(row, list(cells) + [None] * len(row))])
+    return out
+
+
+def marked_words(words, sups):
+    """Word tuples of page.get_text('words') with the exponents inside each word marked."""
+    if not sups:
+        return words
+    return [w[:4] + (marked_cell(w[4], pymupdf.Rect(w[:4]), sups),) + w[5:] for w in words]
+
+
+def whole_words(page, rect, sups=()):
     """The words that touch rect, whole. A clip keeps only the characters inside it, so a word that
     starts a little left of a table's first column would lose its first letters."""
     wide = rect + (-60, 0, 60, 0)
-    return [w for w in page.get_text("words", clip=wide) if w[2] > rect.x0 + .5 and w[0] < rect.x1 - .5]
+    words = [w for w in page.get_text("words", clip=wide) if w[2] > rect.x0 + .5 and w[0] < rect.x1 - .5]
+    return marked_words(words, sups)
 
 
 def side_labels(page, rect):
@@ -565,14 +745,14 @@ def side_labels(page, rect):
     return out
 
 
-def physical_rows(page, cells, rect, turned, least=2):
+def physical_rows(page, cells, rect, turned, least=2, sups=()):
     """A table row the finder returned tall, cut into the rows it is typeset as: the words are
     grouped into lines by their vertical position across all the columns, so a label that spans
     several rows can neither join them nor be counted as one of them. cells are the column
     x-ranges, turned the rotated labels of the table. A line with text in one column only is
     a label (when it is the first column) or the wrapped end of a cell. Returns None unless
     at least `least` lines hold text in two or more columns, i.e. unless the row really is several rows."""
-    words = [w for w in whole_words(page, rect)
+    words = [w for w in whole_words(page, rect, sups)
              if rect.y0 <= (w[1] + w[3]) / 2 <= rect.y1
              and not any(t.contains(pymupdf.Point((w[0] + w[2]) / 2, (w[1] + w[3]) / 2)) for _, t in turned)]
     columns = [i for i, c in enumerate(cells) if c]
@@ -633,11 +813,25 @@ def physical_rows(page, cells, rect, turned, least=2):
     return out
 
 
-def tall_rows(page, tb, grid):
+def wrapped_prose(row):
+    """Does a grid row hold one table row whose cells are sentences wrapped over several lines, rather
+    than one table row per text line? Two signs together: the first column (the row's key) is set on
+    at most half the lines the other cells take, and the lines after a cell's first line often start
+    in lower case with two or more words ('persistent or short-term memory to'), which the first
+    lines of separate rows, labels and numbers do not."""
+    rest = [ln.strip() for c in row[1:] for ln in (c or "").split("\n")[1:] if ln.strip()]
+    cont = [ln for ln in rest if ln[0].islower() and len(ln.split()) >= 2]
+    key = len([ln for ln in (row[0] or "").split("\n") if ln.strip()])
+    deepest = max(len([ln for ln in (c or "").split("\n") if ln.strip()]) for c in row)
+    return key * 2 <= deepest and len(cont) >= 2 and len(cont) >= .5 * len(rest)
+
+
+def tall_rows(page, tb, grid, sups=()):
     """For each row of the finder's grid whose cells hold several lines, the rows it is typeset as
     (see physical_rows). When the table has side labels, a tall row of a single line plus a
     label is cut too: a label line above a lone row is not the first line of a wrapped cell."""
-    tall = [n for n, row in enumerate(grid) if n < len(tb.rows) and any("\n" in (c or "") for c in row)]
+    tall = [n for n, row in enumerate(grid) if n < len(tb.rows) and any("\n" in (c or "") for c in row)
+            and not wrapped_prose(row)]
     if not tall:
         return {}
     width = max(len(r) for r in grid)
@@ -651,7 +845,7 @@ def tall_rows(page, tb, grid):
     def cut(n, least):
         r = tb.rows[n]
         cells = [(c[0], c[2]) if c else spare[i] for i, c in enumerate(r.cells[:width])]
-        return physical_rows(page, cells, pymupdf.Rect(r.bbox), turned, least)
+        return physical_rows(page, cells, pymupdf.Rect(r.bbox), turned, least, sups)
 
     found = {n: cut(n, 2) for n in tall}
     if any(isinstance(x, GroupRow) for rows in found.values() if rows for x in rows):
@@ -660,6 +854,26 @@ def tall_rows(page, tb, grid):
                 again = cut(n, 1)
                 found[n] = again if again and any(isinstance(x, GroupRow) for x in again) else None
     return {n: rows for n, rows in found.items() if rows}
+
+
+def join_wrapped(grid):
+    """A row with no first cell whose other cells are plain words continuing the cells above (they start
+    in lower case, or the cell above ends mid-sentence) is the wrapped end of that row, not a row of
+    its own: the key of a prose row is set once, on its first line. Rows with a number are left alone,
+    since a blank first cell there means 'same as above'."""
+    out = []
+    for n, row in enumerate(grid):
+        prev = out[-1] if out else None
+        cells = [(i, (c or "").strip()) for i, c in enumerate(row) if (c or "").strip()]
+        if (n and prev is not None and not isinstance(row, GroupRow) and not isinstance(prev, GroupRow)
+                and cells and not (row[0] or "").strip() and (prev[0] or "").strip() and len(prev) == len(row)
+                and not any(is_number(c) or c[0].isdigit() for _, c in cells)
+                and all((c[0].islower() and (len(c.split()) >= 2 or (prev[i] or "").rstrip()[-1:] in ",;-"))
+                        or (prev[i] or "").rstrip()[-1:] in ",;-" for i, c in cells)):
+            out[-1] = [clean(f"{a or ''} {b or ''}") for a, b in zip(prev, row)]
+            continue
+        out.append(row)
+    return out
 
 
 def expand_rows(grid, geometry=None):
@@ -676,14 +890,14 @@ def expand_rows(grid, geometry=None):
         parts = [(c or "").split("\n") for c in row]
         sizes = [len(p) for p in parts if any(x.strip() for x in p)]
         k = max(sizes, default=1)
-        if k > 1 and len(sizes) >= 2 and set(sizes) == {k}:
+        if k > 1 and len(sizes) >= 2 and set(sizes) == {k} and not wrapped_prose(row):
             out += [[p[i] if len(p) == k else "" for p in parts] for i in range(k)]
         else:
             out.append([" ".join(p) for p in parts])
-    return out
+    return join_wrapped(out)
 
 
-def mend_cuts(page, tb, grid):
+def mend_cuts(page, tb, grid, sups=()):
     """The finder reads a cell's text by character, so a column edge it puts through a word (the
     '98' and '.2' of a number set in two runs, a long header over two columns) cuts the word between two cells.
     A row with such a word is read again: every word goes whole to the cell that holds its centre."""
@@ -696,7 +910,7 @@ def mend_cuts(page, tb, grid):
             continue
         rect = pymupdf.Rect(row.bbox)
         if words is None:
-            words = whole_words(page, box)
+            words = whole_words(page, box, sups)
         mine = [w for w in words if rect.y0 <= (w[1] + w[3]) / 2 <= rect.y1]
         lo, hi = min(c[0] for _, c in cells), max(c[2] for _, c in cells)
         cut = any(sum(w[0] < c[2] - .5 and w[2] > c[0] + .5 for _, c in cells) >= 2 or w[0] < lo - .5 or w[2] > hi + .5
@@ -725,7 +939,7 @@ def mend_cuts(page, tb, grid):
     return out
 
 
-def header_rows_above(page, tb, lines, body):
+def header_rows_above(page, tb, lines, body, sups=()):
     """Header text sitting above the first ruling line is not part of the grid the finder returns.
     Collect the lines right above the table that line up with its columns, as rows of cells."""
     row = max(tb.rows, key=lambda r: sum(c is not None for c in r.cells))
@@ -758,7 +972,7 @@ def header_rows_above(page, tb, lines, body):
     for cy in y_rows:
         cells = [[] for _ in cols]
         straddle = total = 0
-        for x0, y0, x1, y1, w, *_ in page.get_text("words", clip=pymupdf.Rect(0, cy - size / 2, upright(page).width, cy + size / 2)):
+        for x0, y0, x1, y1, w, *_ in marked_words(page.get_text("words", clip=pymupdf.Rect(0, cy - size / 2, upright(page).width, cy + size / 2)), sups):
             if x0 < tb.bbox[0] - 4 or x1 > tb.bbox[2] + 4:
                 continue
             total += 1
@@ -818,8 +1032,9 @@ def find_tables(page, lines, drawings, body):
     except (RuntimeError, ValueError):
         return []
     picked = []                                  # (finder table, grid) per table
+    sups = exponents(page)
     for tb in found:
-        grid = tb.extract()
+        grid = marked_grid(tb, tb.extract(), sups)
         cells = [c for r in grid for c in r]
         if tb.row_count >= 2 and tb.col_count >= 2 and cells:
             picked.append((tb, grid))
@@ -828,15 +1043,23 @@ def find_tables(page, lines, drawings, body):
         if any(p[0].col_count >= 3 for p in covered):
             continue
         again = best_table(page, reg + (-2, -2, 2, 2), "text")
+        # The ruled read already has the table when it finds about as many rows as the text read finds
+        # row starts (a filled first cell) and no fewer columns; the text read would then cut each wrapped
+        # cell into line rows.
+        starts = sum(bool(r[0] and r[0].strip()) for r in again[1]) if again else 0
+        if again and covered and max(p[0].row_count for p in covered) >= max(4, .8 * starts) \
+                and max(p[0].col_count for p in covered) >= again[0].col_count:
+            continue
         if again:
+            again = (again[0], marked_grid(again[0], again[1], sups))
             picked = [p for p in picked if p not in covered] + [again]
     out = []
     for tb, grid in picked:
         cells = [c for r in grid for c in r]
         filled = sum(bool(c and c.strip()) for c in cells) / len(cells)
-        grid = mend_cuts(page, tb, grid)
-        head, rect = header_rows_above(page, tb, lines, body)
-        out.append((rect or pymupdf.Rect(tb.bbox), table_text(head + expand_rows(grid, tall_rows(page, tb, grid))), filled < .15))
+        grid = mend_cuts(page, tb, grid, sups)
+        head, rect = header_rows_above(page, tb, lines, body, sups)
+        out.append((rect or pymupdf.Rect(tb.bbox), table_text(head + expand_rows(grid, tall_rows(page, tb, grid, sups))), filled < .15))
     return out
 
 
@@ -932,7 +1155,7 @@ def order_blocks(blocks, body=None, first_page=False):
     spans both columns, and a column-wise reading would put its right-hand cells after the whole
     left column, long after the front matter has ended."""
     x = gutter_of(blocks)
-    ordered = sorted(blocks, key=lambda b: (b.y0, b.x0))
+    ordered = sorted(blocks, key=lambda b: (b.y0, b.x0, b.rest is None))   # a run-in title before the paragraph it was cut from
     if x is None:
         return ordered
     out = []
@@ -1193,6 +1416,9 @@ def assemble(pages, heights, body, metadata_title):
     flat = [b for p in pages for b in p]
     title_blocks = find_title(pages[0] if pages else [], heights[0], body)
     zone, numeric_seen, front = "front", False, True
+    seq = {"roman": 0, "letter": 0}              # last roman numeral and last letter heading, as numbers
+    dropped = set()
+    item_last = 0                                # last "a)" or "1)" run-in title in this section, as a number
     ends = None                                  # (page, y) of the block that ended the front matter
     for b in flat:
         if b in title_blocks:
@@ -1209,10 +1435,30 @@ def assemble(pages, heights, body, metadata_title):
                                           and accept_heading(b, front, zone, numeric_seen, body))
         if heading:
             b.kind, b.depth = numbering_of(b.text)
-            if b.kind == "letter" and not (numeric_seen or zone == "references") and b.type != "heading":
+            fit = None
+            n = ITEM_NUMBER.match(b.text) if b.hc == "runin" else None
+            if n:
+                nth = int(n.group(1)) if n.group(1) else ord(n.group(2)) - 96
+                heading = item_last < nth <= item_last + (2 if item_last else 1)
+                item_last = nth if heading else item_last
+            elif b.type != "heading" and not numeric_seen and zone not in ("appendix", "references"):
+                fit = sequence_kind(b.text, seq)
+            if fit:
+                b.kind, b.depth = fit
+            elif ROMAN_TOKEN.match(b.text) and b.kind in ("roman", "letter") and b.type != "heading" and not numeric_seen:
+                heading = False                  # a numeral or letter out of sequence: an initial, a list item
+            elif b.kind == "letter" and not (numeric_seen or zone == "references") and b.type != "heading":
                 heading = False                  # "A Study of ..." is a title, not appendix A
+        if not heading and b.rest is not None:
+            # a run-in title the document pass did not accept goes back into its paragraph
+            b.rest.text = join_text([b.lead_text, b.rest.text])
+            b.rest.words = len(b.rest.text.split())
+            dropped.add(id(b))
+            continue
         if heading:
             b.type = "heading"
+            if not ITEM_NUMBER.match(b.text):
+                item_last = 0
             title = heading_title(b.text)
             if front:
                 ends = (b.page, b.y0)
@@ -1227,17 +1473,21 @@ def assemble(pages, heights, body, metadata_title):
             elif zone == "front":
                 zone = "body"
         b.zone = "front" if front else zone
+    flat = [b for b in flat if id(b) not in dropped]
     if front:                                    # no abstract, heading or long paragraph: not a paper's front matter
         for b in flat:
             if b not in title_blocks:
                 b.zone = "body"
 
     assign_levels([b for b in flat if b.type == "heading" and b not in title_blocks])
-    sections, stack, cur, out = [], [], None, []
+    sections, stack, cur, out, base = [], [], None, [], 0
     for b in merge_continuations(flat):
         if b.type == "heading" and b not in title_blocks:
             if b.hc == "runin":
-                b.level = min(stack[-1]["level"] + 1, 5) if stack else 1
+                # numbered ("1.1.") by its number, else one below the last full heading, so titles of one rank stay siblings
+                b.level = min(b.depth, 5) if b.kind == "num" else min(base + 1, 5)
+            else:
+                base = b.level
             while stack and stack[-1]["level"] >= b.level:
                 stack.pop()
             sec = {"id": f"s{len(sections) + 1}", "title": b.text, "level": b.level, "zone": b.zone,

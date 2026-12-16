@@ -916,7 +916,7 @@ def two_column_first_page(path, acronym_lead=False):
         x = 318 + pymupdf.get_text_length(lead, fontname="hebo", fontsize=9) + 3
         b.page.insert_text((318, y + 9), lead, fontsize=9, fontname="hebo")
         b.page.insert_text((x, y + 9), "We describe how the", fontsize=9, fontname="tiro")
-        b.page.insert_text((318, y + 20), "filings are read in practice and why it matters.", fontsize=9, fontname="tiro")
+        b.page.insert_text((318, y + 20), "plots are read in practice and why it matters.", fontsize=9, fontname="tiro")
         b.page.insert_text((318, y + 31), "A last line of this short opening paragraph follows.", fontsize=9, fontname="tiro")
         y += 50
     for k in range(3):
@@ -956,3 +956,290 @@ def test_numbered_headings_still_pass_the_sentence_break_test(line):
     blk = pdfparse.Blk([pdfparse.line_of(pymupdf.Rect(72, 100, 300, 112), line)], 1)
     blk.size, blk.bold, blk.text, blk.words = 11, 1.0, line, len(line.split())
     assert pdfparse.heading_candidate(blk, 9) == "strong"
+
+
+# --- roman and letter numbering --------------------------------------------
+
+def roman_paper(path, extra=()):
+    """Sections 'I.' to 'III.' with lettered subsections, in bold at body size and in italics; the
+    abstract comes first. `extra` is (after_heading, text, font) lines of plain extra material."""
+    b = Builder()
+    b.new_page()
+    b.text(72, 50, 468, "Counting Mussels With Few Plots", size=18, font="hebo", h=40)
+    y = b.para(72, 120, 468, "Abstract " + prose(4, 0))
+    plan = [("I. Introduction", "hebo"), ("II. Study Area", "hebo"), ("A. Sampling Design", "hebi"),
+            ("B. Count Method", "hebi"), ("III. Results", "hebo"), ("A. Counts per Site", "hebi")]
+    for title, font in plan:
+        y = b.para(72, y, 468, prose(2, len(title)))
+        b.text(72, y, 400, title, size=BODY, font=font, h=22)
+        y += 18
+        for after, text, f in extra:
+            if after == title:
+                b.text(72, y, 468, text, size=BODY, font=f, h=22)
+                y += 18
+    b.para(72, y, 468, prose(2, 3))
+    return b.save(path)
+
+
+def test_roman_sections_with_lettered_subsections_nest_letters_under_romans(tmp_path):
+    data = parse_pdf(roman_paper(tmp_path / "r.pdf"), tmp_path / "pkg", "r")
+    got = [(s["level"], s["title"], s["zone"]) for s in data["sections"]]
+    assert got == [(1, "I. Introduction", "body"), (1, "II. Study Area", "body"), (2, "A. Sampling Design", "body"),
+                   (2, "B. Count Method", "body"), (1, "III. Results", "body"), (2, "A. Counts per Site", "body")]
+    assert [s["parent"] for s in data["sections"]] == [None, None, "s2", "s2", None, "s5"]
+
+
+def test_a_numeral_or_letter_out_of_sequence_is_not_a_heading(tmp_path):
+    extra = [("II. Study Area", "E. Unrelated Capitalised Words", "hebi"), ("III. Results", "VII. Misplaced Numeral Line", "hebo")]
+    data = parse_pdf(roman_paper(tmp_path / "r.pdf", extra), tmp_path / "pkg", "r")
+    titles = [s["title"] for s in data["sections"]]
+    assert "E. Unrelated Capitalised Words" not in titles and "VII. Misplaced Numeral Line" not in titles
+    assert len(titles) == 6
+
+
+def test_sequence_kind_reads_a_bare_i_v_x_by_what_is_due():
+    seq = {"roman": 0, "letter": 0}
+    assert pdfparse.sequence_kind("I. Introduction", seq) == ("roman", 1)
+    assert pdfparse.sequence_kind("A. First", seq) == ("sub", 2)
+    assert pdfparse.sequence_kind("V. Late Numeral", seq) is None          # 5 is too far after 1
+    assert pdfparse.sequence_kind("II. Next", seq) == ("roman", 1) and seq["letter"] == 0
+    assert pdfparse.sequence_kind("B. Out Of Order After Reset", seq) == ("sub", 2)
+    for t in ("C. Third", "D. Fourth", "E. Fifth", "F. Sixth", "G. Seventh", "H. Eighth"):
+        assert pdfparse.sequence_kind(t, seq) == ("sub", 2)
+    assert pdfparse.sequence_kind("I. Letter Nine", seq) == ("sub", 2)      # the next letter is due, not roman I
+    assert pdfparse.sequence_kind("Hale, V. and Li", seq) is None
+
+
+def test_a_numbered_subheading_under_a_title_of_the_same_weight_starts_its_own_block():
+    a = pdfparse.line_of(pymupdf.Rect(72, 100, 250, 110), "III. Related Work")
+    b = pdfparse.line_of(pymupdf.Rect(72, 112, 250, 122), "A. Survey Methodology")
+    a.bold = b.bold = 1.0
+    a.size = b.size = 9.0
+    assert pdfparse.breaks(a, b, None, 72, 300)
+    wrapped = pdfparse.line_of(pymupdf.Rect(72, 112, 250, 122), "and Positioning")
+    wrapped.bold, wrapped.size = 1.0, 9.0
+    assert not pdfparse.breaks(a, wrapped, None, 72, 300)
+    words = pdfparse.line_of(pymupdf.Rect(72, 112, 250, 122), "A Survey of Methods")      # a wrapped title, not a lettered subsection
+    words.bold, words.size = 1.0, 9.0
+    assert not pdfparse.breaks(a, words, None, 72, 300)
+
+
+# --- run-in titles --------------------------------------------------------
+
+def runin_paper(path, items):
+    """A section '1 Introduction' whose paragraphs open with a run-in title. items are
+    (number, number_font, title, title_font, title_follows_period_in_body_font)."""
+    b = Builder()
+    b.new_page()
+    b.text(72, 50, 468, "Counting Mussels With Few Plots", size=18, font="hebo", h=40)
+    y = b.heading(72, 120, "Abstract")
+    y = b.para(72, y, 468, prose(4, 0))
+    y = b.heading(72, y + 6, "1 Introduction")
+    for number, nfont, title, tfont, plain_stop in items:
+        x = 72
+        if number and nfont == tfont:            # one run of text, as a typesetter writes "a) Title."
+            title, number = f"{number} {title}", ""
+        if number:
+            b.page.insert_text((x, y + 10), number, fontsize=BODY, fontname=nfont)
+            x += pymupdf.get_text_length(number + " ", fontname=nfont, fontsize=BODY)
+        b.page.insert_text((x, y + 10), title, fontsize=BODY, fontname=tfont)
+        x += pymupdf.get_text_length(title, fontname=tfont, fontsize=BODY)
+        if plain_stop:
+            b.page.insert_text((x, y + 10), ".", fontsize=BODY, fontname="tiro")
+            x += 3
+        b.page.insert_text((x + 4, y + 10), "We describe how the plots are read", fontsize=BODY, fontname="tiro")
+        y = b.para(72, y + 12, 468, "in practice and why it matters. " + prose(2, 3)) + 4
+    return b.save(path)
+
+
+def test_a_numbered_run_in_title_is_split_off_and_ranked_by_its_number(tmp_path):
+    items = [("1.1.", "tiro", "Study area.", "hebo", False), ("1.2.", "tiro", "Sampling design", "tiit", True),
+             ("Proof.", "tiit", "", "tiit", False)]
+    data = parse_pdf(runin_paper(tmp_path / "r.pdf", items), tmp_path / "pkg", "r")
+    got = [(s["level"], s["title"]) for s in data["sections"]]
+    assert got == [(1, "Abstract"), (1, "1 Introduction"), (2, "1.1. Study area"), (2, "1.2. Sampling design")]
+    assert all(not t.startswith("Proof") for _, t in got)
+    para = next(b for b in data["blocks"] if b["type"] == "paragraph" and b["text"].startswith("We describe how"))
+    assert "1.1." not in para["text"] and para["section"] == "s3"
+
+
+def test_run_in_titles_of_one_rank_are_siblings(tmp_path):
+    items = [("", "tiro", "First topic.", "hebo", False), ("", "tiro", "Second topic.", "hebo", False),
+             ("", "tiro", "Third topic.", "hebo", False)]
+    data = parse_pdf(runin_paper(tmp_path / "r.pdf", items), tmp_path / "pkg", "r")
+    assert [(s["level"], s["title"]) for s in data["sections"]][2:] == [(2, "First topic"), (2, "Second topic"), (2, "Third topic")]
+
+
+def test_lettered_italic_run_in_titles_count_only_in_sequence(tmp_path):
+    items = [("a)", "tiit", "Test firings.", "tiit", False), ("b)", "tiit", "Crack diagnosis.", "tiit", False),
+             ("e)", "tiit", "Out of sequence.", "tiit", False)]
+    data = parse_pdf(runin_paper(tmp_path / "r.pdf", items), tmp_path / "pkg", "r")
+    assert [s["title"] for s in data["sections"]][2:] == ["a) Test firings", "b) Crack diagnosis"]
+    assert any(b["text"].startswith("e) Out of sequence. We describe how") for b in data["blocks"])
+
+
+def test_a_number_set_apart_from_a_bold_title_still_gives_a_lead():
+    seg = lambda t, b=False, i=False: (t, b, i)
+    assert pdfparse.numbered_lead([seg("1.1."), seg(" ", True), seg("Study", True), seg(" ", True), seg("area.", True),
+                                   seg(" "), seg("Text follows")]) == "1.1. Study area."
+    assert pdfparse.numbered_lead([seg("1.1."), seg(" "), seg("Study area", False, True), seg(". Text")]) == "1.1. Study area."
+    assert pdfparse.numbered_lead([seg("1.1."), seg(" Plain words only")]) == ""
+    assert pdfparse.numbered_lead([seg("Table"), seg(" 1.", True), seg(" caption words")]) == ""
+
+
+def test_a_name_followed_by_a_citation_comma_is_not_a_run_in_title():
+    ln = pdfparse.line_of(pymupdf.Rect(72, 100, 400, 112), "Smith, Alex J., \u201cA title\u201d")
+    ln.lead = "Smith, Alex J."
+    blk = pdfparse.Blk([ln], 1)
+    assert blk.text.startswith(ln.lead) and pdfparse.split_runin(blk) is None
+
+
+# --- tables whose cells are wrapped prose ---------------------------------
+
+PROSE_ROWS = [("Alder reach", ["Divers searched each quadrat for", "thirty minutes before the", "counts were pooled."],
+               ["Counts fell with", "turbidity and were", "corrected by repeat passes."]),
+              ("Birch run", ["A second visit in late", "summer confirmed the", "early counts."],
+               ["Flow was low at both", "visits, so no", "correction was applied."]),
+              ("Cedar bend", ["Pools were searched with", "a mask and a hand", "net for each plot."],
+               ["Detection stayed high", "in every pool, with", "no repeat passes."]),
+              ("Elm pool", ["Riffles at this site were", "too shallow to dive, so", "wading counts were made."],
+               ["Wading counts were", "lower than dive counts", "in matched plots."])]
+
+
+def prose_table(path, row_rules=True):
+    """A table of three text columns whose cells wrap over three lines; the key is set once, on the first line."""
+    b = Builder()
+    page = b.new_page()
+    b.heading(72, 72, "1 Results")
+    b.text(72, 110, 468, "Table 1: Survey notes at four invented sites.", size=9, h=20)
+    x, y, widths, line = 72, 135, (90, 180, 180), 11
+    heads = ["Site", "Method", "Outcome"]
+    page.draw_line((x, y), (x + sum(widths), y), width=.8)
+    for i, h in enumerate(heads):
+        page.insert_text((x + sum(widths[:i]) + 3, y + 10), h, fontsize=9, fontname="hebo")
+    y += 16
+    page.draw_line((x, y), (x + sum(widths), y), width=.8)
+    for key, method, outcome in PROSE_ROWS:
+        page.insert_text((x + 3, y + 10), key, fontsize=9, fontname="helv")
+        for k, (m, o) in enumerate(zip(method, outcome)):
+            page.insert_text((x + widths[0] + 3, y + 10 + k * line), m, fontsize=9, fontname="helv")
+            page.insert_text((x + widths[0] + widths[1] + 3, y + 10 + k * line), o, fontsize=9, fontname="helv")
+        y += 3 * line + 6
+        if row_rules:
+            page.draw_line((x, y), (x + sum(widths), y), width=.5)
+    if not row_rules:
+        page.draw_line((x, y), (x + sum(widths), y), width=.8)
+    b.para(72, y + 20, 468, prose(3, 1))
+    return b.save(path)
+
+
+@pytest.mark.parametrize("row_rules", [True, False], ids=["rule between rows", "rules at top, head and foot only"])
+def test_a_row_of_wrapped_prose_cells_is_one_row_not_one_per_line(tmp_path, row_rules):
+    data = parse_pdf(prose_table(tmp_path / "t.pdf", row_rules), tmp_path / "pkg", "p")
+    table = next(b for b in data["blocks"] if b["type"] == "table")
+    rows = [l for l in table["text"].split("\n") if l.startswith("- ")]
+    assert len(rows) == len(PROSE_ROWS), rows
+    for line, (key, method, outcome) in zip(rows, PROSE_ROWS):
+        assert key in line and " ".join(method) in line and " ".join(outcome) in line
+
+
+def test_wrapped_prose_is_told_from_one_table_row_per_line():
+    prose_row = ["Glaze crawling", "Thick glaze is\napplied over a bisque\nor a once-fired body", "Shelf,\nwall\nrows"]
+    assert pdfparse.wrapped_prose(prose_row)
+    per_line = ["alder.py\nbirch.py\ncedar.py", "ash, frit\nslips, all\nkiln shelf wrapper", "52\n117\n28"]
+    assert not pdfparse.wrapped_prose(per_line)                 # a key on every line
+    numbers = ["Reeds", "12.4\n7.9\n21.3", "10\n6\n18"]
+    assert not pdfparse.wrapped_prose(numbers)                  # a label for rows of numbers
+
+
+def test_a_continuation_line_joins_the_row_above_but_a_number_row_does_not():
+    grid = [["Dim.", "Example"], ["Cone", "256 pots from one"], ["", "member shelf reported"],
+            ["Glaze", "slip fired within"], ["", "one week (K7)"]]
+    assert pdfparse.join_wrapped(grid) == [["Dim.", "Example"], ["Cone", "256 pots from one member shelf reported"],
+                                           ["Glaze", "slip fired within one week (K7)"]]
+    same_as_above = [["Group", "n"], ["Reeds", "12"], ["", "7"], ["Gravel", "3"]]
+    assert pdfparse.join_wrapped(same_as_above) == same_as_above
+    new_entry = [["Dim.", "Note"], ["Cone", "per member shelf"], ["", "Capitalised start, a new row"]]
+    assert pdfparse.join_wrapped(new_entry) == new_entry
+
+
+def test_a_table_of_words_has_a_one_row_header_and_a_number_still_ends_it():
+    words = [["Fault", "Effect"], ["Crawling", "Patchy surface"], ["Pinholing", "Rough spots in 4B zones"]]
+    assert pdfparse.table_text(words).split("\n") == ["- Fault = Crawling; Effect = Patchy surface",
+                                                      "- Fault = Pinholing; Effect = Rough spots in 4B zones"]
+    grouped = [["Site", "Counts", ""], ["", "Spring", "Summer"], ["Alder", "12", "9"], ["Birch", "7", "6"]]
+    assert pdfparse.table_text(grouped).split("\n")[0] == "- Site = Alder; Counts / Spring = 12; Counts / Summer = 9"
+
+
+# --- exponents in table cells ---------------------------------------------
+
+def exponent_table(path):
+    """A ruled table whose cells hold a power of ten, a squared unit and an asterisk mark on a number."""
+    b = Builder()
+    page = b.new_page()
+    b.heading(72, 72, "1 Results")
+    b.text(72, 110, 468, "Table 1: Rates at three invented sites.", size=9, h=20)
+    rows = [["Site", "Rate", "Area", "Count"], ["Alder", "3.1 x 10", "72", "88"], ["Birch", "4.2 x 10", "15", "12"],
+            ["Cedar", "5.0 x 10", "40", "31"]]
+    sups = {(1, 1): "25", (2, 1): "-14", (3, 1): "9", (1, 2): "2", (2, 3): "*", (3, 2): "2", (3, 3): "a"}
+    draw_table(page, 72, 135, rows)
+    for (r, c), sup in sups.items():
+        x = 72 + c * 90 + 4 + pymupdf.get_text_length(rows[r][c], fontname="helv", fontsize=9)
+        page.insert_text((x, 135 + (r + 1) * 18 - 5 - 4), sup, fontsize=6, fontname="helv")
+    b.para(72, 230, 468, prose(3, 1))
+    return b.save(path)
+
+
+def test_an_exponent_in_a_table_cell_keeps_its_caret_and_a_footnote_mark_does_not(tmp_path):
+    data = parse_pdf(exponent_table(tmp_path / "e.pdf"), tmp_path / "pkg", "e")
+    table = next(x for x in data["blocks"] if x["type"] == "table")
+    rows = table["text"].split("\n")
+    assert rows == ["- Site = Alder; Rate = 3.1 x 10^25; Area = 72^2; Count = 88",
+                    "- Site = Birch; Rate = 4.2 x 10^-14; Area = 15; Count = 12*",
+                    "- Site = Cedar; Rate = 5.0 x 10^9; Area = 40^2; Count = 31a"]
+
+
+def test_exponents_marks_only_digits_raised_after_a_base():
+    b = Builder()
+    page = b.new_page()
+    page.insert_text((72, 100), "12", fontsize=9, fontname="helv")
+    page.insert_text((72 + pymupdf.get_text_length("12", fontname="helv", fontsize=9), 96), "3", fontsize=6, fontname="helv")
+    page.insert_text((72, 130), "12", fontsize=9, fontname="helv")
+    page.insert_text((72 + pymupdf.get_text_length("12", fontname="helv", fontsize=9), 134), "3", fontsize=6, fontname="helv")   # lowered
+    page.insert_text((72, 160), "12", fontsize=9, fontname="helv")
+    page.insert_text((72 + pymupdf.get_text_length("12", fontname="helv", fontsize=9), 156), "a", fontsize=6, fontname="helv")  # a letter
+    assert [k for k, _ in pdfparse.exponents(page)] == ["23"]
+    assert pdfparse.mark_exponents("1223", [("23", None)]) == "122^3"
+
+
+def half_ruled_table(path):
+    """Ruled rows, but a vertical rule only after the first column: the ruled read sees two columns, the
+    words line up in four."""
+    b = Builder()
+    page = b.new_page()
+    b.heading(72, 72, "1 Results")
+    b.text(72, 110, 468, "Table 1: Counts at five invented sites.", size=9, h=20)
+    x, y, edges = 72, 135, (0, 90, 170, 250, 330)
+    rows = [["Site", "Spring", "Summer", "Autumn"]] + [[name, f"{10 + k}", f"{20 + k}", f"{30 + k}"] for k, name in enumerate(("Alder", "Birch", "Cedar", "Elm", "Fir"))]
+    for r, row in enumerate(rows):
+        page.draw_line((x, y + r * 18), (x + edges[-1], y + r * 18), width=.6)
+        for c, cell in enumerate(row):
+            page.insert_text((x + edges[c] + 4, y + r * 18 + 13), cell, fontsize=9, fontname="helv")
+    page.draw_line((x, y + len(rows) * 18), (x + edges[-1], y + len(rows) * 18), width=.6)
+    for xx in (0, 90, 330):
+        page.draw_line((x + xx, y), (x + xx, y + len(rows) * 18), width=.6)
+    b.para(72, y + len(rows) * 18 + 20, 468, prose(3, 1))
+    return b.save(path)
+
+
+def test_a_ruled_read_with_fewer_columns_than_the_word_read_does_not_stop_the_re_read(tmp_path):
+    data = parse_pdf(half_ruled_table(tmp_path / "h.pdf"), tmp_path / "pkg", "h")
+    table = next(b for b in data["blocks"] if b["type"] == "table")
+    assert table["text"].split("\n")[0] == "- Site = Alder; Spring = 10; Summer = 20; Autumn = 30"
+
+
+def test_a_header_cell_wrapped_onto_a_row_with_no_key_stays_in_the_header_of_a_table_of_words():
+    grid = [["Work", "Reference", "Fields"], ["", "answers", "checked"], ["Alpha", "Hand notes", "None"],
+            ["Beta", "Potters", "Cone and shelf"]]
+    assert pdfparse.table_text(grid).split("\n") == ["- Work = Alpha; Reference / answers = Hand notes; Fields / checked = None",
+                                                     "- Work = Beta; Reference / answers = Potters; Fields / checked = Cone and shelf"]
