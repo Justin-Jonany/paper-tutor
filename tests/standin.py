@@ -47,6 +47,10 @@ class StandIn:
     def go(self, model_file):
         (self.ctl / f"{model_file}.go").write_text("")
 
+    def release(self, model_file):
+        """Let an answer held by STAND_IN_ANSWER_HOLD finish."""
+        (self.ctl / f"{model_file}.release").write_text("")
+
     def pid(self, model_file):
         p = self.ctl / f"{model_file}.pid"
         return int(p.read_text()) if p.exists() and p.read_text().strip() else None

@@ -8,6 +8,8 @@ the model file, so a test decides per model without touching the command line:
     <model>.pid / <model>.args   written at start, so a test can find the process and see its flags
 
 Answers say which model wrote them. $STAND_IN_ANSWER_DELAY (seconds per word) makes answers slow to write.
+$STAND_IN_ANSWER_HOLD=N makes every answer stop after N words and wait (at most 60 s) until <model>.release exists,
+so a test decides when an answer ends instead of racing a clock.
 """
 import json
 import os
@@ -39,6 +41,14 @@ e = FakeEngine()
 e.port, e.model = port, model
 e.default_text = f"Answer from {model}. " + "More words follow in this answer. " * 12
 e.default_delay = float(os.environ.get("STAND_IN_ANSWER_DELAY") or 0)
+hold = os.environ.get("STAND_IN_ANSWER_HOLD")
+if hold:
+    class _Release:
+        def wait(self, timeout):
+            end = time.monotonic() + 60
+            while time.monotonic() < end and not (ctl / f"{model}.release").exists():
+                time.sleep(0.02)
+    e.default_pause_after, e.default_gate = int(hold), _Release()
 if mode in ("never", "gate") or mode.startswith("slow:"):
     e.health_status = 503
     start = time.monotonic()

@@ -557,7 +557,7 @@ def idle(app):
 
 
 def test_a_real_answer_in_progress_blocks_the_switch_and_a_switch_blocks_a_new_question(api, monkeypatch):
-    monkeypatch.setenv("STAND_IN_ANSWER_DELAY", "0.2")   # the stand-in writes slowly: about 15 s for an answer
+    monkeypatch.setenv("STAND_IN_ANSWER_HOLD", "3")   # the stand-in writes three words, then waits to be released
     api.rig.mode(F27, "gate")
     api.models.select("9b")
     wait_loaded(api.models, "9b")
@@ -569,9 +569,12 @@ def test_a_real_answer_in_progress_blocks_the_switch_and_a_switch_blocks_a_new_q
             pass   # the answer has begun
         s, d, _ = req(api, "POST", "/api/models/select", {"id": "27b"})
         assert s == 409 and d["code"] == "busy" and api.models.describe()["loaded"] == "9b"
+        api.rig.release(F9)
+        assert b'"type": "done"' in r.read()   # the answer runs to its end, however slowly the machine does it
     finally:
-        c.close()   # Stop: closing the stream ends the answer
-    assert wait_for(lambda: idle(api.app), 20)
+        r.close()
+        c.close()
+    assert wait_for(lambda: idle(api.app), 60)   # a safety net only: the answer has ended
     assert req(api, "POST", "/api/models/select", {"id": "27b"})[0] == 202
     # a question that arrives while the model is loading is answered at once, not left to wait
     s, d, _ = req(api, "POST", "/api/chat", {"chat_id": chat["id"], "parent_id": None, "message": "now?"})
