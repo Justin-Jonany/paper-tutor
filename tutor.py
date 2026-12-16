@@ -31,6 +31,7 @@ from pathlib import Path
 import chats
 import engine
 import library
+import papercache
 
 HERE = Path(__file__).parent
 
@@ -47,6 +48,7 @@ CFG = {
     "max_tool_calls": 4,
     "max_gen": 2048,
     "temperature": 0.2,
+    "paper_cache_bytes": 8 * 1000 ** 3,   # cap on the saved processed papers (disk; decimal GB as macOS shows disk); 0 turns it off
 }
 
 # Notes files are optional: a path listed here that does not exist is reported
@@ -192,6 +194,40 @@ def note_state(rel):
 def read_note(rel):
     st, text = note_state(rel)
     return text if st == "ok" else None
+
+
+# ---- saved processed papers (papercache.py) ---------------------------------
+_paper_cache = None
+
+
+def slot_post(path, payload):
+    try:
+        return engine_json(path, payload, timeout=300)
+    except (EngineError, ValueError) as e:
+        raise papercache.SlotError(str(e)) from e
+
+
+def paper_cache():
+    """The cache for the model manager in use, or None when the app does not own the engine (its save folder is then
+    unknown) or the cap is 0."""
+    global _paper_cache
+    if not MODELS.managed or CFG["paper_cache_bytes"] <= 0:
+        return None
+    if _paper_cache is None or _paper_cache.folder != MODELS.slot_dir or _paper_cache.cap != CFG["paper_cache_bytes"]:
+        # the tool definitions are rendered into the engine's prompt before the system text, so they are part of the key
+        _paper_cache = papercache.PaperCache(MODELS.slot_dir, CFG["paper_cache_bytes"], lambda: MODELS.state_identity(),
+                                             slot_post, extra=json.dumps(TOOLS, sort_keys=True))
+    return _paper_cache
+
+
+def paper_cache_status():
+    """For GET /api/models: whether saved paper states are on, and if not, why."""
+    c = paper_cache()
+    if c is not None:
+        return c.status()
+    why = ("off: the engine was started outside the app (--engine), so the folder it saves into is not known"
+           if not MODELS.managed else "off: the size cap is 0")
+    return {"enabled": False, "reason": why, "cap_bytes": CFG["paper_cache_bytes"], "files": 0, "bytes": 0, "problem": ""}
 
 
 # ---- fixed prompt -----------------------------------------------------------
@@ -900,7 +936,7 @@ def saved_turn(turn, user, answer, emit):
     the row as complete, partial (the reader went away) or error (the engine failed). `emit` sends to the page."""
     store, chat = chat_store(), turn["chat"]
     aid = answer["id"]
-    st = {"text": "", "tools": [], "context": {}, "flushed": 0.0, "ended": False, "cut": 0}
+    st = {"text": "", "tools": [], "context": {}, "flushed": 0.0, "ended": False, "cut": 0, "paper_cache": None}
     # The question lock is held, so no switch can change the model while this answer is written.
     model = MODELS.current()
 
@@ -912,6 +948,7 @@ def saved_turn(turn, user, answer, emit):
         store.finish(aid, status, st["text"],
                      {"tool_calls": st["tools"], "warnings": list(warnings), **extra, **({"model": model} if model else {}),
                       "context": {**{k: ctx[k] for k in ("fixed_tokens", "history_tokens", "kept_messages") if k in ctx},
+                                  **({"paper_cache": st["paper_cache"]} if st["paper_cache"] else {}),
                                   # what the search added, without the passage text: the chat shows only what was said
                                   **({"auto_search": [{k: p[k] for k in ("section", "score", "tokens")}
                                                       for p in ctx["auto_search"]["passages"]]}
@@ -933,8 +970,9 @@ def saved_turn(turn, user, answer, emit):
         elif kind == "tool_call":
             st["tools"].append({k: ev[k] for k in ("n", "name", "args", "result", "tokens", "cut")})
         elif kind == "context":
-            st["context"] = ev
+            st["context"], st["paper_cache"] = ev, ev.get("paper_cache")
         elif kind == "done":
+            st["paper_cache"] = ev.get("paper_cache") or st["paper_cache"]
             warnings = []
             if ev.get("unverified"):
                 warnings.append({"kind": "unverified_numbers", "items": ev["unverified"]})
@@ -1015,7 +1053,7 @@ def stream_completion(messages, tools, emit, overrides=None):
     if tools:
         body["tools"] = TOOLS
     conn, base = _engine_conn()
-    text, calls, finish, usage = [], {}, None, {}
+    text, calls, finish, usage, timings = [], {}, None, {}, {}
     try:
         try:
             conn.request("POST", base + "/v1/chat/completions", json.dumps(body),
@@ -1038,6 +1076,8 @@ def stream_completion(messages, tools, emit, overrides=None):
             ev = json.loads(data)
             if ev.get("usage"):
                 usage = ev["usage"]
+            if isinstance(ev.get("timings"), dict):
+                timings = ev["timings"]
             for ch in ev.get("choices", []):
                 d = ch.get("delta", {})
                 if d.get("content"):
@@ -1053,7 +1093,8 @@ def stream_completion(messages, tools, emit, overrides=None):
                     finish = ch["finish_reason"]
     finally:
         conn.close()   # closing mid-stream is how Stop cancels the engine's generation
-    return "".join(text), [calls[i] for i in sorted(calls)], finish, usage
+    # cache_n: how many leading tokens of the prompt the engine already held (llama-server's timings)
+    return "".join(text), [calls[i] for i in sorted(calls)], finish, {**usage, **({"cache_n": timings["cache_n"]} if "cache_n" in timings else {})}
 
 
 def chat_turn(payload, emit):
@@ -1121,7 +1162,11 @@ def chat_turn(payload, emit):
         i = end
     kept = hist[start:]
     hist_tokens = sum(sizes[start:])
-    emit({"type": "context", "paper": key, "items": items, "dropped": dropped,
+    # Restore the saved state of this paper for this model, if the engine does not hold it. Under the question lock
+    # (every caller holds it), so it never overlaps a generation.
+    pc = paper_cache()
+    use = pc.before(fixed_text) if pc else papercache.off(paper_cache_status()["reason"])
+    emit({"type": "context", "paper": key, "items": items, "dropped": dropped, "paper_cache": dict(use.info),
           "fixed_tokens": fixed_tokens, "fixed_limit": CFG["fixed_limit"], "ctx": ctx,
           "history_tokens": hist_tokens + q_tokens, "kept_messages": len(kept) + 1,
           "dropped_turns": dropped_turns,
@@ -1136,6 +1181,7 @@ def chat_turn(payload, emit):
     blocked = 0    # rounds in which the model asked for tools after the limit
     prompt_total = completion_total = engine_calls = 0
     gen_seconds, cap_hit = 0.0, False
+    first_cache_n = None
     while True:
         allow = n_calls < CFG["max_tool_calls"]
         t_call = time.monotonic()
@@ -1144,6 +1190,8 @@ def chat_turn(payload, emit):
         finally:
             gen_seconds += time.monotonic() - t_call
             engine_calls += 1
+        if engine_calls == 1:
+            first_cache_n = usage.get("cache_n")   # what the first request reused: the restored state, or the warm slot
         prompt_total += usage.get("prompt_tokens") or 0
         completion_total += usage.get("completion_tokens") or 0
         if not calls and "<tool_call>" in answer:
@@ -1215,8 +1263,12 @@ def chat_turn(payload, emit):
             emit({"type": "tool_call", "n": n_calls, "name": c["name"], "args": shown_args,
                   "result": result, "tokens": tok, "cut": cut})
             messages.append({"role": "tool", "tool_call_id": cid, "content": result})
+    # Saved before the page hears "done", while the question lock is still held: a save can never overlap another
+    # generation on the slot. The cost is the save time (0.3 s for the 9B's 700 MB) before the answer counts as ended.
+    if pc and use.key:
+        pc.after(use, first_cache_n, finish is not None)
     bad = unverified_numbers(answer, sources)
-    emit({"type": "done", "finish": finish, "unverified": bad,
+    emit({"type": "done", "finish": finish, "paper_cache": use.info, "unverified": bad,
           "prompt_tokens": usage.get("prompt_tokens"), "completion_tokens": usage.get("completion_tokens"),
           "tool_calls": n_calls, "truncated": finish == "length",
           "prompt_tokens_total": prompt_total, "completion_tokens_total": completion_total,
@@ -1383,7 +1435,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(404, {"error": "not found"})
             return self._send_file(*found)
         if path == "/api/models":
-            return self._send(200, MODELS.describe())
+            return self._send(200, {**MODELS.describe(), "paper_cache": paper_cache_status()})
         if path == "/api/health":
             settings = {k: CFG[k] for k in ("temperature", "max_gen", "max_tool_calls", "tool_cap")}
             try:
@@ -1820,6 +1872,9 @@ def main():
     ap.add_argument("--data-dir", default=str(CFG["data_dir"]))
     ap.add_argument("--ctx", type=int, default=None, help="context size of the models the app launches (each model's own if omitted)")
     ap.add_argument("--fixed-limit", type=int, default=CFG["fixed_limit"])
+    ap.add_argument("--paper-cache-gb", type=float, default=CFG["paper_cache_bytes"] / 1000 ** 3,
+                    help="cap, in GB of disk, on the saved processed papers in <data>/slots (least recently used removed "
+                    "first); 0 turns saving off. Off with --engine, whose save folder the app cannot know")
     ap.add_argument("--temperature", type=float, default=CFG["temperature"])
     ap.add_argument("--quiet", action="store_true")
     a = ap.parse_args()
@@ -1828,7 +1883,7 @@ def main():
                  "model would be loaded. Drop one of the two.")
     a.model = a.model or next(m["id"] for m in engine.REGISTRY if m.get("default"))
     CFG.update(context_dir=Path(a.context_dir), data_dir=Path(a.data_dir), fixed_limit=a.fixed_limit,
-               temperature=a.temperature)
+               temperature=a.temperature, paper_cache_bytes=int(a.paper_cache_gb * 1000 ** 3))
     if a.ctx:
         CFG["ctx"] = a.ctx
     global MODELS
