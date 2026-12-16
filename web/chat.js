@@ -146,6 +146,11 @@ function drawPanel() {
       html += `<h3 class="dropped">Oldest turns dropped to fit</h3><ul>` +
         x.dropped_turns.map((d) => `<li>${esc(d.role)}: &ldquo;${esc(d.preview)}&hellip;&rdquo; (${fmt(d.tokens)} tokens)</li>`).join("") + `</ul>`;
     }
+    if (x.auto_search?.passages?.length) {
+      html += `<h3>Found by the automatic search (${fmt(x.auto_search.tokens)} tokens)</h3><ul>` +
+        x.auto_search.passages.map((p) => `<li>${esc(p.section)} (${fmt(p.tokens)} tokens)</li>`).join("") +
+        `</ul><div class="mut">Added to your question for the model from sections that are not loaded; not part of what you wrote.</div>`;
+    }
     html += `<div class="mut">Conversation kept: ${x.kept_messages} message(s), ${fmt(x.history_tokens)} tokens.</div>`;
   } else {
     html += `<div class="mut">The size of the prompt is shown after the next question.</div>`;
