@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -16,10 +17,38 @@ FAKE_LLAMA = f"""#!{sys.executable}
 import sys
 sys.exit(1)   # start.sh must never run it: the app does
 """
+# Records its arguments, then either exits at once (no canned answers) or plays the app: it listens on --port and
+# answers GET /api/models with the next body of the list in $CANNED_MODELS (the last one again and again), and ends
+# 0.5 s after the last body was served, the way an app being stopped would.
 FAKE_UV = f"""#!{sys.executable}
-import json, sys
-open({{log!r}}, "w").write(json.dumps(sys.argv[1:]))
-sys.exit(1)
+import json, os, sys, threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
+args = sys.argv[1:]
+log = LOG
+open(log, "w").write(json.dumps(args))
+if not os.environ.get("CANNED_MODELS"):
+    sys.exit(1)
+seq = json.load(open(os.environ["CANNED_MODELS"]))
+served = [0]
+class H(BaseHTTPRequestHandler):
+    def do_GET(self):
+        last = False
+        if self.path == "/api/models":
+            body = json.dumps(seq[min(served[0], len(seq) - 1)]).encode()
+            served[0] += 1
+            open(log + ".served", "w").write(str(served[0]))
+            last = served[0] >= len(seq) and len(seq) > 1 or len(seq) == 1
+        else:
+            body = b"ok"
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+        if last and os.environ.get("CANNED_EXIT", "1") == "1":
+            threading.Timer(0.5, lambda: os._exit(0)).start()
+    def log_message(self, *a):
+        pass
+HTTPServer(("127.0.0.1", int(args[args.index("--port") + 1])), H).serve_forever()
 """
 
 
@@ -28,7 +57,7 @@ def rig(tmp_path):
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     uv_log = tmp_path / "uv.json"
-    for name, body in (("llama-server", FAKE_LLAMA), ("uv", FAKE_UV.replace("{log!r}", repr(str(uv_log))))):
+    for name, body in (("llama-server", FAKE_LLAMA), ("uv", FAKE_UV.replace("LOG", repr(str(uv_log))))):
         f = bin_dir / name
         f.write_text(body)
         f.chmod(0o755)
@@ -39,11 +68,27 @@ def rig(tmp_path):
 
     def run(*args, extra_env=None):
         uv_log.unlink(missing_ok=True)
+        Path(str(uv_log) + ".served").unlink(missing_ok=True)
         r = subprocess.run(["bash", str(START), "--no-open", *args], env={**env, **(extra_env or {})},
                            capture_output=True, text=True, timeout=60)
         return r, (json.loads(uv_log.read_text()) if uv_log.exists() else None)
     run.env = env
+
+    def canned(*bodies, **extra):
+        """The /api/models bodies the stand-in app serves, one per request."""
+        f = tmp_path / "canned.json"
+        f.write_text(json.dumps(list(bodies)))
+        return {"CANNED_MODELS": str(f), **extra}
+    run.canned = canned
+    run.served = lambda: int(Path(str(uv_log) + ".served").read_text())
     return run
+
+
+def models_body(loaded=None, loading=None, draft=False, vision=False, reason="", log=(), message="", note=""):
+    """What GET /api/models says, with the 27B as the model asked for."""
+    entry = {"id": "27b", "label": "Slower, better (27B)", "reason": reason, "log": list(log),
+             "features": {"draft": {"on": draft, "note": note}, "vision": {"on": vision, "note": ""}}}
+    return {"loaded": loaded, "loading": loading, "message": message, "models": [entry]}
 
 
 def flag(args, name):
@@ -111,3 +156,50 @@ def test_without_llama_server_on_the_path_it_says_how_to_get_it(rig, tmp_path):
 def test_help_lists_the_options():
     r = subprocess.run(["bash", str(START), "--help"], capture_output=True, text=True)
     assert r.returncode == 0 and "--no-mtp" in r.stdout and "--fixed-limit N" in r.stdout and "model menu" in r.stdout
+
+
+# ---- the context folder ---------------------------------------------------------------------
+def test_a_context_dir_that_does_not_exist_is_refused_before_anything_starts(rig, tmp_path):
+    r, uv = rig("--context-dir", str(tmp_path / "nowhere"))
+    assert r.returncode == 1 and "no such folder" in r.stderr and str(tmp_path / "nowhere") in r.stderr
+    assert uv is None, "uv was run although the context folder is missing"
+
+
+# ---- "ready" means the model is loaded ----------------------------------------------------------
+def test_ready_is_printed_only_after_the_model_is_loaded_and_says_what_was_loaded(rig):
+    env = rig.canned(models_body(loading="27b"), models_body(loading="27b"), models_body(loaded="27b", draft=True))
+    r, uv = rig("27b", extra_env=env)
+    assert r.returncode == 0, r.stderr
+    assert rig.served() == 3, "ready was printed before the app said the model had loaded"
+    assert "ready after" in r.stdout and "loaded: Slower, better (27B); draft model: on; pictures: off" in r.stdout
+    assert r.stdout.index("loaded: Slower") < r.stdout.index("ready after") and "WARNING" not in r.stdout
+
+
+def test_a_model_that_failed_to_load_gives_the_reason_and_the_log_and_exit_1(rig):
+    env = rig.canned(models_body(loading="27b"), models_body(reason="llama-server stopped with exit code 3 before it was ready",
+                                                              log=["error: failed to load model", "last line"]))
+    r, uv = rig("27b", extra_env=env)
+    assert r.returncode == 1 and "ready" not in r.stdout
+    assert "the 27b model is not loaded: llama-server stopped with exit code 3" in r.stderr
+    assert "    error: failed to load model" in r.stderr and "    last line" in r.stderr and "stopping" in r.stderr
+    assert "stopped what this script started" in r.stdout
+
+
+def test_a_model_the_app_refused_gives_the_apps_message(rig):
+    r, _ = rig("27b", extra_env=rig.canned(models_body(message="Slower, better (27B) needs about 20 GB. It would not fit.")))
+    assert r.returncode == 1 and "would not fit" in r.stderr and "ready" not in r.stdout
+
+
+def test_a_model_still_loading_at_the_time_limit_is_given_up_on(rig):
+    r, _ = rig("27b", extra_env=rig.canned(models_body(loading="27b"), CANNED_EXIT="0", READY_TIMEOUT="2"))
+    assert r.returncode == 1 and "still loading after" in r.stderr and "ready" not in r.stdout
+
+
+def test_a_draft_model_that_was_asked_for_but_is_off_is_said_plainly(rig):
+    note = "The draft model is not used, so answers will be slower: missing: /models/mtp.gguf"
+    r, _ = rig("27b", extra_env=rig.canned(models_body(loaded="27b", draft=False, vision=True, note=note)))
+    assert r.returncode == 0
+    assert "draft model: off" in r.stdout and "pictures: on" in r.stdout and "draft model: on" not in r.stdout
+    assert "WARNING: the draft model was asked for but is NOT used" in r.stdout and "missing: /models/mtp.gguf" in r.stdout
+    r, _ = rig("27b", "--no-mtp", extra_env=rig.canned(models_body(loaded="27b")))
+    assert "draft model: off" in r.stdout and "WARNING" not in r.stdout   # not asked for, nothing to warn about
