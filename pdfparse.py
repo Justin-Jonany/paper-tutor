@@ -283,6 +283,8 @@ def breaks(a, b, c, left, right):
         return True
     if b.y0 - a.y1 > 0.4 * size:
         return True
+    if a.bold >= .8 and b.bold >= .8 and a.x1 < right - 6 and NUMBERING.match(b.text):
+        return True                 # a numbered subheading set right under a section title in the same weight
     indent = b.x0 - left
     centred = abs(a.cx - b.cx) < 3
     if 6 <= indent <= 45 and not centred and (a.x1 < right - 6 or (c is not None and c.x0 < b.x0 - 5)):
@@ -376,6 +378,43 @@ def numbering_of(text):
     if m:
         return "letter", 1
     return None, 0
+
+
+ROMAN_VALUE = re.compile(r"^(X{0,3})(IX|IV|V?I{0,3})$")
+ROMAN_TOKEN = re.compile(r"^([IVX]{1,5}|[A-Z])\.\s+(?=[A-Z0-9])")
+
+
+def roman_value(tok):
+    """1 to 39 for a roman numeral, else None."""
+    m = ROMAN_VALUE.match(tok)
+    if not m or not tok:
+        return None
+    tens, ones = m.groups()
+    return 10 * len(tens) + {"": 0, "I": 1, "II": 2, "III": 3, "IV": 4, "V": 5, "VI": 6, "VII": 7, "VIII": 8, "IX": 9}[ones]
+
+
+def sequence_kind(text, seq):
+    """(kind, depth) of a heading that starts 'II.' or 'B.' when it fits the numbering seen so far
+    (seq: last roman value and last letter, advanced here), else None. A bare 'I.', 'V.' or 'X.'
+    is a roman numeral when the next roman is due and a letter when the next letter is due. A
+    letter under a roman section is a subsection ('sub'), not an appendix. The first numeral may
+    be the 2nd or 3rd, and one or two may be skipped, because the parser can miss a heading."""
+    m = ROMAN_TOKEN.match(text)
+    if not m:
+        return None
+    tok = m.group(1)
+    r = roman_value(tok)
+    letter = ord(tok) - 64 if len(tok) == 1 else 0
+    if letter and seq["roman"] and seq["letter"] and letter == seq["letter"] + 1:
+        seq["letter"] = letter
+        return "sub", 2
+    if r and (seq["roman"] < r <= seq["roman"] + 3 if seq["roman"] else r <= 3):
+        seq["roman"], seq["letter"] = r, 0
+        return "roman", 1
+    if letter and seq["roman"] and seq["letter"] < letter <= seq["letter"] + (2 if seq["letter"] else 3):
+        seq["letter"] = letter
+        return "sub", 2
+    return None
 
 
 def caption_of(b):
@@ -1193,6 +1232,7 @@ def assemble(pages, heights, body, metadata_title):
     flat = [b for p in pages for b in p]
     title_blocks = find_title(pages[0] if pages else [], heights[0], body)
     zone, numeric_seen, front = "front", False, True
+    seq = {"roman": 0, "letter": 0}              # last roman numeral and last letter heading, as numbers
     ends = None                                  # (page, y) of the block that ended the front matter
     for b in flat:
         if b in title_blocks:
@@ -1209,7 +1249,14 @@ def assemble(pages, heights, body, metadata_title):
                                           and accept_heading(b, front, zone, numeric_seen, body))
         if heading:
             b.kind, b.depth = numbering_of(b.text)
-            if b.kind == "letter" and not (numeric_seen or zone == "references") and b.type != "heading":
+            fit = None
+            if b.type != "heading" and not numeric_seen and zone not in ("appendix", "references"):
+                fit = sequence_kind(b.text, seq)
+            if fit:
+                b.kind, b.depth = fit
+            elif ROMAN_TOKEN.match(b.text) and b.kind in ("roman", "letter") and b.type != "heading" and not numeric_seen:
+                heading = False                  # a numeral or letter out of sequence: an initial, a list item
+            elif b.kind == "letter" and not (numeric_seen or zone == "references") and b.type != "heading":
                 heading = False                  # "A Study of ..." is a title, not appendix A
         if heading:
             b.type = "heading"

@@ -956,3 +956,66 @@ def test_numbered_headings_still_pass_the_sentence_break_test(line):
     blk = pdfparse.Blk([pdfparse.line_of(pymupdf.Rect(72, 100, 300, 112), line)], 1)
     blk.size, blk.bold, blk.text, blk.words = 11, 1.0, line, len(line.split())
     assert pdfparse.heading_candidate(blk, 9) == "strong"
+
+
+# --- roman and letter numbering --------------------------------------------
+
+def roman_paper(path, extra=()):
+    """Sections 'I.' to 'III.' with lettered subsections, in bold at body size and in italics; the
+    abstract comes first. `extra` is (after_heading, text, font) lines of plain extra material."""
+    b = Builder()
+    b.new_page()
+    b.text(72, 50, 468, "Counting Mussels With Few Plots", size=18, font="hebo", h=40)
+    y = b.para(72, 120, 468, "Abstract " + prose(4, 0))
+    plan = [("I. Introduction", "hebo"), ("II. Study Area", "hebo"), ("A. Sampling Design", "hebi"),
+            ("B. Detection Model", "hebi"), ("III. Results", "hebo"), ("A. Counts per Site", "hebi")]
+    for title, font in plan:
+        y = b.para(72, y, 468, prose(2, len(title)))
+        b.text(72, y, 400, title, size=BODY, font=font, h=22)
+        y += 18
+        for after, text, f in extra:
+            if after == title:
+                b.text(72, y, 468, text, size=BODY, font=f, h=22)
+                y += 18
+    b.para(72, y, 468, prose(2, 3))
+    return b.save(path)
+
+
+def test_roman_sections_with_lettered_subsections_nest_letters_under_romans(tmp_path):
+    data = parse_pdf(roman_paper(tmp_path / "r.pdf"), tmp_path / "pkg", "r")
+    got = [(s["level"], s["title"], s["zone"]) for s in data["sections"]]
+    assert got == [(1, "I. Introduction", "body"), (1, "II. Study Area", "body"), (2, "A. Sampling Design", "body"),
+                   (2, "B. Detection Model", "body"), (1, "III. Results", "body"), (2, "A. Counts per Site", "body")]
+    assert [s["parent"] for s in data["sections"]] == [None, None, "s2", "s2", None, "s5"]
+
+
+def test_a_numeral_or_letter_out_of_sequence_is_not_a_heading(tmp_path):
+    extra = [("II. Study Area", "E. Unrelated Capitalised Words", "hebi"), ("III. Results", "VII. Misplaced Numeral Line", "hebo")]
+    data = parse_pdf(roman_paper(tmp_path / "r.pdf", extra), tmp_path / "pkg", "r")
+    titles = [s["title"] for s in data["sections"]]
+    assert "E. Unrelated Capitalised Words" not in titles and "VII. Misplaced Numeral Line" not in titles
+    assert len(titles) == 6
+
+
+def test_sequence_kind_reads_a_bare_i_v_x_by_what_is_due():
+    seq = {"roman": 0, "letter": 0}
+    assert pdfparse.sequence_kind("I. Introduction", seq) == ("roman", 1)
+    assert pdfparse.sequence_kind("A. First", seq) == ("sub", 2)
+    assert pdfparse.sequence_kind("V. Late Numeral", seq) is None          # 5 is too far after 1
+    assert pdfparse.sequence_kind("II. Next", seq) == ("roman", 1) and seq["letter"] == 0
+    assert pdfparse.sequence_kind("B. Out Of Order After Reset", seq) == ("sub", 2)
+    for t in ("C. Third", "D. Fourth", "E. Fifth", "F. Sixth", "G. Seventh", "H. Eighth"):
+        assert pdfparse.sequence_kind(t, seq) == ("sub", 2)
+    assert pdfparse.sequence_kind("I. Letter Nine", seq) == ("sub", 2)      # the next letter is due, not roman I
+    assert pdfparse.sequence_kind("Zhong, V. and Li", seq) is None
+
+
+def test_a_numbered_subheading_under_a_title_of_the_same_weight_starts_its_own_block():
+    a = pdfparse.line_of(pymupdf.Rect(72, 100, 250, 110), "III. Related Work")
+    b = pdfparse.line_of(pymupdf.Rect(72, 112, 250, 122), "A. Survey Methodology")
+    a.bold = b.bold = 1.0
+    a.size = b.size = 9.0
+    assert pdfparse.breaks(a, b, None, 72, 300)
+    wrapped = pdfparse.line_of(pymupdf.Rect(72, 112, 250, 122), "and Positioning")
+    wrapped.bold, wrapped.size = 1.0, 9.0
+    assert not pdfparse.breaks(a, wrapped, None, 72, 300)
