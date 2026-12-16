@@ -173,3 +173,27 @@ def test_a_limit_on_two_runs_does_not_use_up_the_items_tries(arm):
     rc, recs = arm("ok", "--only", Q1)
     assert rc == 0 and len(arm.calls()) - before == 1
     assert [bool(r["error"]) for r in recs] == [True, True, False]
+
+
+def test_a_missing_cli_stops_the_run_and_costs_no_tries_or_calls(arm, tmp_path, capsys):
+    out = "missing"
+    cmd = "/nonexistent/claude -p"
+    args = ["--library", str(arm.lib), "--model-label", "fr", "--goldens", str(GOLDENS), "--out", str(tmp_path / out),
+            "--papers-dir", str(tmp_path / "no-pdfs"), "--only", f"{Q1},{Q2}"]
+    assert run_frontier.main(args + ["--claude-cmd", cmd]) == 3
+    err = capsys.readouterr().err
+    recs = common.read_jsonl(tmp_path / out / "results.jsonl")[0]
+    assert [r["error_kind"] for r in recs] == ["start"] and "could not be started" in err   # stopped at once
+    n = len(arm.calls())
+    stub = f"{sys.executable} {tmp_path / 'fake.py'} {tmp_path / 'calls.jsonl'} ok"
+    # --max-calls 2 would refuse the second item if the start error had been counted as calls
+    assert run_frontier.main(args + ["--claude-cmd", stub, "--max-calls", "2"]) == 0
+    assert len(arm.calls()) - n == 2
+
+
+def test_three_failed_calls_in_a_row_stop_the_run_and_leave_the_rest_untouched(arm):
+    rc, recs = arm("always_fail", "--only", f"{Q1},{Q2},{FU}")
+    assert rc == 3 and len(arm.calls()) == 3                  # Q1 twice, Q2 once
+    assert {r["id"] for r in recs} == {Q1, Q2}
+    rc, recs = arm("ok", "--only", f"{Q1},{Q2},{FU}")
+    assert rc == 1 and {r["id"] for r in recs if not r["error"]} == {Q2, FU}   # Q1 had its two tries

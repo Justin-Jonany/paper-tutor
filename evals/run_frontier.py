@@ -15,6 +15,8 @@ Results are appended to <out>/results.jsonl, one line per call, so evals/grade.p
 unchanged. A call that finished is never repeated; a failed one is retried once (on the spot), and a rerun retries
 an item only if it has failed once so far. --max-calls caps every call ever made for this label in the folder.
 A rate or usage limit stops the run (exit 3); rerun later and it resumes (a limit is not held against the item).
+A CLI that cannot be started stops the run at once (exit 3); --max-consecutive-errors failed calls in a row
+stop it too. Neither counts against an item's two tries or against --max-calls, so once the CLI is fixed a rerun works.
 Logs print item ids only, never question or answer text.
 """
 import argparse
@@ -136,6 +138,8 @@ def main(argv=None):
     ap.add_argument("--only", help="comma-separated item ids to run")
     ap.add_argument("--limit", type=int, help="run at most this many items")
     ap.add_argument("--max-calls", type=int, default=70, help="stop before the call that would pass this many for the label")
+    ap.add_argument("--max-consecutive-errors", type=int, default=3,
+                    help="stop after this many failed calls in a row (0 = never); a CLI that is logged out fails every call")
     ap.add_argument("--timeout", type=float, default=600)
     ap.add_argument("--papers-dir", default=str(run.REPO_ROOT / "papers"))
     ap.add_argument("--claude-cmd", help="replaces the CLI command (tests); the model flag is not added")
@@ -185,12 +189,12 @@ def main(argv=None):
     recs, bad = common.read_jsonl(results)
     mine = [r for r in recs if r.get("model_label") == a.model_label and r.get("condition") == a.condition]
     finished = {common.call_key(r) for r in mine if not r.get("error")}
+    # A limit says nothing about the item, and a start error never reached the CLI: neither uses up a try or the cap.
     failures = {}
     for r in mine:
-        # a limit says nothing about the item, so it does not use up one of its two tries
-        if r.get("error") and r.get("error_kind") != "limit":
+        if r.get("error") and r.get("error_kind") not in ("limit", "start"):
             failures[r["id"]] = failures.get(r["id"], 0) + 1
-    used = sum(r.get("engine_calls") or 1 for r in mine)
+    used = sum(r.get("engine_calls") or 1 for r in mine if r.get("error_kind") != "start")
     todo = [(it, rep) for it, rep in run.plan(items, a.condition, 1)
             if (a.model_label, a.condition, it["id"], rep) not in finished]
     print(f"{len(items) - len(todo)}/{len(items)} items already finished, {len(todo)} to run; {used} calls used of {a.max_calls}")
@@ -199,7 +203,7 @@ def main(argv=None):
 
     writer = common.JsonlAppender(results)
     ok_n = failed = 0
-    stopped = 0
+    stopped = streak = 0
     try:
         for i, (it, rep) in enumerate(todo, 1):
             for _ in range(max(0, 2 - failures.get(it["id"], 0))):
@@ -209,7 +213,8 @@ def main(argv=None):
                     break
                 started = run.now()
                 fields, ok, calls = answer_item(cmd, system, papers[it["paper"]], it, a.timeout)
-                used += calls
+                if fields["error_kind"] != "start":
+                    used += calls
                 fields["model_requested"] = a.model
                 writer.append({"runner_version": run.RUNNER_VERSION, "id": it["id"], "paper": it["paper"],
                                "split": a.split, "category": it["category"], "kind": it["kind"], "repeat": rep,
@@ -217,21 +222,32 @@ def main(argv=None):
                                "library_id": keys[it["paper"]], "arm": "frontier-no-tools", "started": started, **fields})
                 if ok:
                     ok_n += 1
+                    streak = 0
                     print(f"[{i}/{len(todo)}] {it['id']} ok {fields['wall_s']:.1f}s in {fields['prompt_tokens_total']} out {fields['completion_tokens_total']}", flush=True)
                     break
                 print(f"[{i}/{len(todo)}] {it['id']} ERROR ({fields['error_kind']})", flush=True)
+                if fields["error_kind"] == "start":
+                    print(f"stopping: the CLI could not be started ({fields['error'][:200]}); install it or fix --claude-cmd, "
+                          "then rerun", file=sys.stderr)
+                    stopped = 3
+                    break
                 if fields["error_kind"] == "limit":
+                    print("stopping: a rate or usage limit; rerun later to resume", file=sys.stderr)
                     stopped = 3
                     break
                 failures[it["id"]] = failures.get(it["id"], 0) + 1
+                streak += 1
+                if a.max_consecutive_errors and streak >= a.max_consecutive_errors:
+                    print(f"stopping: {streak} failed calls in a row; the CLI looks broken (logged out?). "
+                          "Failed items are retried on the next start.", file=sys.stderr)
+                    stopped = 3
+                    break
             else:
                 failed += 1
             if stopped:
                 break
     finally:
         writer.close()
-    if stopped == 3:
-        print("stopping: a rate or usage limit; rerun later to resume", file=sys.stderr)
     remaining = sum(1 for it, rep in run.plan(items, a.condition, 1)
                     if (a.model_label, a.condition, it["id"], rep) not in
                     {common.call_key(r) for r in common.read_jsonl(results)[0] if not r.get("error")})
