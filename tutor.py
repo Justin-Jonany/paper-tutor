@@ -1221,7 +1221,9 @@ def chat_turn(payload, emit):
           "tool_calls": n_calls, "truncated": finish == "length",
           "prompt_tokens_total": prompt_total, "completion_tokens_total": completion_total,
           "engine_calls": engine_calls, "gen_seconds": round(gen_seconds, 3), "cap_hit": cap_hit,
-          "auto_search_sections": [f["section"] for f in found]})
+          "auto_search_sections": [f["section"] for f in found],
+          # the question lock is held, so no switch has changed it since this answer began; the evals record it
+          "model": MODELS.current()})
     return answer
 
 

@@ -386,6 +386,60 @@ def test_a_done_event_without_the_newer_fields_is_recorded_as_missing(tutor_serv
     assert r["gen_seconds"] is None and r["cap_hit"] is False
 
 
+def test_each_answer_records_the_model_that_wrote_it(tutor_server, engine, tmp_path):
+    engine.script(*[responder()] * 20)
+    out = tmp_path / "r"
+    assert runner(tutor_server, out, "--no-pilot", "--only", f"{QS[0]},{FU}") == 0
+    recs = records(out)
+    assert {r["answer_model"]["id"] for r in recs} == {"external"}
+    assert all(t["model"]["id"] == "external" for r in recs for t in r["turns"])   # every turn of a follow-up too
+
+
+def switching_after(monkeypatch, n):
+    """From call n+1 on, the app's done events name another model, as if the picker had been used."""
+    real_chat, seen = run.chat_turn, []
+
+    def chat(url, key, messages, timeout, sampling=None):
+        t = real_chat(url, key, messages, timeout, sampling)
+        seen.append(1)
+        if len(seen) > n and t["done"]:
+            t["done"]["model"] = {"id": "27b", "label": "Slower, better (27B)"}
+        return t
+    monkeypatch.setattr(run, "chat_turn", chat)
+
+
+def test_a_model_switched_during_the_run_is_counted_and_warned_about_but_exits_0(tutor_server, engine, tmp_path, monkeypatch, capsys):
+    engine.script(*[responder()] * 20)
+    switching_after(monkeypatch, 1)
+    out = tmp_path / "r"
+    assert runner(tutor_server, out, "--no-pilot", "--only", ",".join(QS)) == 0
+    err = capsys.readouterr().err
+    assert "2 answers were written by another model than the run's: the model was switched during the run" in err
+    assert [r["answer_model"]["id"] for r in records(out)] == ["external", "27b", "27b"]
+
+
+def test_strict_model_makes_a_mixed_run_exit_non_zero_and_a_plain_run_does_not(tutor_server, engine, tmp_path, monkeypatch, capsys):
+    engine.script(*[responder()] * 20)
+    assert runner(tutor_server, tmp_path / "plain", "--no-pilot", "--strict-model", "--only", QS[0]) == 0
+    assert "another model" not in capsys.readouterr().err
+    switching_after(monkeypatch, 1)
+    assert runner(tutor_server, tmp_path / "mixed", "--no-pilot", "--strict-model", "--only", ",".join(QS)) == 3
+    assert "another model" in capsys.readouterr().err
+
+
+def test_records_and_apps_from_before_the_model_field_still_run(tutor_server, engine, tmp_path, monkeypatch, capsys):
+    real_chat = run.chat_turn
+
+    def chat(url, key, messages, timeout, sampling=None):
+        t = real_chat(url, key, messages, timeout, sampling)
+        t["done"].pop("model", None)
+        return t
+    monkeypatch.setattr(run, "chat_turn", chat)
+    engine.script(*[responder()] * 20)
+    assert runner(tutor_server, tmp_path / "r", "--no-pilot", "--strict-model", "--only", ",".join(QS)) == 0
+    assert all(r["answer_model"] is None for r in records(tmp_path / "r")) and "another model" not in capsys.readouterr().err
+
+
 def test_a_non_200_reply_still_has_a_total_time():
     class Busy(http.server.BaseHTTPRequestHandler):
         def do_POST(self):

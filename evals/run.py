@@ -19,8 +19,13 @@ A two-turn follow-up sends turn 1, then turn 2 with turn 1's real answer in the 
 One JSON line per finished call is appended to <out>/results.jsonl and fsynced. A call that
 finished (no error) is never repeated; a call with an error is retried on the next start.
 
+Each record also has "answer_model" ({id, label}, from the app's done event; absent from older apps) and each
+turn its own "model". The model that wrote the run's first answer is the run's model; at the end the runner counts
+the answers written by another one (the model was switched during the run) and warns. With --strict-model that is
+also exit code 3.
+
 Exit code: 0 all calls fine, 1 at least one call failed, 2 refused to start (bad arguments,
-held-out guard, no pilot, another runner on the same folder).
+held-out guard, no pilot, another runner on the same folder), 3 --strict-model and a mixed run.
 Logs print item ids only, never question or answer text.
 """
 import argparse
@@ -210,7 +215,7 @@ def failed_fields(kind, message, t0, key=None):
             "ttft_s": None, "total_s": None, "prompt_tokens": None, "completion_tokens": None, "finish": None,
             "prompt_tokens_total": None, "completion_tokens_total": None, "gen_seconds": None, "engine_calls": None,
             "truncated": None, "unverified": None, "cap_hit": False, "wall_s": time.monotonic() - t0, "turns": [],
-            "model": None, "library_id": key, "seed_sent": False, "temperature_sent": False, "temperature": None}, False
+            "model": None, "answer_model": None, "library_id": key, "seed_sent": False, "temperature_sent": False, "temperature": None}, False
 
 
 def run_call(tutor_url, keys, item, timeout, seed=None, temperature=None):
@@ -258,12 +263,12 @@ def run_call(tutor_url, keys, item, timeout, seed=None, temperature=None):
            # older apps send no cap_hit: fall back to the refusal text the model was shown
            "cap_hit": done["cap_hit"] if "cap_hit" in done else
            any(str(c.get("result") or "").startswith("NOT RUN: the limit") for c in last["tool_calls"]),
-           "model": health.get("model"), "seed_sent": "seed" in sampling,
+           "model": health.get("model"), "answer_model": done.get("model"), "seed_sent": "seed" in sampling,
            "temperature_sent": "temperature" in sampling,
            "temperature": sampling["temperature"] if "temperature" in sampling else health["temperature"],
            "wall_s": time.monotonic() - t0,
            "turns": [{"answer": t["answer"], "error": t["error"], "ttft_s": t["ttft_s"], "total_s": t["total_s"],
-                      "tool_calls": len(t["tool_calls"])} for t in turns]}
+                      "tool_calls": len(t["tool_calls"]), "model": (t["done"] or {}).get("model")} for t in turns]}
     return rec, not last["error"]
 
 
@@ -346,6 +351,9 @@ def main(argv=None):
     ap.add_argument("--only", help="comma-separated item ids to run")
     ap.add_argument("--limit", type=int, help="run at most this many calls")
     ap.add_argument("--timeout", type=float, default=900, help="seconds the stream may stay silent")
+    ap.add_argument("--strict-model", action="store_true",
+                    help="exit 3 when some answers were written by another model than the run's (the model menu was "
+                    "used during the run); without it the run only warns")
     ap.add_argument("--max-consecutive-errors", type=int, default=20,
                     help="stop after this many failed calls in a row (the app is probably down); 0 = never")
     a = ap.parse_args(argv)
@@ -458,7 +466,7 @@ def main(argv=None):
         print("papers: " + ", ".join(f"{k} -> {v}" for k, v in sorted(keys["library"].items())))
 
     writer = common.JsonlAppender(results)
-    failed, streak, walls = 0, 0, []
+    failed, streak, walls, mixed = 0, 0, [], 0
     try:
         for i, (it, rep) in enumerate(todo, 1):
             started = now()
@@ -470,6 +478,15 @@ def main(argv=None):
                                        "*_sent says which",
                    "started": started, **fields}
             writer.append(rec)
+            # The run's model is the one that wrote the first answer that names one.
+            for t in fields["turns"]:
+                if not t.get("model"):
+                    continue   # an older app names no model
+                if keys.get("run_model") is None:
+                    keys["run_model"] = t["model"]
+                if t["model"]["id"] != keys["run_model"]["id"]:
+                    mixed += 1
+                    break
             if ok:
                 streak = 0
                 walls.append(fields["wall_s"])
@@ -498,7 +515,12 @@ def main(argv=None):
         else:
             print("pilot not completed: a full run stays blocked until a pilot finishes without errors")
     print(f"done: {len(walls)} ok, {failed} failed")
-    return 1 if failed else 0
+    if mixed:
+        print(f"WARNING: {mixed} answers were written by another model than the run's: the model was switched "
+              "during the run", file=sys.stderr)
+    if failed:
+        return 1
+    return 3 if mixed and a.strict_model else 0
 
 
 if __name__ == "__main__":

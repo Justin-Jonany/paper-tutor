@@ -564,6 +564,19 @@ def test_each_answer_records_the_model_that_wrote_it_and_the_export_shows_it(api
     assert api.models.describe()["loaded"] == "27b"
 
 
+def test_a_stateless_answer_names_the_model_that_wrote_it_in_the_done_event(api):
+    def ask_stateless():
+        status, events = api.chat({"paper": PAPER_ID, "messages": [{"role": "user", "content": "What is the design?"}]})
+        assert status == 200
+        return of(events, "done")[0]["model"]
+    api.models.select("9b")
+    wait_loaded(api.models, "9b")
+    assert ask_stateless() == {"id": "9b", "label": "Fast (9B)"}
+    api.models.select("27b")
+    wait_loaded(api.models, "27b")
+    assert ask_stateless() == {"id": "27b", "label": "Slower, better (27B)"}
+
+
 # ---- the external engine -----------------------------------------------------------------
 def test_with_an_engine_that_is_already_running_the_picker_has_one_fixed_entry(tutor_server):
     d = ok_get(tutor_server, "/api/models")
