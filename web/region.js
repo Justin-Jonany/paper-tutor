@@ -65,6 +65,9 @@ export function initRegion({ onRegion, onProblem }) {
     // canvas small (it is capped in pixels) and stretches it, so a copy would be blurry. About twice the size on screen
     // is sharp enough to read, within the same caps as before.
     const cr = canvas.getBoundingClientRect();
+    // The page's place and scale are read now, with the corner above: both change if the reader scrolls or zooms
+    // while the crop renders, and the box sent to the server must be the area that was dragged.
+    const sc = view.viewport.scale, pr = d.el.getBoundingClientRect();
     const ox = x0 - cr.left, oy = y0 - cr.top, cw = x1 - x0, ch = y1 - y0;   // on-screen pixels, from the page's corner
     const f = Math.min(2, MAX_SIDE / Math.max(cw, ch), Math.sqrt(MAX_PIXELS / (cw * ch)));
     const out = document.createElement("canvas");
@@ -79,7 +82,6 @@ export function initRegion({ onRegion, onProblem }) {
     thumb.getContext("2d").drawImage(out, 0, 0, thumb.width, thumb.height);
     const blob = await new Promise((res) => out.toBlob(res, "image/png"));
     if (!blob) { onProblem("The region could not be cut out of the page."); return; }
-    const sc = view.viewport.scale, pr = d.el.getBoundingClientRect();
     // The rectangle in block units, as the blocks' bounding boxes are given.
     const boxUnits = [(x0 - pr.left) / sc, (y0 - pr.top) / sc, (x1 - pr.left) / sc, (y1 - pr.top) / sc].map((v) => Math.round(v * 10) / 10);
     onRegion({ paper, page, box: boxUnits, blob, thumb: thumb.toDataURL("image/png") });

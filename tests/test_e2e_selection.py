@@ -518,3 +518,31 @@ def test_escape_leaves_region_mode_and_a_stray_click_adds_nothing(page, sel_srv,
     expect(page.locator("#v-region")).to_have_attribute("aria-pressed", "false")
     expect(page.locator("#region-cap")).to_be_hidden()
     assert watched == []
+
+
+def test_a_region_keeps_the_dragged_area_when_the_page_is_scrolled_while_the_crop_is_drawn(page, sel_srv, engine, watched):
+    engine.script(say("Seen."))
+    open_pdf(page, sel_srv)
+    expect(page.locator("#v-region")).to_be_enabled()
+    page.evaluate("""() => {
+      const orig = HTMLCanvasElement.prototype.toBlob;
+      window.__held = [];
+      HTMLCanvasElement.prototype.toBlob = function (cb, type, q) { window.__held.push([this, cb, type, q]); };
+      window.__release = () => Promise.all(window.__held.splice(0).map(([c, cb, type, q]) =>
+        new Promise((done) => orig.call(c, (b) => { cb(b); setTimeout(done, 0); }, type, q))));
+    }""")
+    page.click("#v-region")
+    drag_region(page, 1, 60, 85, 360, 135)
+    page.wait_for_function("() => window.__held.length === 1")   # the crop is drawn; the page is waiting to encode it
+    before = page.evaluate("document.getElementById('vcontainer').scrollTop")
+    page.evaluate("document.getElementById('vcontainer').scrollTop += 60")
+    assert page.evaluate("document.getElementById('vcontainer').scrollTop") != before   # the page really moved
+    page.evaluate("window.__release()")
+    expect(page.locator("#q-chips .qchip.region")).to_have_count(1)
+    page.fill("#q", "what is here?")
+    page.press("#q", "Enter")
+    expect(page.locator(".msg.bot")).to_have_text("Seen.")
+    (a,) = chat_of(sel_srv)["messages"][0]["meta"]["attachments"]
+    x0, y0, x1, y1 = a["box"]
+    assert abs(x0 - 60) < 4 and abs(y0 - 85) < 4 and abs(x1 - 360) < 4 and abs(y1 - 135) < 4   # block units
+    assert watched == []
