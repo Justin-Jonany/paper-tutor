@@ -17,6 +17,7 @@ from a topic:
               ("A Title", "A.1 Title") once numbered sections have been seen,
               or any heading after the references; wherever it sits
 """
+import bisect
 import json
 import math
 import os
@@ -662,29 +663,71 @@ def exponents(page):
     across lines: the reader may put a raised run on a line of its own."""
     spans = [sp for blk in page.get_text("dict", flags=pymupdf.TEXT_MEDIABOX_CLIP)["blocks"] if blk["type"] == 0
              for ln in blk["lines"] for sp in ln["spans"] if sp["text"].strip()]
-    rows = {}
-    for sp in spans:
-        rows.setdefault(int(sp["origin"][1] // 4), []).append(sp)
+    # Every lookup is by x within the few 4-point bands a base can sit in, so the work grows with the
+    # spans that are really close, not with all the spans of a band.
+    bands = {}
+    for seq, sp in enumerate(spans):
+        bands.setdefault(int(sp["origin"][1] // 4), []).append((seq, sp))
+    by_end = {k: sorted(v, key=lambda t: t[1]["bbox"][2]) for k, v in bands.items()}
+    by_start = {k: sorted(v, key=lambda t: t[1]["bbox"][0]) for k, v in bands.items()}
+    ends = {k: [t[1]["bbox"][2] for t in v] for k, v in by_end.items()}
+    starts = {k: [t[1]["bbox"][0] for t in v] for k, v in by_start.items()}
+    widest = max((sp["size"] for sp in spans), default=0) * .3
+    LOOK = 64                                       # spans looked at per band: more stacked on one spot is not text
 
     def raised_on(sp, base, edge):
         return (sp["size"] <= .85 * base["size"] and base["origin"][1] - sp["origin"][1] >= .15 * base["size"]
                 and -1 <= sp["bbox"][0] - edge < .3 * base["size"]
                 and sp["bbox"][3] > base["bbox"][1] and sp["bbox"][1] < base["bbox"][3])
 
+    def base_of(sp, y):
+        """The span the piece sp is raised on: the one whose end is nearest to its start."""
+        best = None
+        for k in range(y, y + 6):
+            if k not in by_end:
+                continue
+            left = sp["bbox"][0]
+            at = bisect.bisect_right(ends[k], left + 1)
+            for seq, b in reversed(by_end[k][max(0, at - LOOK):at]):
+                if left - b["bbox"][2] >= widest:
+                    break
+                if b is not sp and raised_on(sp, b, b["bbox"][2]):
+                    key = (left - b["bbox"][2], k, seq)
+                    if best is None or key < best[0]:
+                        best = key, b
+        return best[1] if best else None
+
+    def next_piece(run, y, base, edge):
+        """The first span (by start) that is a raised digit piece on base, right after edge and not in the run."""
+        best = None
+        for k in range(y, y + 6):
+            if k not in by_start:
+                continue
+            at = bisect.bisect_left(starts[k], edge - 1)
+            for seq, n in by_start[k][at:at + LOOK]:
+                if n["bbox"][0] - edge >= .3 * base["size"]:
+                    break
+                if (best is None or (n["bbox"][0], k, seq) < best[0]) and raised_on(n, base, edge) \
+                        and EXPONENT_PIECE.match(n["text"].strip()) and not any(n is r for r in run):
+                    best = (n["bbox"][0], k, seq), n
+                    break
+        return best[1] if best else None
+
     out, used = [], set()
     for sp in sorted((sp for sp in spans if EXPONENT_PIECE.match(sp["text"].strip())), key=lambda sp: sp["bbox"][0]):
         if id(sp) in used:
             continue
         y = int(sp["origin"][1] // 4)
-        near = [b for k in range(y, y + 6) for b in rows.get(k, []) if b is not sp]
-        base = min((b for b in near if raised_on(sp, b, b["bbox"][2])), key=lambda b: sp["bbox"][0] - b["bbox"][2], default=None)
+        base = base_of(sp, y)
         if base is None:
             continue
         run, edge = [sp], sp["bbox"][2]
-        for nxt in sorted((n for n in near if n is not sp and n["bbox"][0] >= edge - 1), key=lambda n: n["bbox"][0]):
-            if raised_on(nxt, base, edge) and EXPONENT_PIECE.match(nxt["text"].strip()):
-                run.append(nxt)
-                edge = nxt["bbox"][2]
+        while len(run) < 4:                         # a longer run cannot be an exponent (sign and three digits)
+            nxt = next_piece(run, y, base, edge)
+            if nxt is None:
+                break
+            run.append(nxt)
+            edge = nxt["bbox"][2]
         text = "".join(r["text"] for r in run).strip()
         token = (base["text"].split() or [""])[-1]
         tail = token[-1:]
@@ -785,17 +828,27 @@ def physical_rows(page, cells, rect, turned, least=2, sups=()):
     rows, labels = [], []                            # data rows; (centre, text, 'above' or None) of each label
     gap = sorted(lines[b][0] - lines[a][0] for a, b in zip(data, data[1:]) if b == a + 1)
     pitch = gap[len(gap) // 2] if gap else None
+    is_data = set(data)
+    before_of, last = [], None                       # the nearest data line above and below each line, found once
+    for i in range(len(lines)):
+        before_of.append(last)
+        if i in is_data:
+            last = i
+    after_of, nxt = [None] * len(lines), None
+    for i in range(len(lines) - 1, -1, -1):
+        after_of[i] = nxt
+        if i in is_data:
+            nxt = i
     for i, (cy, cols) in enumerate(lines):
-        if i in data:
+        before, after = before_of[i], after_of[i]
+        if i in is_data:
             if sparse and first in cols:
                 labels.append((cy, cols.pop(first), None))
             rows.append((cy, cols))
-        elif len(cols) == 1 and first in cols and any(j < i for j in data) and any(j > i for j in data):
-            before = max(j for j in data if j < i)
-            after = min(j for j in data if j > i)
+        elif len(cols) == 1 and first in cols and before is not None and after is not None:
             on_grid = pitch is None or lines[after][0] - lines[before][0] >= 1.5 * pitch
             labels.append((cy, cols[first], "above" if on_grid else None))
-        elif len(cols) == 1 and first in cols and not any(j < i for j in data):
+        elif len(cols) == 1 and first in cols and before is None:
             labels.append((cy, cols[first], "above"))
         elif rows:                                   # the wrapped end of a cell of the row above
             c, text = next(iter(cols.items()))

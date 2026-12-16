@@ -1243,6 +1243,24 @@ def test_an_exponent_is_put_on_its_own_base_and_not_on_equal_digits_inside_anoth
     assert [r.split("; ")[1] for r in table["text"].split("\n")] == ["Rate = 1.05 x 10^5", "Rate = 2.10 x 10^3", "Rate = 3.30 x 10^7"]
 
 
+def test_exponents_stays_fast_on_a_page_with_twenty_thousand_spans():
+    """Digit spans of two sizes packed along one band: each one is a candidate raised piece, and a pass over
+    every span of the band for each candidate would take minutes."""
+    doc = pymupdf.open()
+    page = doc.new_page(width=600, height=800)
+    page.insert_font(fontname="helv")
+    ops, x = ["BT"], 10.0
+    for i in range(20000):
+        ops.append(f"/helv {4 if i % 2 else 5} Tf 1 0 0 1 {x % 580 + 5:.2f} {700 - (i % 3) * .5} Tm (7) Tj")
+        x += .13
+    page.clean_contents()
+    doc.update_stream(page.get_contents()[0], "\n".join(ops + ["ET"]).encode())
+    page = pymupdf.open("pdf", doc.tobytes())[0]
+    start = time.time()
+    pdfparse.exponents(page)
+    assert time.time() - start < 2
+
+
 def half_ruled_table(path):
     """Ruled rows, but a vertical rule only after the first column: the ruled read sees two columns, the
     words line up in four."""
