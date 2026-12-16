@@ -793,13 +793,15 @@ def side_labels(page, rect):
     return out
 
 
-def physical_rows(page, cells, rect, turned, least=2, sups=()):
+def physical_rows(page, cells, rect, turned, least=2, sups=(), keyed_above=False):
     """A table row the finder returned tall, cut into the rows it is typeset as: the words are
     grouped into lines by their vertical position across all the columns, so a label that spans
     several rows can neither join them nor be counted as one of them. cells are the column
     x-ranges, turned the rotated labels of the table. A line with text in one column only is
     a label (when it is the first column) or the wrapped end of a cell. Returns None unless
-    at least `least` lines hold text in two or more columns, i.e. unless the row really is several rows."""
+    at least `least` lines hold text in two or more columns, i.e. unless the row really is several rows.
+    keyed_above says the table row just above this one is a plain data row with a first cell, which is
+    then the first row of a group whose label is set on its first row."""
     words = [w for w in whole_words(page, rect, sups)
              if rect.y0 <= (w[1] + w[3]) / 2 <= rect.y1
              and not any(t.contains(pymupdf.Point((w[0] + w[2]) / 2, (w[1] + w[3]) / 2)) for _, t in turned)]
@@ -826,6 +828,7 @@ def physical_rows(page, cells, rect, turned, least=2, sups=()):
     sparse = (len(data) > 2 and sum(first in lines[i][1] for i in data) <= len(data) / 2
               and all(len(lines[i][1]) >= 2 for i in data))
     rows, labels = [], []                            # data rows; (centre, text, 'above' or None) of each label
+    inline = []                                      # (index of the data row, label) of a label set on a data line
     gap = sorted(lines[b][0] - lines[a][0] for a, b in zip(data, data[1:]) if b == a + 1)
     pitch = gap[len(gap) // 2] if gap else None
     is_data = set(data)
@@ -844,6 +847,7 @@ def physical_rows(page, cells, rect, turned, least=2, sups=()):
         if i in is_data:
             if sparse and first in cols:
                 labels.append((cy, cols.pop(first), None))
+                inline.append((len(rows), labels[-1]))
             rows.append((cy, cols))
         elif len(cols) == 1 and first in cols and before is not None and after is not None:
             on_grid = pitch is None or lines[after][0] - lines[before][0] >= 1.5 * pitch
@@ -857,10 +861,22 @@ def physical_rows(page, cells, rect, turned, least=2, sups=()):
     sides = [l for l in labels if l[2] is None]       # centred on the rows they name
     tops = [l for l in labels if l[2] == "above"]     # on a line of their own above their rows
     width = len(cells)
+    # Labels written on a data line are either at the top of their group's rows or centred on them.
+    # They are top-aligned when the first one is on the cut's first row (no row of its group above it),
+    # when the row above the cut is itself labelled in the first column (the same plain form: the label
+    # on the group's first row), or when the rows above the first label are more than half a group (a
+    # centred label has about as many rows above as below). Each then holds from its row down to the
+    # next label, and the rows before the first one belong to the group of the row above the cut.
+    # Otherwise the rows are named by the nearest label.
+    top_aligned = bool(inline) and len(inline) == len(sides) and (
+        inline[0][0] == 0 or keyed_above
+        or (len(inline) >= 2 and 2 * inline[0][0] > inline[1][0] - inline[0][0] + 2))
     out, current = [], None
-    for cy, cols in rows:
+    for n, (cy, cols) in enumerate(rows):
         label = ""
-        if sides:
+        if top_aligned:
+            label = next((l[1] for r, l in reversed(inline) if r <= n), "")
+        elif sides:
             label = min(sides, key=lambda l: abs(l[0] - cy))[1]
         elif any(l[0] <= cy for l in tops):
             label = max((l for l in tops if l[0] <= cy), key=lambda l: l[0])[1]
@@ -903,7 +919,9 @@ def tall_rows(page, tb, grid, sups=()):
     def cut(n, least):
         r = tb.rows[n]
         cells = [(c[0], c[2]) if c else spare[i] for i, c in enumerate(r.cells[:width])]
-        return physical_rows(page, cells, pymupdf.Rect(r.bbox), turned, least, sups)
+        above = grid[n - 1] if n and n - 1 not in tall else None
+        keyed = bool(above and (above[0] or "").strip() and any(is_number(c or "") for c in above[1:]))
+        return physical_rows(page, cells, pymupdf.Rect(r.bbox), turned, least, sups, keyed)
 
     found = {n: cut(n, 2) for n in tall}
     if any(isinstance(x, GroupRow) for rows in found.values() if rows for x in rows):
@@ -911,7 +929,16 @@ def tall_rows(page, tb, grid, sups=()):
             if not found[n]:
                 again = cut(n, 1)
                 found[n] = again if again and any(isinstance(x, GroupRow) for x in again) else None
-    return {n: rows for n, rows in found.items() if rows}
+    found = {n: rows for n, rows in found.items() if rows}
+    # A group label set on the first row of its group, when the finder put that row in a row of its own
+    # above the cut: the cut's rows before its first label belong to the same group, so that row becomes
+    # the start of the group and its label is no longer a key.
+    for n, rows in list(found.items()):
+        row = grid[n - 1] if n and n - 1 not in found else None
+        if (row and not isinstance(rows[0], GroupRow) and any(isinstance(x, GroupRow) for x in rows)
+                and (row[0] or "").strip() and any(is_number(c or "") for c in row[1:])):
+            found[n - 1] = [GroupRow([row[0].strip()]), [""] + list(row[1:])]
+    return found
 
 
 def join_wrapped(grid):

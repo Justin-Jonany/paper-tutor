@@ -404,8 +404,8 @@ def test_grouped_headers_are_joined_with_a_slash(tmp_path):
 def side_label_table(path, groups, how):
     """A table typeset with horizontal rules only (no ruled cells). Each (label, rows) group is
     set between two rules, its label written once: on a line of its own above its rows
-    ("above"), centred beside them ("centred"), turned 90 degrees beside them ("turned"), or
-    not at all ("none"). Each row holds a name and 3 + 2 + 3 numbers in three column groups."""
+    ("above"), centred beside them ("centred"), turned 90 degrees beside them ("turned"), on the
+    first row of the group ("top"), or not at all ("none"). Each row holds a name and 3 + 2 + 3 numbers in three column groups."""
     doc = pymupdf.open()
     page = doc.new_page(width=W, height=H)
     page.insert_text((72, 110), "Table 1: Counts by habitat.", fontsize=9, fontname="helv")
@@ -438,7 +438,9 @@ def side_label_table(path, groups, how):
                 put(x, y + step - 2, s)
             y += step
         mid = (top + y) / 2
-        if how == "centred":
+        if how == "top":
+            put(xs[0], top + step - 2, label)
+        elif how == "centred":
             put(xs[0], mid + 3, label)
         elif how == "turned":
             put(xs[0] + 8, mid + 15, label, rotate=90)
@@ -472,13 +474,55 @@ def expected_rows(groups, labelled=True):
 TWO_GROUPS = [("Reeds", ["Alder", "Birch", "Cedar", "Elm"]), ("Gravel", ["Fir", "Hazel", "Larch"])]
 
 
-@pytest.mark.parametrize("how", ["above", "centred", "turned"])
+@pytest.mark.parametrize("how", ["above", "centred", "turned", "top"])
 @pytest.mark.parametrize("groups", [TWO_GROUPS[:1], TWO_GROUPS], ids=["one group", "two groups"])
 def test_a_side_label_is_kept_as_a_group_and_does_not_merge_the_rows_it_spans(tmp_path, how, groups):
     data = parse_pdf(side_label_table(tmp_path / "t.pdf", groups, how), tmp_path / "pkg", "side")
     tables = [b for b in data["blocks"] if b["type"] == "table"]
     assert len(tables) == 1 and tables[0]["flags"] == []
     assert parsed_rows(tables[0]["text"]) == expected_rows(groups)
+
+
+def unruled_top_label_table(path, groups):
+    """One body with no rule between its groups; each group's label is written once, on the group's first row,
+    under a header that names the label column."""
+    doc = pymupdf.open()
+    page = doc.new_page(width=W, height=H)
+    page.insert_text((72, 110), "Table 1: Counts by habitat.", fontsize=9, fontname="helv")
+    xs, step, y = [72, 130, 240, 330, 420], 10.9, 140
+
+    def put(x, yy, s):
+        page.insert_text((x, yy), s, fontsize=9, fontname="helv")
+
+    page.draw_line((72, y), (500, y), width=0.8)
+    for x, s in zip(xs, ["Habitat", "Site", "A1 B1 C1", "A2 B2", "A3 B3 C3"]):
+        put(x, y + step, s)
+    y += step + 4
+    page.draw_line((72, y), (500, y), width=0.5)
+    y += 2
+    n = 0
+    for label, names in groups:
+        for i, name in enumerate(names):
+            n += 1
+            if i == 0:
+                put(xs[0], y + step - 2, label)
+            put(xs[1], y + step - 2, name)
+            for x, s in zip(xs[2:], [f"{n}.11 {n}.22 {n}.33", f"{n}.44 {n}.55", f"{n}.66 {n}.77 {n}.88"]):
+                put(x, y + step - 2, s)
+            y += step
+    y += 3
+    page.draw_line((72, y), (500, y), width=0.8)
+    page.insert_textbox(pymupdf.Rect(72, y + 30, 540, y + 120), prose(2, 3), fontsize=10, fontname="tiro")
+    doc.save(path)
+    doc.close()
+    return path
+
+
+def test_a_label_set_once_on_the_first_row_of_its_group_names_the_rows_below_it_not_the_next_group(tmp_path):
+    groups = [("Reeds", ["Alder", "Birch", "Cedar", "Elm"]), ("Gravel", ["Fir", "Hazel", "Larch", "Oak"])]
+    data = parse_pdf(unruled_top_label_table(tmp_path / "t.pdf", groups), tmp_path / "pkg", "top")
+    table = next(b for b in data["blocks"] if b["type"] == "table")
+    assert parsed_rows(table["text"]) == expected_rows(groups)
 
 
 def test_a_table_without_side_labels_has_one_row_per_line(tmp_path):
