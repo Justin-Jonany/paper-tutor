@@ -207,6 +207,44 @@ def test_tool_call_limit_per_question(app, engine):
     assert all(r.startswith("NOT RUN") for r in results[4:]) and not any(r.startswith("NOT RUN") for r in results[:4])
 
 
+def test_an_identical_repeated_call_is_not_run_again_and_the_turn_still_answers(app, engine, monkeypatch):
+    ran = []
+    real = app.run_tool
+    monkeypatch.setattr(app, "run_tool", lambda name, args, pid: ran.append((name, args)) or real(name, args, pid))
+    engine.script(call("get_table", number="1"),
+                  # the same call, spelled differently: another case, extra spacing, an empty option
+                  call("get_table", number=" 1 ", rows=""),
+                  call("search", query="Snorkel  COUNT"), call("search", query="snorkel count"),
+                  say("Quadrat has 2.7% error [Table 1]."))
+    events = run_turn(app, ask("What is the error?"))
+    results = [t["result"] for t in ev(events, "tool_call")]
+    assert len(results) == 4 and len(ran) == 2   # two calls ran, two repeats did not
+    assert results[1] == results[3] == app.REPEATED and "already made" in results[1] and "different arguments" in results[1]
+    assert results[0].startswith("[2608.26762") and "Snorkel" in results[2]
+    done = ev(events, "done")[0]
+    assert done["tool_calls"] == 4 and ev(events, "token")   # repeats count toward the cap; the answer still came
+    assert "".join(t["text"] for t in ev(events, "token")).endswith("[Table 1].")
+    follow = engine.chat_requests()[-1]["body"]["messages"]
+    assert [m["content"] for m in follow if m["role"] == "tool"][-1] == app.REPEATED
+
+
+def test_a_different_argument_is_a_new_call(app, engine):
+    engine.script(call("get_table", number="1"), call("get_table", number="2"), call("search", query="a", scope="notes"),
+                  call("search", query="a", scope="papers"), say("ok"))
+    results = [t["result"] for t in ev(run_turn(app, ask("compare")), "tool_call")]
+    assert app.REPEATED not in results and len(results) == 4
+
+
+def test_repeats_use_up_the_cap_and_the_turn_ends_with_an_answer(app, engine):
+    # Six identical calls in a row, the model never stopping: the cap closes the tools and the loop ends.
+    engine.script(*[call("get_table", number="1") for _ in range(6)])
+    events = run_turn(app, ask("again and again"))
+    done = ev(events, "done")
+    assert done and not ev(events, "error") and done[0]["cap_hit"] is True
+    assert [t["result"] for t in ev(events, "tool_call")][1:4] == [app.REPEATED] * 3
+    assert len(engine.chat_requests()) == 6 and "kept asking for tools" in ev(events, "replace")[-1]["text"]
+
+
 def test_no_tools_offered_after_the_limit(app, engine):
     four = calls(*[("search", {"query": f"mussel {i}"}) for i in range(4)])
     engine.script(four, say("done"))

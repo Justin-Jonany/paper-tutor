@@ -591,6 +591,20 @@ def tool_get_table(args, default_pid):
     return "\n\n".join(out)
 
 
+def call_key(name, args):
+    """What makes two tool calls the same call: the tool and its arguments, with case, spacing, empty values
+    and numbers written as text ('2' and 2) ignored, since a model rewrites those and expects a new result."""
+    def norm(v):
+        if isinstance(v, str):
+            return " ".join(v.split()).casefold()
+        return str(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else v
+    return name, json.dumps({k: norm(v) for k, v in args.items() if v not in (None, "")}, sort_keys=True)
+
+
+REPEATED = ("This exact call was already made in this turn and its result is above. Try different arguments, "
+            "another tool, or answer with what you have.")
+
+
 def run_tool(name, args, pid):
     try:
         if name == "search":
@@ -1002,6 +1016,8 @@ def chat_turn(payload, emit):
                [{"role": "user", "content": question["content"]}]
     sources = [fixed_text] + extra + [m["content"] for m in msgs if m["role"] == "user"]
     n_calls, answer, usage, finish = 0, "", {}, None
+    made = set()   # (tool, arguments) of the calls run in this turn
+    blocked = 0    # rounds in which the model asked for tools after the limit
     prompt_total = completion_total = engine_calls = 0
     gen_seconds, cap_hit = 0.0, False
     while True:
@@ -1026,6 +1042,14 @@ def chat_turn(payload, emit):
                 emit({"type": "replace", "text": answer})
         if not calls:
             break
+        if not allow:
+            blocked += 1
+            if blocked > 1:   # no tools were offered, twice: stop here with what the model wrote, so the turn always ends
+                cap_hit = True
+                answer = answer or ("[The model kept asking for tools after the tool-call limit "
+                                    "and gave no answer. Ask again.]")
+                emit({"type": "replace", "text": answer})
+                break
         messages.append({"role": "assistant", "content": answer,
                          "tool_calls": [{"id": c["id"] or f"call_{n_calls}_{i}", "type": "function",
                                          "function": {"name": c["name"], "arguments": c["args"] or "{}"}}
@@ -1045,7 +1069,10 @@ def chat_turn(payload, emit):
                     args = None
                 if not isinstance(args, dict):
                     result, tok, cut = "tool arguments were not valid JSON; call again.", 0, False
+                elif call_key(c["name"], args) in made:
+                    result, tok, cut = REPEATED, 0, False   # a rerun would give the same text again
                 else:
+                    made.add(call_key(c["name"], args))
                     result, tok, cut = capped(run_tool(c["name"], args, key))
                 n_calls += 1
             # Never let one result overflow the context: shrink it to what fits.
