@@ -1114,6 +1114,30 @@ def test_run_in_titles_of_one_rank_are_siblings(tmp_path):
     assert [(s["level"], s["title"]) for s in data["sections"]][2:] == [(2, "First topic"), (2, "Second topic"), (2, "Third topic")]
 
 
+@pytest.mark.parametrize("number_font", ["tiro", "hebo"])
+def test_a_numbered_list_of_bold_terms_in_the_body_is_not_split_into_headings(tmp_path, number_font):
+    b = Builder()
+    b.new_page()
+    b.text(72, 50, 468, "Counting Mussels With Few Plots", size=18, font="hebo", h=40)
+    y = b.heading(72, 120, "Abstract")
+    y = b.para(72, y, 468, prose(4, 0))
+    y = b.heading(72, y + 6, "1 Introduction")
+    y = b.para(72, y, 468, "Our contributions are the following. " + prose(1, 2))
+    for i, term in enumerate(["Fixed plots:", "Repeat passes:", "Open data:"], 1):
+        x = 72
+        b.page.insert_text((x, y + 10), f"{i})", fontsize=BODY, fontname=number_font)
+        x += pymupdf.get_text_length(f"{i}) ", fontname=number_font, fontsize=BODY)
+        b.page.insert_text((x, y + 10), term, fontsize=BODY, fontname="hebo")
+        x += pymupdf.get_text_length(term + " ", fontname="hebo", fontsize=BODY)
+        b.page.insert_text((x, y + 10), "we describe how the plots are read", fontsize=BODY, fontname="tiro")
+        y = b.para(72, y + 12, 468, "in practice and why it matters. " + prose(1, 3)) + 4
+    y = b.heading(72, y + 6, "2 Methods")
+    b.para(72, y, 468, prose(3, 1))
+    data = parse_pdf(b.save(tmp_path / "l.pdf"), tmp_path / "pkg", "l")
+    assert [s["title"] for s in data["sections"]] == ["Abstract", "1 Introduction", "2 Methods"]
+    assert any(blk["text"].startswith("1) Fixed plots: we describe") for blk in data["blocks"])
+
+
 def test_lettered_italic_run_in_titles_count_only_in_sequence(tmp_path):
     items = [("a)", "tiit", "Test firings.", "tiit", False), ("b)", "tiit", "Crack diagnosis.", "tiit", False),
              ("e)", "tiit", "Out of sequence.", "tiit", False)]
