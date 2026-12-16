@@ -366,14 +366,14 @@ def test_a_llama_server_this_app_did_not_start_survives_a_switch_and_the_end_of_
 
 # ---- memory ---------------------------------------------------------------------------
 def test_a_model_that_does_not_fit_is_refused_with_the_numbers(rig, make):
-    m = make(memory=lambda: 6 * engine.GB)   # 4 GB kept free: 2 GB usable, the 9B needs about 2.5
+    m = make(memory=lambda: 6 * engine.GB)   # 4 GB kept free: 2 GB usable, the 9B needs about 2.3
     e = entry(m, "9b")
     assert e["memory"]["status"] == "too_big"
     with pytest.raises(engine.Refused) as r:
         m.select("9b")
     msg = str(r.value)
     assert r.value.status == 409 and r.value.code == "memory"
-    assert "2.5 GB" in msg and "6.0 GB" in msg and "4.0 GB" in msg and "2.0 GB can be used" in msg and "would not fit" in msg
+    assert "2.3 GB" in msg and "6.0 GB" in msg and "4.0 GB" in msg and "2.0 GB can be used" in msg and "would not fit" in msg
     assert rig.pid(F9) is None and m.describe()["loaded"] is None
     assert m.describe()["message"] == msg   # with nothing loaded, this is why
 
@@ -390,8 +390,14 @@ def test_a_refused_switch_leaves_the_loaded_model_running(rig, make):
     assert m.describe()["message"] == ""
 
 
+def test_memory_figures_are_in_the_gb_macos_shows(rig, make):
+    m = make(memory=lambda: 24 * 1024 ** 3, reserve=20 * 1024 ** 3)   # a 24 GB Mac
+    msg = entry(m, "9b")["memory"]["message"]
+    assert "this machine has 24.0 GB" in msg and "20.0 GB stay free" in msg and "4.0 GB can be used" in msg
+
+
 def test_a_model_that_fits_with_little_to_spare_loads_and_warns(rig, make):
-    m = make(memory=lambda: 8 * engine.GB)   # 4 GB usable, the 9B needs about 2.5: 1.5 GB to spare
+    m = make(memory=lambda: 7 * engine.GB)   # 3 GB usable, the 9B needs about 2.3: 0.7 GB to spare
     assert entry(m, "9b")["memory"]["status"] == "tight" and entry(m, "27b")["memory"]["status"] == "too_big"
     m.select("9b")
     wait_loaded(m, "9b")

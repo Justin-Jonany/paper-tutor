@@ -16,7 +16,7 @@ import threading
 import time
 from pathlib import Path
 
-GB = 10 ** 9
+GB = 1024 ** 3     # a "GB" of memory as macOS shows it, so a 24 GB Mac reads as 24 here too (memory figures only)
 RESERVE = 4 * GB   # memory kept for the system and the rest of the app
 TIGHT = 2 * GB     # a model that fits with less than this to spare loads with a warning
 
