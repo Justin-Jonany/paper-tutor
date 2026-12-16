@@ -91,6 +91,10 @@
   <section id="chat" aria-label="Chat">
     <div class="chat-head">
       <span id="chat-title" class="mut"></span>
+      <div id="model-pick">
+        <button id="model-btn" type="button" aria-haspopup="true" aria-expanded="false" title="The model that writes the answers">Model: checking</button>
+        <div id="model-menu" role="menu" aria-label="Models" hidden></div>
+      </div>
       <span class="tabs">
         <button id="tab-chat" type="button" aria-pressed="true">Chat</button>
         <button id="tab-ctx" type="button" aria-pressed="false" title="What the model sees">Context</button>
@@ -99,6 +103,7 @@
       <button id="export" type="button" disabled title="Download this chat as a Markdown file">Export</button>
       <button id="stop" type="button" disabled>Stop</button>
     </div>
+    <div id="model-note" class="reason" role="status" hidden></div>
     <div class="logwrap">
       <div id="log"></div>
       <button id="jump" type="button" hidden>Jump to latest</button>

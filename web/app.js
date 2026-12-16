@@ -9,6 +9,7 @@ import { highlights } from "./highlights.js";
 import { chat, initChat } from "./chat.js";
 import { initSidebar, showSideTab } from "./sidebar.js";
 import { initChatList } from "./chatlist.js";
+import { initModels } from "./models.js";
 
 let openId = null, first = true;
 
@@ -60,6 +61,7 @@ for (const ev of ["dragover", "drop"]) window.addEventListener(ev, (e) => { if (
 initLayout();
 initSidebar();
 initChat();
+initModels();
 initChatList();
 highlights.init();
 initSelection({
@@ -74,7 +76,8 @@ library.refresh();
 async function health() {
   try {
     const h = await (await fetch("/api/health")).json();
-    $("engine").textContent = h.engine === "ok" ? `engine ${h.url} ok, context ${fmt(h.ctx)}` : `engine DOWN (${h.url})`;
+    $("engine").textContent = h.engine === "ok" ? `engine ${h.url} ok, context ${fmt(h.ctx)}`
+      : h.loading ? `engine starting (${h.url})` : `engine DOWN (${h.url})`;
     // One plain line when the saved chats are not as the reader left them.
     const c = h.chats, note = $("health-note");
     note.textContent = !c ? "" : !c.ok ? `Saved chats are unavailable: ${c.error}`

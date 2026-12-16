@@ -4,6 +4,7 @@
 import { $, esc, fmt, h } from "./util.js";
 import { api, ApiError, q as enc } from "./api.js";
 import { initComposer } from "./composer.js";
+import { models } from "./models.js";
 
 const log = $("log"), panel = $("panel"), jump = $("jump");
 const EMPTY_PANEL = `<h2>What the model sees</h2><div class="mut">Ask a question to load the context.</div>`;
@@ -92,7 +93,7 @@ function adopt(view) {
 }
 function applyStream(m, s) {
   m.content = s.acc; m.status = s.status;
-  m.meta = { ...m.meta, tool_calls: s.tools, warnings: s.warnings, ...(s.error ? { error: s.error } : {}) };
+  m.meta = { ...m.meta, tool_calls: s.tools, warnings: s.warnings, ...(s.error ? { error: s.error } : {}), ...(s.model ? { model: s.model } : {}) };
 }
 
 // ---- following the bottom ---------------------------------------------------------
@@ -189,7 +190,10 @@ function controls() {
   }
   $("q").disabled = off;
   $("q").placeholder = off ? reason : "Ask about the paper. Enter sends, Shift+Enter adds a line.";
-  $("send").disabled = off || !!busy;
+  // Typing stays possible while a model loads; only sending waits.
+  const noModel = off || other ? "" : models.blockReason();
+  if (noModel) reason = noModel;
+  $("send").disabled = off || !!busy || !!noModel;
   $("stop").disabled = !busy || !!busy.stopping;
   $("chat-reason").textContent = reason;
   $("chat-reason").hidden = !reason;
@@ -254,6 +258,8 @@ function drawState(m) {
     if (w.kind === "history_trimmed") kids.push(h("div", { class: "msg note", text: `The model no longer sees the ${w.dropped_turns} oldest message(s): the context is full. Details are in the panel.` }));
     else if (w.kind === "notes_missing") kids.push(h("div", { class: "msg note", text: "Some notes files are MISSING or unreadable and were not loaded. See the panel." }));
   }
+  if (m.role === "assistant" && m.meta?.model?.label)
+    kids.push(h("span", { class: "mmodel", title: "The model that wrote this answer", text: m.meta.model.label }));
   kids.push(...actions(m));
   r.state.replaceChildren(...kids);
   r.row.dataset.status = m.status;
@@ -471,7 +477,7 @@ function route(s, ev) {
   let paint = false;
   switch (ev.type) {
     case "saved":
-      s.id = ev.message_id; streams.set(s.id, s);
+      s.id = ev.message_id; s.model = ev.model || null; streams.set(s.id, s);
       if (here) {
         const parent = ev.user_message ? ev.user_message.parent_id : ev.assistant_message.parent_id;
         const at = parent ? S.cur.messages.findIndex((x) => x.id === parent) : -1;
@@ -547,6 +553,7 @@ async function run(c, body) {
   } catch (e) {
     if (e.name === "AbortError") s.stopped = true;
     else if (e instanceof ApiError) {
+      if (e.status === 503) models.refresh();   // no model, or one still loading: the picker shows which
       flash(e.status === 409 ? (/another question/.test(e.message)
         ? "Another answer is being written (maybe in another window). Wait for it, then ask again." : e.message) : e.message);
     } else { console.error("chat stream:", e); lost = true; }
@@ -623,7 +630,7 @@ async function regenerate(m) {
 }
 
 async function submit() {
-  if (!$("q").value.trim() || busy) return;
+  if (!$("q").value.trim() || busy || models.blockReason()) return;
   if (!S.libLoaded) { S.pending = true; $("chat-reason").textContent = "The library is still loading; your question is sent as soon as it has."; $("chat-reason").hidden = false; return; }
   if (!S.paper || $("q").disabled) return;
   const paperId = S.paper.id;
@@ -733,5 +740,6 @@ export function initChat() {
   $("tab-chat").addEventListener("click", () => showTab("chat"));
   $("tab-ctx").addEventListener("click", () => showTab("ctx"));
   panel.innerHTML = EMPTY_PANEL;
+  models.onChange(controls);
   controls();
 }

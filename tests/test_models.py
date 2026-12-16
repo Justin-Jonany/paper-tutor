@@ -553,16 +553,27 @@ def post(t, body, headers=None):
 # ---- the app as a process: exit and other programs ------------------------------------------
 @pytest.fixture
 def app_proc(start_tutor, rig, tmp_path, data_dir):
-    """Starts the app as a process that launches the stand-in itself; returns (tutor, llama port)."""
+    """Starts the app as a process that launches the stand-in itself; returns (tutor, llama port). Each is stopped at
+    the end of the test, which also ends its stand-in."""
     import shutil
     shutil.copytree(data_dir, tmp_path / "appdata")
     port = free_port()
+    started = []
 
     def start(model="9b", *extra, env=None, llama_port=None):
         t = start_tutor("--llama-port", str(llama_port or port), "--models-dir", str(rig.models), "--log-dir", str(tmp_path / "logs"),
                         "--model", model, *extra, managed=True, env={**rig.env, **(env or {})}, data=tmp_path / "appdata")
-        return t, port
-    return start
+        started.append(t)
+        return t, llama_port or port
+    yield start
+    for t in started:
+        if t.proc.poll() is None:
+            t.proc.terminate()
+            try:
+                t.proc.wait(timeout=20)
+            except subprocess.TimeoutExpired:
+                t.proc.kill()
+                t.proc.wait()
 
 
 def models_of(t):
