@@ -209,6 +209,18 @@ def test_result_is_withheld_when_no_room_is_left(big_app, engine):
     assert "context window full" in tool["result"] and tool["tokens"] == 0
 
 
+def test_a_result_the_model_never_saw_does_not_make_the_call_a_repeat(big_app, engine):
+    ctx = 12000
+    set_cfg(big_app, engine, ctx=ctx, max_gen=100)
+    same = ("read_section", {"section": "Appendix C"})
+    engine.script(Turn(tool_calls=[same], usage={"prompt_tokens": ctx, "completion_tokens": 0}),   # no room: result withheld
+                  Turn(tool_calls=[same], usage={"prompt_tokens": 500, "completion_tokens": 10}),
+                  say("done"))
+    results = [t["result"] for t in ev(run_turn(big_app, ask("Read appendix C")), "tool_call")]
+    assert "context window full" in results[0]
+    assert big_app.REPEATED not in results and "Appendix C" in results[1]
+
+
 def test_four_parallel_tool_results_never_overflow(big_app, engine):
     ctx = 9000
     set_cfg(big_app, engine, ctx=ctx, max_gen=100)

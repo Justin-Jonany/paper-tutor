@@ -250,6 +250,22 @@ def test_an_identical_repeated_call_is_not_run_again_and_the_turn_still_answers(
     assert [m["content"] for m in follow if m["role"] == "tool"][-1] == app.REPEATED
 
 
+def test_a_call_rejected_for_its_arguments_is_not_a_made_call_and_a_scope_keeps_its_case(app, engine):
+    # 'Notes' is not a scope, so the first call looked nothing up; the corrected one must run, not be called a repeat.
+    engine.script(call("search", query="quadrat", scope="Notes"), call("search", query="quadrat", scope="notes"),
+                  call("get_table", number=""), call("get_table", number="  "), say("ok"))
+    results = [t["result"] for t in ev(run_turn(app, ask("look")), "tool_call")]
+    assert results[0].startswith("unknown scope 'Notes'")
+    assert results[1] != app.REPEATED and not results[1].startswith("unknown scope")
+    assert results[2] == results[3] == "get_table needs a table number."   # rejected twice, never "already made"
+
+
+def test_only_the_case_of_free_text_arguments_is_ignored_for_a_repeat(app):
+    assert app.call_key("search", {"query": "Snorkel  COUNT"}) == app.call_key("search", {"query": "snorkel count"})
+    assert app.call_key("search", {"query": "a", "scope": "Notes"}) != app.call_key("search", {"query": "a", "scope": "notes"})
+    assert app.call_key("read_section", {"paper": "AbC"}) != app.call_key("read_section", {"paper": "abc"})
+
+
 def test_a_different_argument_is_a_new_call(app, engine):
     engine.script(call("get_table", number="1"), call("get_table", number="2"), call("search", query="a", scope="notes"),
                   call("search", query="a", scope="papers"), say("ok"))

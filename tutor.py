@@ -427,7 +427,7 @@ TOOLS = [
 def tool_search(args, pid):
     query = str(args.get("query", "")).strip()
     if not query:
-        return "search needs a query."
+        return Rejected("search needs a query.")
     scope = args.get("scope") or "selected"
     ix = get_index()
     notedir = NOTES.get(pid, {}).get("dir")
@@ -440,7 +440,7 @@ def tool_search(args, pid):
     elif scope == "all":
         docs = ix["docs"]
     else:
-        return f"unknown scope {scope!r}; use selected, notes, papers or all."
+        return Rejected(f"unknown scope {scope!r}; use selected, notes, papers or all.")
     hits = bm25(query, docs, ix)[:4]
     if not hits:
         return f"No matches for {query!r} in scope {scope}."
@@ -557,7 +557,7 @@ def paginate(head, units, tail, part, hint):
 def tool_read_section(args, default_pid):
     pid = resolve_paper(args.get("paper"), default_pid)
     if not pid:
-        return f"unknown paper {args.get('paper')!r}; omit paper to use the selected one."
+        return Rejected(f"unknown paper {args.get('paper')!r}; omit paper to use the selected one.")
     paper = load_paper(pid)
     q = str(args.get("section", "")).strip()
     if not q:
@@ -603,11 +603,11 @@ def matching_rows(rows, flt):
 def tool_get_table(args, default_pid):
     pid = resolve_paper(args.get("paper"), default_pid)
     if not pid:
-        return f"unknown paper {args.get('paper')!r}; omit paper to use the selected one."
+        return Rejected(f"unknown paper {args.get('paper')!r}; omit paper to use the selected one.")
     paper = load_paper(pid)
     num = re.sub(r"^\s*table\s*", "", str(args.get("number", "")), flags=re.I).strip().rstrip(".:")
     if not num:
-        return "get_table needs a table number."
+        return Rejected("get_table needs a table number.")
     rx = re.compile(r"^(?:Table)\s*" + re.escape(num) + r"\s*[:.]", re.I)
     flt = str(args.get("rows") or "").strip().lower()
     out = []
@@ -649,14 +649,23 @@ def tool_get_table(args, default_pid):
     return "\n\n".join(out)
 
 
+CASE_SENSITIVE_ARGS = ("scope", "paper")   # the tools take these exactly: 'Notes' is an error, 'notes' is not
+
+
+class Rejected(str):
+    """A tool's answer to arguments it cannot use. Nothing was looked up, so the call may be made again."""
+
+
 def call_key(name, args):
     """What makes two tool calls the same call: the tool and its arguments, with case, spacing, empty values
-    and numbers written as text ('2' and 2) ignored, since a model rewrites those and expects a new result."""
-    def norm(v):
+    and numbers written as text ('2' and 2) ignored, since a model rewrites those and expects a new result.
+    Arguments the tools read case-sensitively keep their case."""
+    def norm(v, k):
         if isinstance(v, str):
-            return " ".join(v.split()).casefold()
+            v = " ".join(v.split())
+            return v if k in CASE_SENSITIVE_ARGS else v.casefold()
         return str(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else v
-    return name, json.dumps({k: norm(v) for k, v in args.items() if v not in (None, "")}, sort_keys=True)
+    return name, json.dumps({k: norm(v, k) for k, v in args.items() if v not in (None, "")}, sort_keys=True)
 
 
 REPEATED = ("This exact call was already made in this turn and its result is above. Try different arguments, "
@@ -671,9 +680,9 @@ def run_tool(name, args, pid):
             return tool_read_section(args, pid)
         if name == "get_table":
             return tool_get_table(args, pid)
-        return f"unknown tool {name!r}; tools are search, read_section, get_table."
+        return Rejected(f"unknown tool {name!r}; tools are search, read_section, get_table.")
     except Exception as e:  # a bad tool call must reach the model as text, not crash the turn
-        return f"tool error: {type(e).__name__}: {e}"
+        return Rejected(f"tool error: {type(e).__name__}: {e}")
 
 
 def capped(text):
@@ -1105,7 +1114,7 @@ def chat_turn(payload, emit):
                [{"role": "user", "content": (block + "\n\n" if block else "") + question["content"]}]
     sources = [fixed_text] + extra + [m["content"] for m in msgs if m["role"] == "user"] + ([block] if block else [])
     n_calls, answer, usage, finish = 0, "", {}, None
-    made = set()   # (tool, arguments) of the calls run in this turn
+    made = set()   # (tool, arguments) of the calls run in this turn whose result the model was shown
     blocked = 0    # rounds in which the model asked for tools after the limit
     prompt_total = completion_total = engine_calls = 0
     gen_seconds, cap_hit = 0.0, False
@@ -1149,6 +1158,7 @@ def chat_turn(payload, emit):
                       usage.get("completion_tokens", 0)) - CFG["max_gen"] - MARGIN
         for i, c in enumerate(calls):
             cid = c["id"] or f"call_{n_calls}_{i}"
+            ran_key = None   # the call, if it ran and its result may be shown
             if n_calls >= CFG["max_tool_calls"]:
                 result = (f"NOT RUN: the limit of {CFG['max_tool_calls']} tool calls per question "
                           "is used up. Answer now from what you have.")
@@ -1164,8 +1174,10 @@ def chat_turn(payload, emit):
                 elif call_key(c["name"], args) in made:
                     result, tok, cut = REPEATED, 0, False   # a rerun would give the same text again
                 else:
-                    made.add(call_key(c["name"], args))
-                    result, tok, cut = capped(run_tool(c["name"], args, key))
+                    raw = run_tool(c["name"], args, key)
+                    if not isinstance(raw, Rejected):
+                        ran_key = call_key(c["name"], args)
+                    result, tok, cut = capped(raw)
                 n_calls += 1
             # Never let the results overflow the context: shrink each to what is left after the ones before it.
             if tok > room > 0:
@@ -1173,6 +1185,9 @@ def chat_turn(payload, emit):
                 tok, cut = count_tokens(result), True
             elif room <= 0:
                 result, tok, cut = "[context window full: result not shown. Answer from what you have.]", 0, True
+                ran_key = None   # the model never saw it, so asking again is not a repeat
+            if ran_key:
+                made.add(ran_key)
             room -= count_tokens(result) + 8   # 8: the per-message overhead the history budget uses
             sources.append(result)
             try:
