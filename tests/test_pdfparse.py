@@ -1207,3 +1207,36 @@ def test_exponents_marks_only_digits_raised_after_a_base():
     page.insert_text((72 + pymupdf.get_text_length("12", fontname="helv", fontsize=9), 156), "a", fontsize=6, fontname="helv")  # a letter
     assert [k for k, _ in pdfparse.exponents(page)] == ["23"]
     assert pdfparse.mark_exponents("1223", [("23", None)]) == "122^3"
+
+
+def half_ruled_table(path):
+    """Ruled rows, but a vertical rule only after the first column: the ruled read sees two columns, the
+    words line up in four."""
+    b = Builder()
+    page = b.new_page()
+    b.heading(72, 72, "1 Results")
+    b.text(72, 110, 468, "Table 1: Counts at five invented sites.", size=9, h=20)
+    x, y, edges = 72, 135, (0, 90, 170, 250, 330)
+    rows = [["Site", "Spring", "Summer", "Autumn"]] + [[name, f"{10 + k}", f"{20 + k}", f"{30 + k}"] for k, name in enumerate(("Alder", "Birch", "Cedar", "Elm", "Fir"))]
+    for r, row in enumerate(rows):
+        page.draw_line((x, y + r * 18), (x + edges[-1], y + r * 18), width=.6)
+        for c, cell in enumerate(row):
+            page.insert_text((x + edges[c] + 4, y + r * 18 + 13), cell, fontsize=9, fontname="helv")
+    page.draw_line((x, y + len(rows) * 18), (x + edges[-1], y + len(rows) * 18), width=.6)
+    for xx in (0, 90, 330):
+        page.draw_line((x + xx, y), (x + xx, y + len(rows) * 18), width=.6)
+    b.para(72, y + len(rows) * 18 + 20, 468, prose(3, 1))
+    return b.save(path)
+
+
+def test_a_ruled_read_with_fewer_columns_than_the_word_read_does_not_stop_the_re_read(tmp_path):
+    data = parse_pdf(half_ruled_table(tmp_path / "h.pdf"), tmp_path / "pkg", "h")
+    table = next(b for b in data["blocks"] if b["type"] == "table")
+    assert table["text"].split("\n")[0] == "- Site = Alder; Spring = 10; Summer = 20; Autumn = 30"
+
+
+def test_a_header_cell_wrapped_onto_a_row_with_no_key_stays_in_the_header_of_a_table_of_words():
+    grid = [["Work", "Reference", "Fields"], ["", "answers", "checked"], ["Alpha", "Human labels", "None"],
+            ["Beta", "Experts", "Entity and period"]]
+    assert pdfparse.table_text(grid).split("\n") == ["- Work = Alpha; Reference / answers = Human labels; Fields / checked = None",
+                                                     "- Work = Beta; Reference / answers = Experts; Fields / checked = Entity and period"]

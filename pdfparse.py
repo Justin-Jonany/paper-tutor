@@ -607,10 +607,11 @@ def table_text(grid):
     width = max(len(r) for r in grid)
     grid = [r if isinstance(r, GroupRow) else r + [""] * (width - len(r)) for r in grid]
     n_head = 1
-    # A table of words only has no number to say where the data starts: its header is the first row.
+    # A table of words only has no number to say where the data starts: its header is the first row,
+    # and a row with no key (first cell) after it, the wrapped end of a header cell.
     words_only = len(grid) >= 3 and not any(NUMERIC_CELL.match(c) for r in grid[1:] if not isinstance(r, GroupRow) for c in r[1:])
-    while (not words_only and n_head < min(4, len(grid) - 1) and not isinstance(grid[n_head], GroupRow)
-           and not any(is_number(c) for c in grid[n_head][1:])):
+    while (n_head < min(4, len(grid) - 1) and not isinstance(grid[n_head], GroupRow)
+           and not any(is_number(c) for c in grid[n_head][1:]) and not (words_only and grid[n_head][0])):
         n_head += 1
     if n_head >= len(grid):
         n_head = 1
@@ -1041,10 +1042,12 @@ def find_tables(page, lines, drawings, body):
         if any(p[0].col_count >= 3 for p in covered):
             continue
         again = best_table(page, reg + (-2, -2, 2, 2), "text")
-        # The ruled read already has the table's rows when it finds about as many as the text read finds
-        # row starts (a filled first cell); the text read would then cut each wrapped cell into line rows.
+        # The ruled read already has the table when it finds about as many rows as the text read finds
+        # row starts (a filled first cell) and no fewer columns; the text read would then cut each wrapped
+        # cell into line rows.
         starts = sum(bool(r[0] and r[0].strip()) for r in again[1]) if again else 0
-        if again and covered and max(p[0].row_count for p in covered) >= max(4, .8 * starts):
+        if again and covered and max(p[0].row_count for p in covered) >= max(4, .8 * starts) \
+                and max(p[0].col_count for p in covered) >= again[0].col_count:
             continue
         if again:
             again = (again[0], marked_grid(again[0], again[1], sups))
