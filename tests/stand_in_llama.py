@@ -3,13 +3,15 @@ started the way llama-server is (`-m FILE --port P ...`). What it does is set by
 the model file, so a test decides per model without touching the command line:
 
     <model>.mode   "exit": stop at once with an error; "never": never become healthy; "slow:N": healthy after N
-                   seconds; "gate": healthy once <model>.go exists; anything else (or none): healthy at once
+                   seconds; "gate": healthy once <model>.go exists; "deaf": healthy at once but ignores SIGTERM
+                   (a program slow to stop), writing <model>.term when one arrives; anything else (or none): healthy at once
     <model>.pid / <model>.args   written at start, so a test can find the process and see its flags
 
 Answers say which model wrote them. $STAND_IN_ANSWER_DELAY (seconds per word) makes answers slow to write.
 """
 import json
 import os
+import signal
 import sys
 import threading
 import time
@@ -29,6 +31,9 @@ mode = mode_file.read_text().strip() if mode_file.exists() else ""
 if mode == "exit":
     print("error: failed to load model", file=sys.stderr, flush=True)
     sys.exit(3)
+
+if mode == "deaf":
+    signal.signal(signal.SIGTERM, lambda *_: (ctl / f"{model}.term").write_text(""))
 
 e = FakeEngine()
 e.port, e.model = port, model

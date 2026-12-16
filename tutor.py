@@ -1845,12 +1845,12 @@ def main():
     signal.signal(signal.SIGTERM, signal.default_int_handler)
     print(f"tutor on http://127.0.0.1:{a.port}  engine {CFG['engine']}{'' if a.engine else ' (started by the app)'}  "
           f"context {CFG['context_dir']}", flush=True)
-    if MODELS.managed:
-        try:
-            MODELS.select(a.model)   # loads in the background; the page shows the progress
-        except engine.Refused as e:
-            print(f"[tutor] {e}", file=sys.stderr, flush=True)
     try:
+        if MODELS.managed:   # inside the try: a stop that lands right after the load began still reaches `finally`
+            try:
+                MODELS.select(a.model)   # loads in the background; the page shows the progress
+            except engine.Refused as e:
+                print(f"[tutor] {e}", file=sys.stderr, flush=True)
         srv.serve_forever()
     except KeyboardInterrupt:
         print("\nstopped", flush=True)

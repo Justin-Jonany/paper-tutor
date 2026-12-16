@@ -189,6 +189,7 @@ class ModelManager:
         self._fail = {}          # id -> {"reason", "log"} of the last failed load
         self._notice = ""        # one plain sentence about what the last switch did, when it was not plain success
         self._closing = False
+        self._procs = []         # every child launched and not yet reaped, so shutdown can end one a load thread still holds
         self._thread = None
         self._checks = {}        # (path, size, mtime) -> gguf_problem, so polling does not re-read headers
 
@@ -358,6 +359,9 @@ class ModelManager:
     def _run_switch(self, target, prev):
         try:
             self._stop_child()
+            with self._lock:
+                if self._closing:   # the stop that ended the old child may have been the app's own
+                    return
             ok = self._start(target)
             if not ok and not self._closing and prev and prev != target:
                 why = self._fail[target]["reason"]
@@ -397,11 +401,16 @@ class ModelManager:
         try:
             self.log_path.parent.mkdir(parents=True, exist_ok=True)
             with open(self.log_path, "wb") as log:
-                child = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
+                # Checked and stored under the lock that shutdown takes: a stop that lands here either keeps the
+                # child from being launched or finds it stored, never a child nobody knows about.
+                with self._lock:
+                    if self._closing:
+                        return fail("the app is stopping")
+                    child = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
+                    self._child = child
+                    self._procs.append(child)
         except OSError as e:
             return fail(f"{self.binary} could not be started: {e}")
-        with self._lock:
-            self._child = child
         deadline = time.monotonic() + self.health_timeout
         while True:
             if self._closing:
@@ -434,7 +443,10 @@ class ModelManager:
         """Stop the program this app launched, and only it: SIGTERM, a wait, then SIGKILL to the same pid."""
         with self._lock:
             child, self._child, self._loaded, self._warning = self._child, None, None, ""
-        if child is None or child.poll() is not None:
+        if child is None:
+            return
+        if child.poll() is not None:
+            self._forget(child)
             return
         child.terminate()
         try:
@@ -442,14 +454,28 @@ class ModelManager:
         except subprocess.TimeoutExpired:
             child.kill()
             child.wait()
+        self._forget(child)
+
+    def _forget(self, child):
+        with self._lock:
+            if child in self._procs:
+                self._procs.remove(child)
 
     def shutdown(self):
-        """The app is ending: stop a load in progress and the child."""
-        self._closing = True
-        t = self._thread
+        """The app is ending: stop a load in progress and the child. When it returns no child of this manager is
+        alive, even one the load thread was still stopping when the wait for it ran out."""
+        with self._lock:
+            self._closing = True
+            t = self._thread
         if t is not None and t.is_alive():
             t.join(self.stop_timeout + 5)
         self._stop_child()
+        with self._lock:
+            left, self._procs = self._procs, []
+        for child in left:   # killed through its own Popen (its pid, never a name or a port)
+            if child.poll() is None:
+                child.kill()
+                child.wait()
 
 
 # ---- an engine the app did not start ----------------------------------------

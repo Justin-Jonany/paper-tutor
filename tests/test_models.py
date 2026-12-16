@@ -262,6 +262,55 @@ def test_a_missing_llama_server_is_a_failure_with_the_fix(rig, make):
     assert "not found on PATH" in entry(m, "9b")["reason"]
 
 
+# ---- the end of the app during a switch --------------------------------------------------
+def spy_on_launches(monkeypatch, m):
+    """Records (model file, whether the manager was closing) for every program the manager starts."""
+    calls, real = [], engine.subprocess.Popen
+
+    def spy(cmd, **kw):
+        calls.append((os.path.basename(cmd[2]), m._closing))
+        return real(cmd, **kw)
+    monkeypatch.setattr(engine.subprocess, "Popen", spy)
+    return calls
+
+
+def test_a_stop_while_the_old_model_is_being_stopped_launches_nothing_and_leaves_no_child(rig, make, monkeypatch):
+    rig.mode(F9, "deaf")   # ignores SIGTERM, so the switch waits out the stop timeout on it
+    m = make(stop_timeout=1.0)
+    m.select("9b")
+    wait_loaded(m, "9b")
+    old = rig.pid(F9)
+    calls = spy_on_launches(monkeypatch, m)
+    m.select("27b")
+    assert wait_for(lambda: (rig.ctl / f"{F9}.term").exists(), 10), "the switch never asked the old child to stop"
+    m.shutdown()   # lands while the old child is being stopped
+    assert calls == [] and rig.pid(F27) is None, f"a model was launched after the stop: {calls}"
+    assert not alive(old) and m.describe()["loaded"] is None
+
+
+def test_shutdown_ends_a_child_the_load_thread_still_holds_when_the_wait_for_it_runs_out(rig, make):
+    rig.mode(F9, "deaf")
+    m = make(stop_timeout=3.0)
+    m.select("9b")
+    wait_loaded(m, "9b")
+    old = rig.pid(F9)
+    m.select("27b")
+    assert wait_for(lambda: (rig.ctl / f"{F9}.term").exists(), 10)
+    m.stop_timeout = -5   # the join in shutdown has no time at all; the thread is still waiting on the old child
+    m.shutdown()
+    assert not alive(old), "shutdown returned with the old child still running"
+    assert wait_for(lambda: not m._thread.is_alive(), 10)
+    assert rig.pid(F27) is None
+
+
+def test_after_the_manager_is_closing_a_select_is_refused_and_starts_nothing(rig, make):
+    m = make()
+    m.shutdown()
+    with pytest.raises(engine.Refused) as r:
+        m.select("9b")
+    assert r.value.status == 409 and r.value.code == "closing" and rig.pid(F9) is None
+
+
 # ---- the port and other programs --------------------------------------------------------
 def test_a_port_taken_by_another_program_fails_the_model_and_stops_nothing(rig, make):
     other = rig.other_server(free_port())
