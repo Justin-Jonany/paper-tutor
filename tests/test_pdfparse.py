@@ -1085,6 +1085,20 @@ def test_a_number_set_apart_from_a_bold_title_still_gives_a_lead():
     assert pdfparse.numbered_lead([seg("1.1."), seg(" "), seg("Study area", False, True), seg(". Text")]) == "1.1. Study area."
     assert pdfparse.numbered_lead([seg("1.1."), seg(" Plain words only")]) == ""
     assert pdfparse.numbered_lead([seg("Table"), seg(" 1.", True), seg(" caption words")]) == ""
+    assert pdfparse.numbered_lead([seg("2.5", False, True), seg(" plain text")]) == ""     # an italic number alone is no title
+
+
+def test_a_paragraph_line_starting_with_an_italic_dotted_number_does_not_fail_the_parse(tmp_path):
+    b = Builder()
+    page = b.new_page()
+    b.heading(72, 72, "1 Results")
+    y = b.para(72, 100, 468, prose(4, 0))
+    page.insert_text((72, y + 10), "2.5", fontsize=10, fontname="tiit")
+    page.insert_text((72 + pymupdf.get_text_length("2.5 ", fontname="tiit", fontsize=10), y + 10),
+                     "is the bound used in every plot of this study.", fontsize=10, fontname="tiro")
+    b.para(72, y + 30, 468, prose(3, 2))
+    data = parse_pdf(b.save(tmp_path / "i.pdf"), tmp_path / "pkg", "i")
+    assert any("is the bound used in every plot" in blk["text"] for blk in data["blocks"])
 
 
 def test_a_name_followed_by_a_citation_comma_is_not_a_run_in_title():

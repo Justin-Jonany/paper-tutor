@@ -131,6 +131,8 @@ def numbered_lead(segs):
     if style is None or not rest:
         return ""
     title = title.strip()
+    if not title:                                # a styled number alone, then body text
+        return ""
     if title[-1] not in ".:" and rest[0] in ".:":
         title += rest[0]                         # the full stop after the title is set in the body font
     return clean(segs[k][0].strip() + " " + title)
