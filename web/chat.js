@@ -116,6 +116,12 @@ function toolLog(c) {
   }
   return out;
 }
+// One line on what the saved paper state did for this question (papercache.py): text only, from the server's own words.
+function paperStateLine(p) {
+  if (p.restored && (p.used || p.tokens_reused == null))   // before the answer is done the engine has not said how much it reused
+    return `Paper state restored from disk (${p.tokens_reused == null ? "" : fmt(p.tokens_reused) + " tokens, "}${p.seconds} s)`;
+  return `Paper state: ${p.reason}`;
+}
 function drawPanel() {
   const c = S.cur;
   if (!c) { panel.innerHTML = EMPTY_PANEL; return; }
@@ -132,6 +138,8 @@ function drawPanel() {
     <div class="bar"><i style="width:${pct(total, x.ctx)}%"></i></div>`;
     if (done && done.prompt_tokens != null)
       html += `<div class="mut">Engine's last prompt size: ${fmt(done.prompt_tokens)} (includes chat-template markup and tool results), ${fmt(done.completion_tokens)} generated</div>`;
+    const pcache = done?.paper_cache || x.paper_cache;
+    if (pcache) html += `<div class="mut" id="paper-state">${esc(paperStateLine(pcache))}</div>`;
     html += `<h3>Files and text loaded, in order</h3><table class="f">`;
     for (const it of x.items) {
       const cls = it.status === "missing" || it.status === "error" ? "missing" : it.status === "dropped" ? "dropped" : it.status === "search-only" ? "so" : "";
