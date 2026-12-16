@@ -187,7 +187,9 @@ class Corrupt(sqlite3.DatabaseError):
 
 
 def _damaged(e):
-    return isinstance(e, Corrupt) or getattr(e, "sqlite_errorcode", None) in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB)
+    # The error code may be an extended one (a corrupt index is SQLITE_CORRUPT_INDEX); its low byte is the primary code.
+    code = getattr(e, "sqlite_errorcode", None)
+    return isinstance(e, Corrupt) or (code is not None and code & 0xFF in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB))
 
 
 def _connect(path):

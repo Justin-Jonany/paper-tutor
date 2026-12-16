@@ -516,3 +516,16 @@ def test_attachments_are_validated_and_the_region_text_is_the_servers_own():
     for raw in bad:
         with pytest.raises(chats.ChatsError):
             chats.normalize_attachments(raw, lambda p, b: "", ok)
+
+
+def test_an_extended_corrupt_code_counts_as_damage_and_a_busy_one_does_not():
+    def err(code):
+        e = sqlite3.DatabaseError("x")
+        e.sqlite_errorcode = code
+        return e
+    corrupt_index = sqlite3.SQLITE_CORRUPT | (3 << 8)   # SQLITE_CORRUPT_INDEX
+    assert chats._damaged(err(sqlite3.SQLITE_CORRUPT)) and chats._damaged(err(sqlite3.SQLITE_NOTADB))
+    assert chats._damaged(err(corrupt_index))
+    assert not chats._damaged(err(sqlite3.SQLITE_BUSY)) and not chats._damaged(err(sqlite3.SQLITE_LOCKED))
+    assert not chats._damaged(err(sqlite3.SQLITE_BUSY | (1 << 8)))   # SQLITE_BUSY_RECOVERY
+    assert not chats._damaged(sqlite3.DatabaseError("no code"))
