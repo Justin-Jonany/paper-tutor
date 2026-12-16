@@ -143,14 +143,15 @@ class FakeEngine:
         return n
 
     def prompt_ids(self, body):
-        """The prompt as token ids, in the order a real engine reads it: tools, then every message in turn, so a
-        prompt that starts with the same messages starts with the same ids."""
-        ids = self.tokenize(json.dumps(body["tools"])) if body.get("tools") else []
+        """The prompt as tokens, in the order a real engine reads it: tools, then every message in turn, so a prompt
+        that starts with the same messages starts with the same tokens. They are the pieces themselves, not this
+        process's vocabulary ids, so a state saved by one process restores in another (a real vocabulary is fixed)."""
+        toks = PIECE.findall(json.dumps(body["tools"])) if body.get("tools") else []
         for m in body.get("messages", []):
-            ids += self.tokenize(f"<{m.get('role')}>" + (m.get("content") or ""))
+            toks += PIECE.findall(f"<{m.get('role')}>" + (m.get("content") or ""))
             for tc in m.get("tool_calls") or []:
-                ids += self.tokenize(tc["function"]["name"] + tc["function"]["arguments"])
-        return ids
+                toks += PIECE.findall(tc["function"]["name"] + tc["function"]["arguments"])
+        return toks
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -190,13 +191,7 @@ class _Handler(BaseHTTPRequestHandler):
         if self.path == "/detokenize":
             return self._json(200, {"content": e.detokenize(body["tokens"])})
         if self.path == "/v1/chat/completions":
-            with e._lock:
-                e.active_chats += 1
-            try:
-                return self._chat(body)
-            finally:
-                with e._lock:
-                    e.active_chats -= 1
+            return self._chat(body)
         url = urllib.parse.urlparse(self.path)
         if url.path == "/slots/0":
             return self._slot(urllib.parse.parse_qs(url.query).get("action", [""])[0], body)
@@ -254,6 +249,15 @@ class _Handler(BaseHTTPRequestHandler):
             held += 1
         timings = {"cache_n": held, "prompt_n": len(ids) - held}
         e.slot_tokens = ids   # the prompt is in the slot from here on, whether or not the answer is finished
+        with e._lock:
+            e.active_chats += 1
+        counted = [True]
+
+        def generation_over():   # the slot is free the moment the last token is out, before the client has read it
+            with e._lock:
+                if counted[0]:
+                    counted[0] = False
+                    e.active_chats -= 1
         if turn.first_delay:
             time.sleep(turn.first_delay)
         self.send_response(200)
@@ -292,6 +296,7 @@ class _Handler(BaseHTTPRequestHandler):
                 emit({"tool_calls": [{"index": i, "function": {"arguments": raw[:mid]}}]})
                 emit({"tool_calls": [{"index": i, "function": {"arguments": raw[mid:]}}]})
             emit({}, turn.finish or ("tool_calls" if turn.tool_calls else "stop"))
+            generation_over()
             usage = turn.usage or {"prompt_tokens": prompt, "completion_tokens": e.count(turn.text) + 10 * len(turn.tool_calls)}
             self.wfile.write(b"data: " + json.dumps({"choices": [], "usage": usage, "timings": timings}).encode() + b"\n\n")
             self.wfile.write(b"data: [DONE]\n\n")
@@ -303,6 +308,8 @@ class _Handler(BaseHTTPRequestHandler):
             self.close_connection = True
         except (BrokenPipeError, ConnectionResetError):
             e.disconnects += 1   # the tutor closed its side: that is how Stop cancels generation
+        finally:
+            generation_over()
 
 
 class _Die(Exception):
