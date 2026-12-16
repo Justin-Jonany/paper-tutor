@@ -567,6 +567,9 @@ async function run(c, body) {
     if (lost) s.error = "the connection to the server was lost";
   }
   streams.delete(s.id);
+  // A partial answer or an error may mean the model's program died: ask now, so the picker says "none loaded"
+  // before the reader's next send instead of after it fails.
+  if (s.status === "partial" || s.status === "error") models.refresh();
   const m = S.cur?.chat.id === s.chatId ? S.cur.byId.get(s.id) : null;
   if (m) { applyStream(m, s); paintBot(m); }
   if (!s.ended) {

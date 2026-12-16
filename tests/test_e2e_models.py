@@ -1,5 +1,7 @@
 """The model picker in the real page, on a managed app whose llama-server is the stand-in (tests/stand_in_llama.py)."""
+import os
 import re
+import signal
 
 import pytest
 from playwright.sync_api import expect
@@ -191,6 +193,19 @@ def test_a_refused_switch_says_why_and_changes_nothing(page, app_proc, watched):
     expect(page.locator("#model-btn")).to_have_text(re.compile("Model: Fast \\(9B\\)"))
     expect(page.locator("#send")).to_be_enabled()
     assert [w for w in watched if "409" not in w] == []   # the refused request is logged by the browser as a failed load
+
+
+def test_a_model_that_dies_while_answering_shows_as_not_loaded_without_waiting_for_the_next_send(page, app_proc, rig, watched):
+    t, _ = app_proc(env={"STAND_IN_ANSWER_DELAY": "0.2"})   # a slow answer, so there is time to kill the program
+    open_managed(page, t)
+    page.fill("#q", "a long answer please")
+    page.press("#q", "Enter")
+    expect(page.locator(".mrow.bot")).to_contain_text("Answer from")
+    os.kill(rig.pid(F9), signal.SIGKILL)
+    expect(page.locator(".mrow.bot[data-status='partial'], .mrow.bot[data-status='error']")).to_have_count(1, timeout=20000)
+    expect(page.locator("#model-btn")).to_have_attribute("data-state", "none")
+    expect(page.locator("#model-note")).to_contain_text("stopped")
+    expect(page.locator("#send")).to_be_disabled()
 
 
 def test_polling_runs_only_while_a_switch_is_in_progress(page, app_proc, rig, watched):
