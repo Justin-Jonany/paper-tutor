@@ -1166,3 +1166,44 @@ def test_a_table_of_words_has_a_one_row_header_and_a_number_still_ends_it():
                                                       "- Threat = Misuse; Effect = Unsafe actions in 6G cells"]
     grouped = [["Site", "Counts", ""], ["", "Spring", "Summer"], ["Alder", "12", "9"], ["Birch", "7", "6"]]
     assert pdfparse.table_text(grouped).split("\n")[0] == "- Site = Alder; Counts / Spring = 12; Counts / Summer = 9"
+
+
+# --- exponents in table cells ---------------------------------------------
+
+def exponent_table(path):
+    """A ruled table whose cells hold a power of ten, a squared unit and an asterisk mark on a number."""
+    b = Builder()
+    page = b.new_page()
+    b.heading(72, 72, "1 Results")
+    b.text(72, 110, 468, "Table 1: Rates at three invented sites.", size=9, h=20)
+    rows = [["Site", "Rate", "Area", "Count"], ["Alder", "3.1 x 10", "72", "88"], ["Birch", "4.2 x 10", "15", "12"],
+            ["Cedar", "5.0 x 10", "40", "31"]]
+    sups = {(1, 1): "25", (2, 1): "-14", (3, 1): "9", (1, 2): "2", (2, 3): "*", (3, 2): "2", (3, 3): "a"}
+    draw_table(page, 72, 135, rows)
+    for (r, c), sup in sups.items():
+        x = 72 + c * 90 + 4 + pymupdf.get_text_length(rows[r][c], fontname="helv", fontsize=9)
+        page.insert_text((x, 135 + (r + 1) * 18 - 5 - 4), sup, fontsize=6, fontname="helv")
+    b.para(72, 230, 468, prose(3, 1))
+    return b.save(path)
+
+
+def test_an_exponent_in_a_table_cell_keeps_its_caret_and_a_footnote_mark_does_not(tmp_path):
+    data = parse_pdf(exponent_table(tmp_path / "e.pdf"), tmp_path / "pkg", "e")
+    table = next(x for x in data["blocks"] if x["type"] == "table")
+    rows = table["text"].split("\n")
+    assert rows == ["- Site = Alder; Rate = 3.1 x 10^25; Area = 72^2; Count = 88",
+                    "- Site = Birch; Rate = 4.2 x 10^-14; Area = 15; Count = 12*",
+                    "- Site = Cedar; Rate = 5.0 x 10^9; Area = 40^2; Count = 31a"]
+
+
+def test_exponents_marks_only_digits_raised_after_a_base():
+    b = Builder()
+    page = b.new_page()
+    page.insert_text((72, 100), "12", fontsize=9, fontname="helv")
+    page.insert_text((72 + pymupdf.get_text_length("12", fontname="helv", fontsize=9), 96), "3", fontsize=6, fontname="helv")
+    page.insert_text((72, 130), "12", fontsize=9, fontname="helv")
+    page.insert_text((72 + pymupdf.get_text_length("12", fontname="helv", fontsize=9), 134), "3", fontsize=6, fontname="helv")   # lowered
+    page.insert_text((72, 160), "12", fontsize=9, fontname="helv")
+    page.insert_text((72 + pymupdf.get_text_length("12", fontname="helv", fontsize=9), 156), "a", fontsize=6, fontname="helv")  # a letter
+    assert [k for k, _ in pdfparse.exponents(page)] == ["23"]
+    assert pdfparse.mark_exponents("1223", [("23", None)]) == "122^3"

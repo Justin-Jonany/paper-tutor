@@ -581,7 +581,7 @@ def is_number(text):
     return bool(re.match(r"^[\\$\s{}+\-−±~≈<>]*\d", text))
 
 
-NUMERIC_CELL = re.compile(r"^[\s$\\{}+\-\u2212\u00b1~\u2248<>(\[]*\d[\d\s.,%/()\[\]*\u2020\u2021\u00b1+\-\u2212]*$")   # a number, not "6G" or "3 models"
+NUMERIC_CELL = re.compile(r"^[\s$\\{}+\-\u2212\u00b1~\u2248<>(\[]*\d[\d\s.,%/()\[\]*\u2020\u2021\u00b1+\-\u2212^]*$")   # a number, not "6G" or "3 models"
 
 
 class GroupRow(list):
@@ -644,11 +644,92 @@ def table_text(grid):
     return "\n".join(lines)
 
 
-def whole_words(page, rect):
+EXPONENT = re.compile(r"^[+\-−]?\d{1,3}$")
+EXPONENT_PIECE = re.compile(r"^[+\-\u2212]?\d{0,3}$")      # a sign may be a span of its own
+
+
+def exponents(page):
+    """(base end + exponent, box) for each run of digits set smaller and raised right after a base
+    that ends in a letter, digit or closing bracket: the '25' of 10^25. The finder and the word reader
+    glue it to the base ('1025'), so a table cell would read as another number. The base's last
+    character comes along because it tells which of several equal digits the exponent is. Marks
+    set as a superscript (daggers, letters) are not digits and stay as they are. Spans are matched
+    across lines: the reader may put a raised run on a line of its own."""
+    spans = [sp for blk in page.get_text("dict", flags=pymupdf.TEXT_MEDIABOX_CLIP)["blocks"] if blk["type"] == 0
+             for ln in blk["lines"] for sp in ln["spans"] if sp["text"].strip()]
+    rows = {}
+    for sp in spans:
+        rows.setdefault(int(sp["origin"][1] // 4), []).append(sp)
+
+    def raised_on(sp, base, edge):
+        return (sp["size"] <= .85 * base["size"] and base["origin"][1] - sp["origin"][1] >= .15 * base["size"]
+                and -1 <= sp["bbox"][0] - edge < .3 * base["size"]
+                and sp["bbox"][3] > base["bbox"][1] and sp["bbox"][1] < base["bbox"][3])
+
+    out, used = [], set()
+    for sp in sorted((sp for sp in spans if EXPONENT_PIECE.match(sp["text"].strip())), key=lambda sp: sp["bbox"][0]):
+        if id(sp) in used:
+            continue
+        y = int(sp["origin"][1] // 4)
+        near = [b for k in range(y, y + 6) for b in rows.get(k, []) if b is not sp]
+        base = min((b for b in near if raised_on(sp, b, b["bbox"][2])), key=lambda b: sp["bbox"][0] - b["bbox"][2], default=None)
+        if base is None:
+            continue
+        run, edge = [sp], sp["bbox"][2]
+        for nxt in sorted((n for n in near if n is not sp and n["bbox"][0] >= edge - 1), key=lambda n: n["bbox"][0]):
+            if raised_on(nxt, base, edge) and EXPONENT_PIECE.match(nxt["text"].strip()):
+                run.append(nxt)
+                edge = nxt["bbox"][2]
+        text = "".join(r["text"] for r in run).strip()
+        tail = base["text"].rstrip()[-1:]
+        if EXPONENT.match(text) and (tail.isalnum() or tail in ")]"):
+            used.update(id(r) for r in run)
+            box = pymupdf.Rect(run[0]["bbox"])
+            for r in run:
+                box |= pymupdf.Rect(r["bbox"])
+            out.append((tail + text, box))
+    return out
+
+
+def mark_exponents(text, sups):
+    """text with '^' before each exponent of sups (from exponents()) that it holds. Each is looked
+    for from the start: a marked one no longer matches, so a repeated key marks the next place."""
+    for key, _ in sups:
+        i = text.find(key)
+        if i >= 0:
+            text = text[:i + 1] + "^" + text[i + 1:]
+    return text
+
+
+def marked_cell(text, box, sups):
+    """A finder cell's text (the cell's box) with the exponents that sit inside the cell marked."""
+    inside = [s for s in sups if box.contains(pymupdf.Point((s[1].x0 + s[1].x1) / 2, (s[1].y0 + s[1].y1) / 2))]
+    return mark_exponents(text, inside) if inside else text
+
+
+def marked_grid(tb, grid, sups):
+    """The finder's grid with the exponents of its cells marked."""
+    if not sups:
+        return grid
+    out = []
+    for row, cells in zip(grid, [r.cells for r in tb.rows] + [[]] * len(grid)):
+        out.append([marked_cell(t, pymupdf.Rect(c), sups) if t and c else t for t, c in zip(row, list(cells) + [None] * len(row))])
+    return out
+
+
+def marked_words(words, sups):
+    """Word tuples of page.get_text('words') with the exponents inside each word marked."""
+    if not sups:
+        return words
+    return [w[:4] + (marked_cell(w[4], pymupdf.Rect(w[:4]), sups),) + w[5:] for w in words]
+
+
+def whole_words(page, rect, sups=()):
     """The words that touch rect, whole. A clip keeps only the characters inside it, so a word that
     starts a little left of a table's first column would lose its first letters."""
     wide = rect + (-60, 0, 60, 0)
-    return [w for w in page.get_text("words", clip=wide) if w[2] > rect.x0 + .5 and w[0] < rect.x1 - .5]
+    words = [w for w in page.get_text("words", clip=wide) if w[2] > rect.x0 + .5 and w[0] < rect.x1 - .5]
+    return marked_words(words, sups)
 
 
 def side_labels(page, rect):
@@ -662,14 +743,14 @@ def side_labels(page, rect):
     return out
 
 
-def physical_rows(page, cells, rect, turned, least=2):
+def physical_rows(page, cells, rect, turned, least=2, sups=()):
     """A table row the finder returned tall, cut into the rows it is typeset as: the words are
     grouped into lines by their vertical position across all the columns, so a label that spans
     several rows can neither join them nor be counted as one of them. cells are the column
     x-ranges, turned the rotated labels of the table. A line with text in one column only is
     a label (when it is the first column) or the wrapped end of a cell. Returns None unless
     at least `least` lines hold text in two or more columns, i.e. unless the row really is several rows."""
-    words = [w for w in whole_words(page, rect)
+    words = [w for w in whole_words(page, rect, sups)
              if rect.y0 <= (w[1] + w[3]) / 2 <= rect.y1
              and not any(t.contains(pymupdf.Point((w[0] + w[2]) / 2, (w[1] + w[3]) / 2)) for _, t in turned)]
     columns = [i for i, c in enumerate(cells) if c]
@@ -743,7 +824,7 @@ def wrapped_prose(row):
     return key * 2 <= deepest and len(cont) >= 2 and len(cont) >= .5 * len(rest)
 
 
-def tall_rows(page, tb, grid):
+def tall_rows(page, tb, grid, sups=()):
     """For each row of the finder's grid whose cells hold several lines, the rows it is typeset as
     (see physical_rows). When the table has side labels, a tall row of a single line plus a
     label is cut too: a label line above a lone row is not the first line of a wrapped cell."""
@@ -762,7 +843,7 @@ def tall_rows(page, tb, grid):
     def cut(n, least):
         r = tb.rows[n]
         cells = [(c[0], c[2]) if c else spare[i] for i, c in enumerate(r.cells[:width])]
-        return physical_rows(page, cells, pymupdf.Rect(r.bbox), turned, least)
+        return physical_rows(page, cells, pymupdf.Rect(r.bbox), turned, least, sups)
 
     found = {n: cut(n, 2) for n in tall}
     if any(isinstance(x, GroupRow) for rows in found.values() if rows for x in rows):
@@ -814,7 +895,7 @@ def expand_rows(grid, geometry=None):
     return join_wrapped(out)
 
 
-def mend_cuts(page, tb, grid):
+def mend_cuts(page, tb, grid, sups=()):
     """The finder reads a cell's text by character, so a column edge it puts through a word (the
     '98' and '.2' of a number set in two runs, a long header over two columns) cuts the word between two cells.
     A row with such a word is read again: every word goes whole to the cell that holds its centre."""
@@ -827,7 +908,7 @@ def mend_cuts(page, tb, grid):
             continue
         rect = pymupdf.Rect(row.bbox)
         if words is None:
-            words = whole_words(page, box)
+            words = whole_words(page, box, sups)
         mine = [w for w in words if rect.y0 <= (w[1] + w[3]) / 2 <= rect.y1]
         lo, hi = min(c[0] for _, c in cells), max(c[2] for _, c in cells)
         cut = any(sum(w[0] < c[2] - .5 and w[2] > c[0] + .5 for _, c in cells) >= 2 or w[0] < lo - .5 or w[2] > hi + .5
@@ -856,7 +937,7 @@ def mend_cuts(page, tb, grid):
     return out
 
 
-def header_rows_above(page, tb, lines, body):
+def header_rows_above(page, tb, lines, body, sups=()):
     """Header text sitting above the first ruling line is not part of the grid the finder returns.
     Collect the lines right above the table that line up with its columns, as rows of cells."""
     row = max(tb.rows, key=lambda r: sum(c is not None for c in r.cells))
@@ -889,7 +970,7 @@ def header_rows_above(page, tb, lines, body):
     for cy in y_rows:
         cells = [[] for _ in cols]
         straddle = total = 0
-        for x0, y0, x1, y1, w, *_ in page.get_text("words", clip=pymupdf.Rect(0, cy - size / 2, upright(page).width, cy + size / 2)):
+        for x0, y0, x1, y1, w, *_ in marked_words(page.get_text("words", clip=pymupdf.Rect(0, cy - size / 2, upright(page).width, cy + size / 2)), sups):
             if x0 < tb.bbox[0] - 4 or x1 > tb.bbox[2] + 4:
                 continue
             total += 1
@@ -949,8 +1030,9 @@ def find_tables(page, lines, drawings, body):
     except (RuntimeError, ValueError):
         return []
     picked = []                                  # (finder table, grid) per table
+    sups = exponents(page)
     for tb in found:
-        grid = tb.extract()
+        grid = marked_grid(tb, tb.extract(), sups)
         cells = [c for r in grid for c in r]
         if tb.row_count >= 2 and tb.col_count >= 2 and cells:
             picked.append((tb, grid))
@@ -965,14 +1047,15 @@ def find_tables(page, lines, drawings, body):
         if again and covered and max(p[0].row_count for p in covered) >= max(4, .8 * starts):
             continue
         if again:
+            again = (again[0], marked_grid(again[0], again[1], sups))
             picked = [p for p in picked if p not in covered] + [again]
     out = []
     for tb, grid in picked:
         cells = [c for r in grid for c in r]
         filled = sum(bool(c and c.strip()) for c in cells) / len(cells)
-        grid = mend_cuts(page, tb, grid)
-        head, rect = header_rows_above(page, tb, lines, body)
-        out.append((rect or pymupdf.Rect(tb.bbox), table_text(head + expand_rows(grid, tall_rows(page, tb, grid))), filled < .15))
+        grid = mend_cuts(page, tb, grid, sups)
+        head, rect = header_rows_above(page, tb, lines, body, sups)
+        out.append((rect or pymupdf.Rect(tb.bbox), table_text(head + expand_rows(grid, tall_rows(page, tb, grid, sups))), filled < .15))
     return out
 
 
