@@ -366,12 +366,18 @@ class CommandJudge:
         return JUDGE_PROMPT.format(question=item["question"], answer_key=item["answer_key"],
                                    required="\n".join("- " + f for f in item["required"]), answer=item["answer"])
 
-    def judge(self, items):
+    def judge_iter(self, items):
+        """Yield (index, label) as each call comes back, in the shuffled call order. The caller can write
+        each label at once, so a kill mid-run keeps every label already returned."""
         order = list(range(len(items)))
         random.Random(self.seed).shuffle(order)
-        labels = [None] * len(items)
         for i in order:
-            labels[i] = self._one(items[i])
+            yield i, self._one(items[i])
+
+    def judge(self, items):
+        labels = [None] * len(items)
+        for i, lab in self.judge_iter(items):
+            labels[i] = lab
         return labels
 
     def _one(self, item):
@@ -470,11 +476,12 @@ def main(argv=None):
             return 2
         judge = CommandJudge(a.judge_cmd, seed=a.judge_seed)
         items = [blind_item(gold[latest[k]["id"]], latest[k]["answer"]) for k in pending]
-        labels = judge.judge(items)
         done = 0
-        for k, lab in zip(pending, labels):
+        # each label is written as it returns: a kill keeps what is done and the rerun sends only the rest
+        for idx, lab in judge.judge_iter(items):
             if lab is None:
                 continue
+            k = pending[idx]
             g = grades[k]
             cat = gold[latest[k]["id"]]["category"]
             # a judge-all record keeps what code said, even "needs_judge", so agreement can be counted later

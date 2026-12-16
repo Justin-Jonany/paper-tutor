@@ -541,3 +541,38 @@ def test_without_judge_all_only_undecided_items_are_sent_and_no_code_verdict_is_
     assert len(judge_calls(judged)) == 4
     assert all("code_outcome" not in v for v in latest(judged).values())
     assert {k[2]: v["graded_by"] for k, v in latest(judged).items()}[f"{PAPER}-q01"] == "code"
+
+
+# ---- a kill in the middle of the judge calls keeps the labels already returned ----------
+# Kills the grading process (the stub's parent) during its 4th call, once.
+KILLER = textwrap.dedent('''
+    import json, os, re, signal, sys
+    prompt = sys.stdin.read()
+    log = sys.argv[1]
+    with open(log, "a") as f:
+        f.write("x\\n")
+    n = sum(1 for _ in open(log))
+    if n == 4 and not os.path.exists(log + ".killed"):
+        open(log + ".killed", "w").close()
+        os.kill(os.getppid(), signal.SIGKILL)
+    m = re.search(r"LABEL=(\\w+)", prompt)
+    print(json.dumps({"label": m.group(1) if m else "wrong", "reason": "stub"}))
+''')
+
+
+def test_a_kill_during_judge_all_keeps_the_labels_already_returned(judged):
+    import subprocess
+    stub = judged["tmp"] / "killer.py"
+    stub.write_text(KILLER)
+    log = judged["tmp"] / "kill.log"
+    args = [sys.executable, str(ROOT / "evals" / "grade.py"), "--results", str(judged["res"]), "--goldens", str(GOLDENS),
+            "--out", str(judged["grades"]), "--judge-cmd", f"{sys.executable} {stub} {log}", "--run-judge", "--judge-all"]
+    first = subprocess.run(args, capture_output=True, text=True)
+    assert first.returncode != 0
+    kept = [g for g in common.read_jsonl(judged["grades"])[0] if g.get("graded_by") == "judge"]
+    assert len(kept) == 3                                       # calls 1-3 were written before the kill on call 4
+    before = len(log.read_text().splitlines())
+    assert subprocess.run(args, capture_output=True, text=True).returncode == 0
+    assert len(log.read_text().splitlines()) - before == 2      # only the two unlabelled items are sent again
+    by_id = {k[2]: v for k, v in latest(judged).items()}
+    assert {i: by_id[i]["outcome"] for i in JUDGED} == JUDGED and by_id[f"{PAPER}-q01"]["outcome"] == "wrong"
