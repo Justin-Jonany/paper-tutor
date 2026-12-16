@@ -209,8 +209,6 @@ def test_result_is_withheld_when_no_room_is_left(big_app, engine):
     assert "context window full" in tool["result"] and tool["tokens"] == 0
 
 
-@pytest.mark.xfail(strict=True, reason="Each parallel result is sized against the same stale usage, so four "
-                   "results of 2500 tokens can overflow the window together (room is not reduced per result).")
 def test_four_parallel_tool_results_never_overflow(big_app, engine):
     ctx = 9000
     set_cfg(big_app, engine, ctx=ctx, max_gen=100)

@@ -1132,6 +1132,9 @@ def chat_turn(payload, emit):
                                          "function": {"name": c["name"], "arguments": c["args"] or "{}"}}
                                         for i, c in enumerate(calls)]})
         emit({"type": "tool_break"})   # the text so far belongs to a pre-tool-call remark
+        # What the window has left after the engine's last count; every result of this round takes from it.
+        room = ctx - (usage.get("prompt_tokens", fixed_tokens + hist_tokens) +
+                      usage.get("completion_tokens", 0)) - CFG["max_gen"] - MARGIN
         for i, c in enumerate(calls):
             cid = c["id"] or f"call_{n_calls}_{i}"
             if n_calls >= CFG["max_tool_calls"]:
@@ -1152,14 +1155,13 @@ def chat_turn(payload, emit):
                     made.add(call_key(c["name"], args))
                     result, tok, cut = capped(run_tool(c["name"], args, key))
                 n_calls += 1
-            # Never let one result overflow the context: shrink it to what fits.
-            room = ctx - (usage.get("prompt_tokens", fixed_tokens + hist_tokens) +
-                          usage.get("completion_tokens", 0)) - CFG["max_gen"] - MARGIN
+            # Never let the results overflow the context: shrink each to what is left after the ones before it.
             if tok > room > 0:
                 result = cut_to_tokens(result, room) + "\n\n[OUTPUT CUT: the context window is nearly full.]"
                 tok, cut = count_tokens(result), True
             elif room <= 0:
                 result, tok, cut = "[context window full: result not shown. Answer from what you have.]", 0, True
+            room -= count_tokens(result) + 8   # 8: the per-message overhead the history budget uses
             sources.append(result)
             try:
                 shown_args = json.loads(c["args"] or "{}")
