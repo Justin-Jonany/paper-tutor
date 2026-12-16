@@ -345,7 +345,7 @@ class ModelManager:
             if self.gate is not None and not self.gate.acquire(blocking=False):
                 raise Refused(409, "busy", "An answer is being written. Wait for it to end, or press Stop, then switch models.")
             try:
-                prev = self._loaded
+                prev, self._loaded = self._loaded, None   # from here on no question may go to the old model
                 self._notice = ""
                 self._switch = {"to": mid, "since": time.monotonic()}
             finally:

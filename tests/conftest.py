@@ -217,14 +217,16 @@ tutor.main()
 def start_tutor(engine, data_dir, context_dir):
     procs = []
 
-    def start(*extra, engine_url=None, port_tries=3, data=None):
+    def start(*extra, engine_url=None, port_tries=3, data=None, env=None, managed=False):
+        """`managed`: no --engine, so the app launches the llama-server on PATH itself (pass --llama-port and
+        --models-dir in `extra`, and an `env` whose PATH and HOME hold the stand-in)."""
         for attempt in range(port_tries):
             port = free_port()
             proc = subprocess.Popen(
                 [sys.executable, "-c", LAUNCH, str(ROOT), json.dumps([TEST_ALWAYS, PAPER_ID, TEST_NOTES]),
-                 "--engine", engine_url or engine.url, "--port", str(port),
+                 *([] if managed else ["--engine", engine_url or engine.url]), "--port", str(port),
                  "--data-dir", str(data or data_dir), "--context-dir", str(context_dir), "--quiet", *extra],
-                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env)
             procs.append(proc)
             for _ in range(100):
                 if proc.poll() is not None:

@@ -60,6 +60,8 @@ class FakeEngine:
             self.queue, self.requests = [], []
             self.n_ctx = self.default_ctx
             self.model = "fake-model-q4"
+            self.default_text = "Default fake answer."   # what a chat request gets when no turn is scripted
+            self.default_delay = 0.0                     # seconds before every delta of that answer
             self.health_status = 200
             self.models_delays = []                       # seconds to hold the next /v1/models answers, one entry per request
             self.disconnects = 0
@@ -168,7 +170,7 @@ class _Handler(BaseHTTPRequestHandler):
     def _chat(self, body):
         e = self.engine
         with e._lock:
-            turn = e.queue.pop(0) if e.queue else Turn(text="Default fake answer.")
+            turn = e.queue.pop(0) if e.queue else Turn(text=e.default_text, delay=e.default_delay)
         if callable(turn):
             turn = turn(body)
         prompt = e.prompt_tokens(body)
