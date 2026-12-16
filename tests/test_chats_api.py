@@ -897,3 +897,25 @@ def test_a_dead_page_mid_request_does_not_leave_a_generating_row(populated, engi
     c.close()
     assert wait_for(lambda: ok(populated, "GET", f"/api/chats/{populated.chat_id}")["messages"][-1]["status"] in ("partial", "complete"), timeout=15)
     assert not populated.app.chat_store().is_generating(populated.chat_id)
+
+
+def test_a_turn_that_begins_between_the_check_and_the_delete_leaves_the_paper_and_its_chats(srv, engine, monkeypatch):
+    chat = new_chat(srv)
+    store = srv.app.chat_store()
+    real = store.paper_summary
+    # the race made exact: the handler's own check runs as if no answer had begun yet
+    monkeypatch.setattr(store, "paper_summary", lambda pid: {**real(pid), "generating": 0})
+    gate = threading.Event()
+    engine.script(Turn(text="one two three four", gate=gate, pause_after=1))
+    t = threading.Thread(target=lambda: ask_saved(srv, chat, "q", parent=None))
+    t.start()
+    try:
+        assert wait_for(lambda: ok(srv, "GET", f"/api/chats/{chat['id']}")["messages"][-1:] != [] and
+                        ok(srv, "GET", f"/api/chats/{chat['id']}")["messages"][-1]["status"] == "generating")
+        assert "being written" in ok(srv, "DELETE", f"/api/papers/{PAPER_ID}", status=409)["error"]
+        assert PAPER_ID in [e["id"] for e in ok(srv, "GET", "/api/papers")]   # not removed first and refused after
+        assert ok(srv, "GET", f"/api/chats/{chat['id']}")["chat"]["id"] == chat["id"]
+    finally:
+        gate.set()
+        t.join()
+    assert ok(srv, "DELETE", f"/api/papers/{PAPER_ID}")["removed"] == PAPER_ID   # the lock was released

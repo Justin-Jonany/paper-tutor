@@ -1165,6 +1165,10 @@ class Handler(BaseHTTPRequestHandler):
         if not m or m[2] or m[3]:
             return self._send(404, {"error": "not found"})
         pid = urllib.parse.unquote(m[1])
+        # The question lock is held from the check to the delete: an answer that began in between would otherwise be
+        # refused inside delete_paper after the paper had already left the library, leaving its chats behind.
+        if not busy.acquire(blocking=False):
+            return self._send(409, {"error": "an answer is being written; wait for it to end or stop it first"})
         try:
             # A paper's chats and highlights go with it. Refused first if chats are down or one is being written,
             # so nothing is half-removed; the library goes before the chats, so a crash between leaves chats
@@ -1182,6 +1186,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(e.status, {"error": str(e)})
         except (chats.ChatsError, sqlite3.Error) as e:
             return self._chats_failed(e)
+        finally:
+            busy.release()
         self._send(200, {"removed": pid, "chats": n, "highlights": h})
 
     def _read_body(self, limit):
