@@ -85,6 +85,9 @@ The owner's Codex subscription ran out, so Codex is no longer used. The cross-ch
 ### 2026-12-15 — The judge grades every answer
 For the dev baselines the judge (Claude Sonnet through the CLI, tools off) grades every answer of every local model, not only those the code grader cannot decide; the code grade is kept beside it as a cross-check. A 5-call pilot measured about 4,000 tokens and 6 seconds per call, so three models on the 56 dev items is about 168 calls. Decided by the owner.
 
+### 2026-12-16 — Frontier-model comparison arm
+`evals/run_frontier.py` answers the golden questions with a frontier model through the Claude CLI, so the local models can be set beside it in the same report. It gets what the app's baseline gets (the shared tutor instructions, the parsed paper text from `blocks.json`, the question), writes the same result lines as `run.py`, and is graded by `grade.py` and `report.py` unchanged. Known unfairness: it has no tools (so the instructions get one extra line saying so, and the appendix is included in full, where the local prompt leaves it to the tools and may drop sections to fit its token limit); it reads the parsed text, not the PDF; the CLI adds its own system prompt; one repeat, so a single run per question; the local models run at the app's sampling and this one at the CLI's. No notes or chats are sent; the app's baseline has none either. Dev papers only; held-out ids are refused without `--final-run`. Run once for the 56 dev items with the owner's approval (gate G3).
+
 ## Status log
 
 - 2026-12-02: repo created (private), initial commit pushed, plan written. The three profile files, models, papers, logs and data are ignored by git.
