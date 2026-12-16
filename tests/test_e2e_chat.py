@@ -316,3 +316,75 @@ def test_new_chat_clears_only_the_open_paper(page, two_papers, engine, watched):
     pick(page, "First paper")
     expect(page.locator(".msg.bot")).to_have_text("A answer")
     assert watched == []
+
+
+def hold_chat_lists(page):
+    """Delay every GET /api/chats?paper= until release() is called: the slow machine, made exact."""
+    held, hold = [], [1]
+
+    def handle(route):
+        if hold:
+            held.append(route)
+        else:
+            route.continue_()
+    page.route("**/api/chats?paper=*", handle)
+
+    def release():
+        hold.clear()
+        for r in held:
+            r.continue_()
+        held.clear()
+    return held, release
+
+
+def questions_in(two_papers, paper_id):
+    out = []
+    for c in json.loads(two_papers.get("/api/chats?paper=" + paper_id)[1])["chats"]:
+        view = json.loads(two_papers.get("/api/chats/" + c["id"])[1])
+        out += [m["content"] for m in view["messages"] if m["role"] == "user"]
+    return out
+
+
+def test_what_is_typed_while_the_new_papers_chats_are_loading_stays_in_the_box(page, two_papers, engine, watched):
+    engine.script(say("Answer about the first."), say("Answer about the second."))
+    page.goto(two_papers.base)
+    expect(page.locator(".paper")).to_have_count(2)
+    pick(page, "First paper")
+    page.fill("#q", "question one")
+    page.press("#q", "Enter")
+    expect(page.locator(".msg.bot")).to_have_text("Answer about the first.")
+    held, release = hold_chat_lists(page)
+    pick(page, "Second paper")
+    page.fill("#q", "typed during the load")
+    release()
+    expect(page.locator("#log .msg")).to_have_count(0)
+    page.wait_for_function("() => !document.getElementById('chat-reason').textContent")   # the page has settled
+    expect(page.locator("#q")).to_have_value("typed during the load")   # not wiped when the chats arrived
+    page.press("#q", "Enter")
+    expect(page.locator(".msg.bot")).to_have_text("Answer about the second.")
+    assert questions_in(two_papers, "second-paper") == ["typed during the load"]
+    assert questions_in(two_papers, PAPER_ID) == ["question one"]
+    assert watched == []
+
+
+def test_enter_pressed_while_the_new_papers_chats_are_loading_asks_that_paper_once(page, two_papers, engine, watched):
+    engine.script(say("Answer about the first."), say("Answer about the second."))
+    page.goto(two_papers.base)
+    expect(page.locator(".paper")).to_have_count(2)
+    pick(page, "First paper")
+    page.fill("#q", "question one")
+    page.press("#q", "Enter")
+    expect(page.locator(".msg.bot")).to_have_text("Answer about the first.")
+    held, release = hold_chat_lists(page)
+    pick(page, "Second paper")
+    page.fill("#q", "pressed during the load")
+    page.press("#q", "Enter")
+    page.wait_for_timeout(200)   # the question is waiting for the chats; nothing has been sent anywhere
+    assert engine.chat_requests()[1:] == []
+    release()
+    expect(page.locator(".msg.bot")).to_have_text("Answer about the second.")
+    expect(page.locator("#q")).to_have_value("")
+    assert questions_in(two_papers, "second-paper") == ["pressed during the load"]
+    assert questions_in(two_papers, PAPER_ID) == ["question one"]
+    assert len(engine.chat_requests()) == 2
+    assert watched == []

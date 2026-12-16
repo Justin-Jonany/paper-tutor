@@ -321,7 +321,9 @@ function saveDraft() {
 }
 function loadDraft() {
   const d = drafts.get(draftKey());
-  if (!d && S.keepBox) { S.keepBox = false; return; }   // typed before any paper was open: it stays in the box
+  // The box was emptied (or held text typed before any paper was open) when the paper changed, so whatever it
+  // holds now is the reader's own, typed while the chats were still loading: it stays, and is never overwritten.
+  if (S.keepBox && (!d || composer.hasContent())) { S.keepBox = false; return; }
   S.keepBox = false;
   setEditing(d?.editing || null);
   composer.restore(d);
@@ -390,6 +392,8 @@ function loadPaper() {
 function open(id) {
   if (S.cur?.chat.id === id) return;
   saveDraft();
+  // Same as a paper change: the old chat's draft leaves the box now, and what is typed until the chat arrives stays.
+  setEditing(null); composer.restore(null); S.keepBox = true;
   const seq = ++S.seq;
   flash("");
   // A question typed while the chat is still on its way waits for it (see submit).
@@ -397,7 +401,11 @@ function open(id) {
     try {
       const view = await api("GET", "/api/chats/" + enc(id));
       if (seq === S.seq) showChat(view);
-    } catch (e) { if (seq === S.seq) flash("The chat could not be opened: " + e.message); }
+    } catch (e) {
+      if (seq !== S.seq) return;
+      flash("The chat could not be opened: " + e.message);
+      loadDraft();   // the old chat stays open: its draft comes back unless the reader typed something since
+    }
   })().finally(() => { if (seq === S.seq) S.loading = null; });
 }
 
@@ -605,13 +613,14 @@ async function regenerate(m) {
 }
 
 async function submit() {
-  const text = $("q").value.trim();
-  if (!text || busy) return;
+  if (!$("q").value.trim() || busy) return;
   if (!S.libLoaded) { S.pending = true; $("chat-reason").textContent = "The library is still loading; your question is sent as soon as it has."; $("chat-reason").hidden = false; return; }
   if (!S.paper || $("q").disabled) return;
   const paperId = S.paper.id;
   if (S.loading) await S.loading;   // its saved chats are on their way: a question belongs in the most recent one
   if (S.paper?.id !== paperId || busy) return;
+  const text = $("q").value.trim();   // read after the wait: the reader may have typed more meanwhile
+  if (!text) return;
   const atts = composer.attachments.map((a) => (a.type === "quote" ? { type: "quote", text: a.text, page: a.page, block_id: a.block_id ?? null }
     : { type: "region", page: a.page, box: a.box, image: a.image }));
   let c;
@@ -637,7 +646,7 @@ export const chat = {
       saveDraft();
       // The other paper's chats are still on their way: until they arrive the box must not hold this paper's draft,
       // or Enter in that gap would send it into the new paper's chat.
-      if (oldId !== null) { setEditing(null); composer.restore(null); }
+      if (oldId !== null) { setEditing(null); composer.restore(null); S.keepBox = true; }
     }
     if (oldId === null && newId !== null) S.keepBox = true;
     S.paper = entry || null;

@@ -1,0 +1,120 @@
+...............................................................x........ [ 10%]
+...............x........................................................ [ 20%]
+.............................................................F.......... [ 30%]
+........................................................................ [ 40%]
+...........................................xxx.......................... [ 50%]
+........................................................................ [ 60%]
+........................................................................ [ 70%]
+........................................................................ [ 80%]
+........................................................................ [ 90%]
+..................................................x....................  [100%]
+=================================== FAILURES ===================================
+_ test_each_paper_keeps_its_own_conversation_while_the_page_is_open[chromium] __
+
+page = <Page url='http://127.0.0.1:59952/'>
+two_papers = <conftest.Tutor object at 0x10cec40c0>
+engine = <fake_engine.FakeEngine object at 0x10b4f7230>, watched = []
+
+    def test_each_paper_keeps_its_own_conversation_while_the_page_is_open(page, two_papers, engine, watched):
+        engine.script(say("Answer about the first."), say("Answer about the second."))
+        page.goto(two_papers.base)
+        expect(page.locator(".paper")).to_have_count(2)
+        pick(page, "First paper")
+        page.fill("#q", "question one")
+        page.press("#q", "Enter")
+        expect(page.locator(".msg.bot")).to_have_text("Answer about the first.")
+        pick(page, "Second paper")
+        expect(page.locator("#log .msg")).to_have_count(0)   # a fresh conversation, not the first one's
+        page.fill("#q", "question two")
+        page.press("#q", "Enter")
+>       expect(page.locator(".msg.bot")).to_have_text("Answer about the second.")
+E       AssertionError: Locator expected to have text 'Answer about the second.'
+E       Actual value: None
+E       Error: element(s) not found 
+E       Call log:
+E         - Expect "to_have_text" locator(".msg.bot") with timeout 20000ms
+E         - waiting for locator(".msg.bot")
+E       
+E       Aria snapshot:
+E       - banner:
+E         - heading "Paper tutor" [level=1]
+E         - button "Library" [pressed]
+E         - button "Chat" [pressed]
+E         - text: engine http://127.0.0.1:55325 ok, context 40,960
+E       - main:
+E         - complementary "Library, chats and highlights":
+E           - group "Left panel":
+E             - button "Library" [pressed]
+E             - button "Chats"
+E             - button "Highlights"
+E           - heading "Library" [level=2]
+E           - button "Add PDFs..."
+E           - text: or drop PDF files here
+E           - textbox "arXiv ids or links":
+E             - /placeholder: arXiv ids or links, separated by spaces, commas or new lines
+E           - button "Add from arXiv"
+E           - list
+E           - list:
+E             - listitem:
+E               - button "First paper Ready · 4 pages"
+E               - button "Rename First paper": ✎
+E               - button "Delete First paper": ×
+E             - listitem:
+E               - button "Second paper Ready · 4 pages"
+E               - button "Rename Second paper": ✎
+E               - button "Delete Second paper": ×
+E         - separator "Resize the library"
+E         - region "PDF":
+E           - toolbar "PDF controls":
+E             - button "Previous page": ‹
+E             - spinbutton "Page number": "1"
+E             - text: / 1
+E             - button "Next page": ›
+E             - button "Zoom out": −
+E             - combobox "Zoom":
+E               - option "Fit width 65%" [selected]
+E               - option "Fit page"
+E               - option "50%"
+E               - option "75%"
+E               - option "100%"
+E               - option "125%"
+E               - option "150%"
+E               - option "200%"
+E               - option "300%"
+E             - button "Zoom in": +
+E             - button "Fit width"
+E             - button "Find"
+E             - button "Select region"
+E           - region "Page ⁨1⁩": A page of text.
+E         - separator "Resize the chat"
+E         - region "Chat":
+E           - text: Second paper
+E           - button "Chat" [pressed]
+E           - button "Context"
+E           - button "New chat" [disabled]
+E           - button "Export" [disabled]
+E           - button "Stop" [disabled]
+E           - separator "Drag to make the box taller, double-click to reset"
+E           - textbox "Ask about the paper. Enter sends, Shift+Enter adds a line."
+E           - button "Send"
+
+tests/test_e2e_chat.py:171: AssertionError
+=============================== warnings summary ===============================
+tests/test_e2e_chat.py::test_the_chat_follows_the_stream_while_the_reader_is_at_the_bottom[chromium]
+  /Users/justinjonany/Projects/paper-tutor-wt/chats/.venv/lib/python3.13/site-packages/_pytest/fixtures.py:1392: PytestRemovedIn10Warning: Session-scoped fixtures defined as instance methods are deprecated.
+  Instance attributes set in the 'base_url' fixture will NOT be visible to test methods,
+  as each test gets a new instance while the fixture runs only once per class.
+  Use a @classmethod decorator below @pytest.fixture and set attributes on cls instead.
+  See https://docs.pytest.org/en/stable/deprecations.html#class-scoped-fixture-as-instance-method
+    fixturefunc = resolve_fixture_function(fixturedef, request)
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+XFAIL tests/test_api.py::test_engine_closing_mid_answer_is_not_a_finished_answer - When the engine closes the stream without [DONE] or a finish reason, stream_completion treats the cut-off text as a complete answer and sends 'done' with no warning.
+XFAIL tests/test_budget.py::test_four_parallel_tool_results_never_overflow - Each parallel result is sized against the same stale usage, so four results of 2500 tokens can overflow the window together (room is not reduced per result).
+XFAIL tests/test_ingest.py::test_malformed_html_gives_a_clear_error[empty] - convert() hits `None.get_text()` on a page with no document title and dies with an AttributeError; it should say the file is not an arXiv HTML paper.
+XFAIL tests/test_ingest.py::test_malformed_html_gives_a_clear_error[plain-text] - convert() hits `None.get_text()` on a page with no document title and dies with an AttributeError; it should say the file is not an arXiv HTML paper.
+XFAIL tests/test_ingest.py::test_malformed_html_gives_a_clear_error[no-title] - convert() hits `None.get_text()` on a page with no document title and dies with an AttributeError; it should say the file is not an arXiv HTML paper.
+XFAIL tests/test_tools.py::test_read_section_resolves_a_bare_appendix_letter - An appendix letter alone ('B') is not a number the matcher knows, so it falls back to a substring match and returns the Abstract.
+FAILED tests/test_e2e_chat.py::test_each_paper_keeps_its_own_conversation_while_the_page_is_open[chromium]
+1 failed, 712 passed, 6 xfailed, 1 warning in 173.60s (0:02:53)

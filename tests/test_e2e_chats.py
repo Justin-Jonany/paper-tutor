@@ -731,3 +731,36 @@ def test_deleting_a_paper_while_an_answer_is_being_written_says_why_it_did_not_h
     page.locator(".paper .confirm .danger").click()
     expect(page.locator("#results li.err")).to_contain_text("could not delete: an answer is being written for this paper")
     expect(page.locator(".paper")).to_have_count(1)
+
+
+def test_what_is_typed_while_another_chat_is_opening_stays_and_goes_to_that_chat(page, srv, engine, watched):
+    engine.script(say("an answer"))
+    a, b = make_chat(srv, "Chat A"), make_chat(srv, "Chat B")
+    open_page(page, srv)
+    chats_tab(page)
+    item(page, "Chat A").locator(".copen").click()
+    expect(page.locator("#chat-title")).to_be_visible()
+    held, hold = [], [1]
+
+    def handle(route):
+        if hold and route.request.method == "GET":
+            held.append(route)
+        else:
+            route.continue_()
+    page.route(f"**/api/chats/{b}", handle)
+    item(page, "Chat B").locator(".copen").click()
+    page.fill("#q", "typed while opening")
+    deadline = time.monotonic() + 10
+    while not held and time.monotonic() < deadline:
+        page.wait_for_timeout(20)   # the held request has reached the route
+    assert held
+    hold.clear()
+    held[0].continue_()
+    expect(item(page, "Chat B")).to_have_attribute("aria-current", "true")
+    page.wait_for_function("() => !document.getElementById('chat-reason').textContent")
+    expect(page.locator("#q")).to_have_value("typed while opening")   # the arriving chat did not wipe it
+    page.press("#q", "Enter")
+    expect(page.locator(".msg.bot")).to_have_text("an answer")
+    assert [m["content"] for m in jget(srv, f"/api/chats/{b}")["messages"] if m["role"] == "user"] == ["typed while opening"]
+    assert not jget(srv, f"/api/chats/{a}")["messages"]
+    assert watched == []

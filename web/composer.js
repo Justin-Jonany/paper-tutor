@@ -62,6 +62,7 @@ export function initComposer(send, onChange) {
     get attachments() { return atts.slice(); },
     add(list) { atts.push(...list); draw(); },
     // What the box holds, so a draft can be put away and brought back (changing chat must not erase it).
+    hasContent: () => !!q.value || atts.length > 0,
     snapshot: () => ({ text: q.value, atts: atts.slice() }),
     restore(d) { q.value = d?.text || ""; atts = d?.atts ? d.atts.slice() : []; draw(); },
     // A line above the box ("Editing ...") with a way out.
