@@ -653,10 +653,11 @@ EXPONENT_PIECE = re.compile(r"^[+\-\u2212]?\d{0,3}$")      # a sign may be a spa
 
 
 def exponents(page):
-    """(base end + exponent, box) for each run of digits set smaller and raised right after a base
-    that ends in a letter, digit or closing bracket: the '25' of 10^25. The finder and the word reader
-    glue it to the base ('1025'), so a table cell would read as another number. The base's last
-    character comes along because it tells which of several equal digits the exponent is. Marks
+    """(base's last token + exponent, box, length of that token) for each run of digits set smaller
+    and raised right after a base that ends in a letter, digit or closing bracket: the '25' of 10^25.
+    The finder and the word reader glue it to the base ('1025'), so a table cell would read as another
+    number. The whole last token comes along because it tells which of several equal digits the exponent
+    is: a single character would also match inside another number in the cell ('1.05'). Marks
     set as a superscript (daggers, letters) are not digits and stay as they are. Spans are matched
     across lines: the reader may put a raised run on a line of its own."""
     spans = [sp for blk in page.get_text("dict", flags=pymupdf.TEXT_MEDIABOX_CLIP)["blocks"] if blk["type"] == 0
@@ -685,23 +686,25 @@ def exponents(page):
                 run.append(nxt)
                 edge = nxt["bbox"][2]
         text = "".join(r["text"] for r in run).strip()
-        tail = base["text"].rstrip()[-1:]
+        token = (base["text"].split() or [""])[-1]
+        tail = token[-1:]
         if EXPONENT.match(text) and (tail.isalnum() or tail in ")]"):
             used.update(id(r) for r in run)
             box = pymupdf.Rect(run[0]["bbox"])
             for r in run:
                 box |= pymupdf.Rect(r["bbox"])
-            out.append((tail + text, box))
+            out.append((token + text, box, len(token)))
     return out
 
 
 def mark_exponents(text, sups):
-    """text with '^' before each exponent of sups (from exponents()) that it holds. Each is looked
+    """text with '^' after the base of each exponent of sups (from exponents()) that it holds. A key
+    counts only as a whole number, not inside another one ('1.05' for the key '105'). Each is looked
     for from the start: a marked one no longer matches, so a repeated key marks the next place."""
-    for key, _ in sups:
-        i = text.find(key)
-        if i >= 0:
-            text = text[:i + 1] + "^" + text[i + 1:]
+    for key, _, cut in sups:
+        m = re.search(r"(?<![\w.])" + re.escape(key) + r"(?!\w|\.\d)", text)
+        if m:
+            text = text[:m.start() + cut] + "^" + text[m.start() + cut:]
     return text
 
 

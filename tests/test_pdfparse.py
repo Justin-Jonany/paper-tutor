@@ -1222,8 +1222,25 @@ def test_exponents_marks_only_digits_raised_after_a_base():
     page.insert_text((72 + pymupdf.get_text_length("12", fontname="helv", fontsize=9), 134), "3", fontsize=6, fontname="helv")   # lowered
     page.insert_text((72, 160), "12", fontsize=9, fontname="helv")
     page.insert_text((72 + pymupdf.get_text_length("12", fontname="helv", fontsize=9), 156), "a", fontsize=6, fontname="helv")  # a letter
-    assert [k for k, _ in pdfparse.exponents(page)] == ["23"]
-    assert pdfparse.mark_exponents("1223", [("23", None)]) == "122^3"
+    assert [k for k, *_ in pdfparse.exponents(page)] == ["123"]
+    assert pdfparse.mark_exponents("1223 123", [("123", None, 2)]) == "1223 12^3"
+    assert pdfparse.mark_exponents("10 x 105 and 105", [("105", None, 2), ("105", None, 2)]) == "10 x 10^5 and 10^5"
+
+
+def test_an_exponent_is_put_on_its_own_base_and_not_on_equal_digits_inside_another_number(tmp_path):
+    b = Builder()
+    page = b.new_page()
+    b.heading(72, 72, "1 Results")
+    b.text(72, 110, 468, "Table 1: Rates at three invented sites.", size=9, h=20)
+    rows = [["Site", "Rate", "Count"], ["Alder", "1.05 x 10", "88"], ["Birch", "2.10 x 10", "12"], ["Cedar", "3.30 x 10", "31"]]
+    draw_table(page, 72, 135, rows, col_w=110)
+    for r, sup in ((1, "5"), (2, "3"), (3, "7")):
+        x = 72 + 110 + 4 + pymupdf.get_text_length(rows[r][1], fontname="helv", fontsize=9)
+        page.insert_text((x, 135 + (r + 1) * 18 - 5 - 4), sup, fontsize=6, fontname="helv")
+    b.para(72, 230, 468, prose(3, 1))
+    data = parse_pdf(b.save(tmp_path / "e.pdf"), tmp_path / "pkg", "e")
+    table = next(x for x in data["blocks"] if x["type"] == "table")
+    assert [r.split("; ")[1] for r in table["text"].split("\n")] == ["Rate = 1.05 x 10^5", "Rate = 2.10 x 10^3", "Rate = 3.30 x 10^7"]
 
 
 def half_ruled_table(path):
