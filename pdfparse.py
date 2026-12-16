@@ -17,6 +17,7 @@ from a topic:
               ("A Title", "A.1 Title") once numbered sections have been seen,
               or any heading after the references; wherever it sits
 """
+import bisect
 import json
 import math
 import os
@@ -131,6 +132,8 @@ def numbered_lead(segs):
     if style is None or not rest:
         return ""
     title = title.strip()
+    if not title:                                # a styled number alone, then body text
+        return ""
     if title[-1] not in ".:" and rest[0] in ".:":
         title += rest[0]                         # the full stop after the title is set in the body font
     return clean(segs[k][0].strip() + " " + title)
@@ -527,6 +530,8 @@ def split_runin(b):
         return None                    # not the start of a sentence: a name followed by a citation's punctuation
     number = lead.split(" ", 1)[0]
     if RUNIN_NUMBER.match(number):
+        if number.endswith(")") and lead[-1] == ":" and lead[-2:-1] != ".":
+            return None                # "1) Term: text" is an item of a list in the body; a run-in title ends in a full stop (maybe then a colon)
         title = lead[len(number):].strip()          # "1.1. Title." and "a) Title.": the number sets the rank
         if not rest or not title[:1].isupper():
             return None
@@ -651,55 +656,100 @@ EXPONENT_PIECE = re.compile(r"^[+\-\u2212]?\d{0,3}$")      # a sign may be a spa
 
 
 def exponents(page):
-    """(base end + exponent, box) for each run of digits set smaller and raised right after a base
-    that ends in a letter, digit or closing bracket: the '25' of 10^25. The finder and the word reader
-    glue it to the base ('1025'), so a table cell would read as another number. The base's last
-    character comes along because it tells which of several equal digits the exponent is. Marks
+    """(base's last token + exponent, box, length of that token) for each run of digits set smaller
+    and raised right after a base that ends in a letter, digit or closing bracket: the '25' of 10^25.
+    The finder and the word reader glue it to the base ('1025'), so a table cell would read as another
+    number. The whole last token comes along because it tells which of several equal digits the exponent
+    is: a single character would also match inside another number in the cell ('1.05'). Marks
     set as a superscript (daggers, letters) are not digits and stay as they are. Spans are matched
     across lines: the reader may put a raised run on a line of its own."""
     spans = [sp for blk in page.get_text("dict", flags=pymupdf.TEXT_MEDIABOX_CLIP)["blocks"] if blk["type"] == 0
              for ln in blk["lines"] for sp in ln["spans"] if sp["text"].strip()]
-    rows = {}
-    for sp in spans:
-        rows.setdefault(int(sp["origin"][1] // 4), []).append(sp)
+    # Every lookup is by x within the few 4-point bands a base can sit in, so the work grows with the
+    # spans that are really close, not with all the spans of a band.
+    bands = {}
+    for seq, sp in enumerate(spans):
+        bands.setdefault(int(sp["origin"][1] // 4), []).append((seq, sp))
+    by_end = {k: sorted(v, key=lambda t: t[1]["bbox"][2]) for k, v in bands.items()}
+    by_start = {k: sorted(v, key=lambda t: t[1]["bbox"][0]) for k, v in bands.items()}
+    ends = {k: [t[1]["bbox"][2] for t in v] for k, v in by_end.items()}
+    starts = {k: [t[1]["bbox"][0] for t in v] for k, v in by_start.items()}
+    widest = max((sp["size"] for sp in spans), default=0) * .3
+    LOOK = 64                                       # spans looked at per band: more stacked on one spot is not text
 
     def raised_on(sp, base, edge):
         return (sp["size"] <= .85 * base["size"] and base["origin"][1] - sp["origin"][1] >= .15 * base["size"]
                 and -1 <= sp["bbox"][0] - edge < .3 * base["size"]
                 and sp["bbox"][3] > base["bbox"][1] and sp["bbox"][1] < base["bbox"][3])
 
+    def base_of(sp, y):
+        """The span the piece sp is raised on: the one whose end is nearest to its start."""
+        best = None
+        for k in range(y, y + 6):
+            if k not in by_end:
+                continue
+            left = sp["bbox"][0]
+            at = bisect.bisect_right(ends[k], left + 1)
+            for seq, b in reversed(by_end[k][max(0, at - LOOK):at]):
+                if left - b["bbox"][2] >= widest:
+                    break
+                if b is not sp and raised_on(sp, b, b["bbox"][2]):
+                    key = (left - b["bbox"][2], k, seq)
+                    if best is None or key < best[0]:
+                        best = key, b
+        return best[1] if best else None
+
+    def next_piece(run, y, base, edge):
+        """The first span (by start) that is a raised digit piece on base, right after edge and not in the run."""
+        best = None
+        for k in range(y, y + 6):
+            if k not in by_start:
+                continue
+            at = bisect.bisect_left(starts[k], edge - 1)
+            for seq, n in by_start[k][at:at + LOOK]:
+                if n["bbox"][0] - edge >= .3 * base["size"]:
+                    break
+                if (best is None or (n["bbox"][0], k, seq) < best[0]) and raised_on(n, base, edge) \
+                        and EXPONENT_PIECE.match(n["text"].strip()) and not any(n is r for r in run):
+                    best = (n["bbox"][0], k, seq), n
+                    break
+        return best[1] if best else None
+
     out, used = [], set()
     for sp in sorted((sp for sp in spans if EXPONENT_PIECE.match(sp["text"].strip())), key=lambda sp: sp["bbox"][0]):
         if id(sp) in used:
             continue
         y = int(sp["origin"][1] // 4)
-        near = [b for k in range(y, y + 6) for b in rows.get(k, []) if b is not sp]
-        base = min((b for b in near if raised_on(sp, b, b["bbox"][2])), key=lambda b: sp["bbox"][0] - b["bbox"][2], default=None)
+        base = base_of(sp, y)
         if base is None:
             continue
         run, edge = [sp], sp["bbox"][2]
-        for nxt in sorted((n for n in near if n is not sp and n["bbox"][0] >= edge - 1), key=lambda n: n["bbox"][0]):
-            if raised_on(nxt, base, edge) and EXPONENT_PIECE.match(nxt["text"].strip()):
-                run.append(nxt)
-                edge = nxt["bbox"][2]
+        while len(run) < 4:                         # a longer run cannot be an exponent (sign and three digits)
+            nxt = next_piece(run, y, base, edge)
+            if nxt is None:
+                break
+            run.append(nxt)
+            edge = nxt["bbox"][2]
         text = "".join(r["text"] for r in run).strip()
-        tail = base["text"].rstrip()[-1:]
+        token = (base["text"].split() or [""])[-1]
+        tail = token[-1:]
         if EXPONENT.match(text) and (tail.isalnum() or tail in ")]"):
             used.update(id(r) for r in run)
             box = pymupdf.Rect(run[0]["bbox"])
             for r in run:
                 box |= pymupdf.Rect(r["bbox"])
-            out.append((tail + text, box))
+            out.append((token + text, box, len(token)))
     return out
 
 
 def mark_exponents(text, sups):
-    """text with '^' before each exponent of sups (from exponents()) that it holds. Each is looked
+    """text with '^' after the base of each exponent of sups (from exponents()) that it holds. A key
+    counts only as a whole number, not inside another one ('1.05' for the key '105'). Each is looked
     for from the start: a marked one no longer matches, so a repeated key marks the next place."""
-    for key, _ in sups:
-        i = text.find(key)
-        if i >= 0:
-            text = text[:i + 1] + "^" + text[i + 1:]
+    for key, _, cut in sups:
+        m = re.search(r"(?<![\w.])" + re.escape(key) + r"(?!\w|\.\d)", text)
+        if m:
+            text = text[:m.start() + cut] + "^" + text[m.start() + cut:]
     return text
 
 
@@ -745,13 +795,15 @@ def side_labels(page, rect):
     return out
 
 
-def physical_rows(page, cells, rect, turned, least=2, sups=()):
+def physical_rows(page, cells, rect, turned, least=2, sups=(), keyed_above=False):
     """A table row the finder returned tall, cut into the rows it is typeset as: the words are
     grouped into lines by their vertical position across all the columns, so a label that spans
     several rows can neither join them nor be counted as one of them. cells are the column
     x-ranges, turned the rotated labels of the table. A line with text in one column only is
     a label (when it is the first column) or the wrapped end of a cell. Returns None unless
-    at least `least` lines hold text in two or more columns, i.e. unless the row really is several rows."""
+    at least `least` lines hold text in two or more columns, i.e. unless the row really is several rows.
+    keyed_above says the table row just above this one is a plain data row with a first cell, which is
+    then the first row of a group whose label is set on its first row."""
     words = [w for w in whole_words(page, rect, sups)
              if rect.y0 <= (w[1] + w[3]) / 2 <= rect.y1
              and not any(t.contains(pymupdf.Point((w[0] + w[2]) / 2, (w[1] + w[3]) / 2)) for _, t in turned)]
@@ -778,19 +830,31 @@ def physical_rows(page, cells, rect, turned, least=2, sups=()):
     sparse = (len(data) > 2 and sum(first in lines[i][1] for i in data) <= len(data) / 2
               and all(len(lines[i][1]) >= 2 for i in data))
     rows, labels = [], []                            # data rows; (centre, text, 'above' or None) of each label
+    inline = []                                      # (index of the data row, label) of a label set on a data line
     gap = sorted(lines[b][0] - lines[a][0] for a, b in zip(data, data[1:]) if b == a + 1)
     pitch = gap[len(gap) // 2] if gap else None
+    is_data = set(data)
+    before_of, last = [], None                       # the nearest data line above and below each line, found once
+    for i in range(len(lines)):
+        before_of.append(last)
+        if i in is_data:
+            last = i
+    after_of, nxt = [None] * len(lines), None
+    for i in range(len(lines) - 1, -1, -1):
+        after_of[i] = nxt
+        if i in is_data:
+            nxt = i
     for i, (cy, cols) in enumerate(lines):
-        if i in data:
+        before, after = before_of[i], after_of[i]
+        if i in is_data:
             if sparse and first in cols:
                 labels.append((cy, cols.pop(first), None))
+                inline.append((len(rows), labels[-1]))
             rows.append((cy, cols))
-        elif len(cols) == 1 and first in cols and any(j < i for j in data) and any(j > i for j in data):
-            before = max(j for j in data if j < i)
-            after = min(j for j in data if j > i)
+        elif len(cols) == 1 and first in cols and before is not None and after is not None:
             on_grid = pitch is None or lines[after][0] - lines[before][0] >= 1.5 * pitch
             labels.append((cy, cols[first], "above" if on_grid else None))
-        elif len(cols) == 1 and first in cols and not any(j < i for j in data):
+        elif len(cols) == 1 and first in cols and before is None:
             labels.append((cy, cols[first], "above"))
         elif rows:                                   # the wrapped end of a cell of the row above
             c, text = next(iter(cols.items()))
@@ -799,10 +863,22 @@ def physical_rows(page, cells, rect, turned, least=2, sups=()):
     sides = [l for l in labels if l[2] is None]       # centred on the rows they name
     tops = [l for l in labels if l[2] == "above"]     # on a line of their own above their rows
     width = len(cells)
+    # Labels written on a data line are either at the top of their group's rows or centred on them.
+    # They are top-aligned when the first one is on the cut's first row (no row of its group above it),
+    # when the row above the cut is itself labelled in the first column (the same plain form: the label
+    # on the group's first row), or when the rows above the first label are more than half a group (a
+    # centred label has about as many rows above as below). Each then holds from its row down to the
+    # next label, and the rows before the first one belong to the group of the row above the cut.
+    # Otherwise the rows are named by the nearest label.
+    top_aligned = bool(inline) and len(inline) == len(sides) and (
+        inline[0][0] == 0 or keyed_above
+        or (len(inline) >= 2 and 2 * inline[0][0] > inline[1][0] - inline[0][0] + 2))
     out, current = [], None
-    for cy, cols in rows:
+    for n, (cy, cols) in enumerate(rows):
         label = ""
-        if sides:
+        if top_aligned:
+            label = next((l[1] for r, l in reversed(inline) if r <= n), "")
+        elif sides:
             label = min(sides, key=lambda l: abs(l[0] - cy))[1]
         elif any(l[0] <= cy for l in tops):
             label = max((l for l in tops if l[0] <= cy), key=lambda l: l[0])[1]
@@ -845,7 +921,9 @@ def tall_rows(page, tb, grid, sups=()):
     def cut(n, least):
         r = tb.rows[n]
         cells = [(c[0], c[2]) if c else spare[i] for i, c in enumerate(r.cells[:width])]
-        return physical_rows(page, cells, pymupdf.Rect(r.bbox), turned, least, sups)
+        above = grid[n - 1] if n and n - 1 not in tall else None
+        keyed = bool(above and (above[0] or "").strip() and any(is_number(c or "") for c in above[1:]))
+        return physical_rows(page, cells, pymupdf.Rect(r.bbox), turned, least, sups, keyed)
 
     found = {n: cut(n, 2) for n in tall}
     if any(isinstance(x, GroupRow) for rows in found.values() if rows for x in rows):
@@ -853,7 +931,16 @@ def tall_rows(page, tb, grid, sups=()):
             if not found[n]:
                 again = cut(n, 1)
                 found[n] = again if again and any(isinstance(x, GroupRow) for x in again) else None
-    return {n: rows for n, rows in found.items() if rows}
+    found = {n: rows for n, rows in found.items() if rows}
+    # A group label set on the first row of its group, when the finder put that row in a row of its own
+    # above the cut: the cut's rows before its first label belong to the same group, so that row becomes
+    # the start of the group and its label is no longer a key.
+    for n, rows in list(found.items()):
+        row = grid[n - 1] if n and n - 1 not in found else None
+        if (row and not isinstance(rows[0], GroupRow) and any(isinstance(x, GroupRow) for x in rows)
+                and (row[0] or "").strip() and any(is_number(c or "") for c in row[1:])):
+            found[n - 1] = [GroupRow([row[0].strip()]), [""] + list(row[1:])]
+    return found
 
 
 def join_wrapped(grid):
