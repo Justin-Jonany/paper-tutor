@@ -805,7 +805,15 @@ def saved_turn(turn, user, answer, emit):
         chat_turn(payload, on_event)
     except Closed:
         if not st["ended"]:
-            end("partial", {"stopped": "the page closed the connection"})
+            # A write that fails here is tried once more as an error row, as the error path does: a row left
+            # `generating` would refuse the chat with 409 until the server restarts.
+            try:
+                end("partial", {"stopped": "the page closed the connection"})
+            except (sqlite3.Error, OSError):
+                try:
+                    end("error", {"error": "the page closed the connection and the answer could not be saved as it was"})
+                except (sqlite3.Error, OSError):
+                    pass   # start-up turns a stuck row into a partial one
     except Exception as e:
         reason = str(e) if isinstance(e, EngineError) else f"{type(e).__name__}: {e}"
         if not st["ended"]:

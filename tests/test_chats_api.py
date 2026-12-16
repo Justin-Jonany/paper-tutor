@@ -919,3 +919,31 @@ def test_a_turn_that_begins_between_the_check_and_the_delete_leaves_the_paper_an
         gate.set()
         t.join()
     assert ok(srv, "DELETE", f"/api/papers/{PAPER_ID}")["removed"] == PAPER_ID   # the lock was released
+
+
+def test_a_failed_final_write_after_the_page_closed_still_ends_the_answer(srv, engine, monkeypatch):
+    monkeypatch.setattr(chats, "FLUSH_SECONDS", 0.0)
+    chat = new_chat(srv)
+    store = srv.app.chat_store()
+    real, calls = store.finish, []
+
+    def flaky(*a, **kw):
+        calls.append(a[1])
+        if len(calls) == 1:
+            raise sqlite3.OperationalError("disk I/O error")
+        return real(*a, **kw)
+
+    monkeypatch.setattr(store, "finish", flaky)
+    engine.script(Turn(text="alpha beta gamma delta " * 40, delay=0.03))
+    c, r = srv.request("POST", "/api/chat", {"chat_id": chat["id"], "parent_id": None, "message": "long please"})
+    seen = b""
+    while seen.count(b"\n\n") < 4:
+        seen += r.read1(4096)
+    r.close()
+    c.close()   # the page closes the connection mid-answer
+    assert wait_for(lambda: len(calls) >= 1, timeout=10)
+    # the row must leave "generating" or the chat would be refused with 409 until the server restarts
+    assert wait_for(lambda: ok(srv, "GET", f"/api/chats/{chat['id']}")["messages"][-1]["status"] != "generating", timeout=10)
+    engine.script(say("Next."))
+    ask_saved(srv, chat, "again")   # not refused with 409
+    assert path_texts(srv, chat)[-1] == "Next."
