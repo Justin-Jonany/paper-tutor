@@ -990,3 +990,40 @@ def test_stopping_the_app_while_a_paper_is_parsing_ends_the_parser_child(tmp_pat
         if child and alive(child):
             os.kill(child, signal.SIGKILL)
         server.stderr.close()
+
+
+def test_a_stop_during_start_up_still_ends_a_parser_child_that_already_exists(tmp_path, context_dir):
+    """The library's worker starts a parse child before the app is serving; a SIGTERM that lands then used to take
+    the default action (the process ended at once, the child kept running). The stop is sent from inside start-up, at
+    the exact point after the child exists, so the test does not depend on timing."""
+    from conftest import ROOT, free_port
+    lib = library.Library(tmp_path / "library")
+    meta = lib.add_pdf(make_pdf(["a page"]), "slow.pdf")
+    pidfile = tmp_path / "library" / meta["id"] / "child.pid"
+    script = SERVER.replace("sys.argv = [", """pidfile = sys.argv[3] + "/library/" + sys.argv[6] + "/child.pid"
+import os, signal, time
+def stop_once_the_child_exists(*a, **k):
+    end = time.time() + 30
+    while time.time() < end and not (os.path.exists(pidfile) and open(pidfile).read().strip()):
+        time.sleep(0.02)
+    os.kill(os.getpid(), signal.SIGTERM)
+    time.sleep(5)   # the interrupt arrives here when it is handled; if it is not, the process is already gone
+tutor.chat_store = stop_once_the_child_exists
+sys.argv = [""", 1)
+    server = subprocess.Popen([sys.executable, "-c", script, str(ROOT), str(free_port()), str(tmp_path), str(context_dir),
+                               "import os, sys, time\nopen(sys.argv[2] + '/child.pid', 'w').write(str(os.getpid()))\n"
+                               "print('progress', 1, 2, flush=True)\ntime.sleep(600)", meta["id"]],
+                              stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+    child = None
+    try:
+        server.wait(timeout=45)
+        assert pidfile.exists(), server.stderr.read()
+        child = int(pidfile.read_text())
+        assert wait_for(lambda: not alive(child), timeout=10), "the parser child outlived the app"
+    finally:
+        if server.poll() is None:
+            server.kill()
+            server.wait()
+        if child and alive(child):
+            os.kill(child, signal.SIGKILL)
+        server.stderr.close()

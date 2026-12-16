@@ -1895,19 +1895,21 @@ def main():
             engine.REGISTRY, dirs={"models": Path(a.models_dir), "cache": Path.home() / ".cache" / "klavis-models"},
             port=a.llama_port, ctx=a.ctx, data_dir=CFG["data_dir"], log_dir=Path(a.log_dir), gate=busy,
             use_draft=False if a.no_draft else None)
-    lib().start()
-    try:
-        chat_store()   # opened now so a file left by a crash is repaired before the first request
-    except chats.ChatsError as e:
-        print(f"[tutor] {e}", file=sys.stderr, flush=True)
-    srv = ThreadingHTTPServer(("127.0.0.1", a.port), Handler)
-    srv.daemon_threads = True
     # start.sh stops the app with SIGTERM, which would end the process at once and leave a parse child running; as
-    # an interrupt it takes the same way out as Ctrl-C, through the `finally` below.
+    # an interrupt it takes the same way out as Ctrl-C, through the `finally` below. Installed before the library's
+    # worker starts: a parse child can exist from that moment, and a stop in the gap would orphan it.
     signal.signal(signal.SIGTERM, signal.default_int_handler)
-    print(f"tutor on http://127.0.0.1:{a.port}  engine {CFG['engine']}{'' if a.engine else ' (started by the app)'}  "
-          f"context {CFG['context_dir']}", flush=True)
+    srv = None
     try:
+        lib().start()
+        try:
+            chat_store()   # opened now so a file left by a crash is repaired before the first request
+        except chats.ChatsError as e:
+            print(f"[tutor] {e}", file=sys.stderr, flush=True)
+        srv = ThreadingHTTPServer(("127.0.0.1", a.port), Handler)
+        srv.daemon_threads = True
+        print(f"tutor on http://127.0.0.1:{a.port}  engine {CFG['engine']}{'' if a.engine else ' (started by the app)'}  "
+              f"context {CFG['context_dir']}", flush=True)
         if MODELS.managed:   # inside the try: a stop that lands right after the load began still reaches `finally`
             try:
                 MODELS.select(a.model)   # loads in the background; the page shows the progress
@@ -1917,7 +1919,8 @@ def main():
     except KeyboardInterrupt:
         print("\nstopped", flush=True)
     finally:
-        srv.server_close()
+        if srv is not None:
+            srv.server_close()
         MODELS.shutdown()   # the llama-server this app started, and only that one
         lib().stop()   # ends a parse in progress, so no child process outlives the app
         if _chats is not None:
