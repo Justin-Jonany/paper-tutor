@@ -581,6 +581,9 @@ def is_number(text):
     return bool(re.match(r"^[\\$\s{}+\-−±~≈<>]*\d", text))
 
 
+NUMERIC_CELL = re.compile(r"^[\s$\\{}+\-\u2212\u00b1~\u2248<>(\[]*\d[\d\s.,%/()\[\]*\u2020\u2021\u00b1+\-\u2212]*$")   # a number, not "6G" or "3 models"
+
+
 class GroupRow(list):
     """A one-cell row that names the group (a side label) of the rows after it; an empty label ends the group."""
 
@@ -604,7 +607,9 @@ def table_text(grid):
     width = max(len(r) for r in grid)
     grid = [r if isinstance(r, GroupRow) else r + [""] * (width - len(r)) for r in grid]
     n_head = 1
-    while (n_head < min(4, len(grid) - 1) and not isinstance(grid[n_head], GroupRow)
+    # A table of words only has no number to say where the data starts: its header is the first row.
+    words_only = len(grid) >= 3 and not any(NUMERIC_CELL.match(c) for r in grid[1:] if not isinstance(r, GroupRow) for c in r[1:])
+    while (not words_only and n_head < min(4, len(grid) - 1) and not isinstance(grid[n_head], GroupRow)
            and not any(is_number(c) for c in grid[n_head][1:])):
         n_head += 1
     if n_head >= len(grid):
@@ -725,11 +730,25 @@ def physical_rows(page, cells, rect, turned, least=2):
     return out
 
 
+def wrapped_prose(row):
+    """Does a grid row hold one table row whose cells are sentences wrapped over several lines, rather
+    than one table row per text line? Two signs together: the first column (the row's key) is set on
+    at most half the lines the other cells take, and the lines after a cell's first line often start
+    in lower case with two or more words ('persistent or short-term memory to'), which the first
+    lines of separate rows, labels and numbers do not."""
+    rest = [ln.strip() for c in row[1:] for ln in (c or "").split("\n")[1:] if ln.strip()]
+    cont = [ln for ln in rest if ln[0].islower() and len(ln.split()) >= 2]
+    key = len([ln for ln in (row[0] or "").split("\n") if ln.strip()])
+    deepest = max(len([ln for ln in (c or "").split("\n") if ln.strip()]) for c in row)
+    return key * 2 <= deepest and len(cont) >= 2 and len(cont) >= .5 * len(rest)
+
+
 def tall_rows(page, tb, grid):
     """For each row of the finder's grid whose cells hold several lines, the rows it is typeset as
     (see physical_rows). When the table has side labels, a tall row of a single line plus a
     label is cut too: a label line above a lone row is not the first line of a wrapped cell."""
-    tall = [n for n, row in enumerate(grid) if n < len(tb.rows) and any("\n" in (c or "") for c in row)]
+    tall = [n for n, row in enumerate(grid) if n < len(tb.rows) and any("\n" in (c or "") for c in row)
+            and not wrapped_prose(row)]
     if not tall:
         return {}
     width = max(len(r) for r in grid)
@@ -754,6 +773,26 @@ def tall_rows(page, tb, grid):
     return {n: rows for n, rows in found.items() if rows}
 
 
+def join_wrapped(grid):
+    """A row with no first cell whose other cells are plain words continuing the cells above (they start
+    in lower case, or the cell above ends mid-sentence) is the wrapped end of that row, not a row of
+    its own: the key of a prose row is set once, on its first line. Rows with a number are left alone,
+    since a blank first cell there means 'same as above'."""
+    out = []
+    for n, row in enumerate(grid):
+        prev = out[-1] if out else None
+        cells = [(i, (c or "").strip()) for i, c in enumerate(row) if (c or "").strip()]
+        if (n and prev is not None and not isinstance(row, GroupRow) and not isinstance(prev, GroupRow)
+                and cells and not (row[0] or "").strip() and (prev[0] or "").strip() and len(prev) == len(row)
+                and not any(is_number(c) or c[0].isdigit() for _, c in cells)
+                and all((c[0].islower() and (len(c.split()) >= 2 or (prev[i] or "").rstrip()[-1:] in ",;-"))
+                        or (prev[i] or "").rstrip()[-1:] in ",;-" for i, c in cells)):
+            out[-1] = [clean(f"{a or ''} {b or ''}") for a, b in zip(prev, row)]
+            continue
+        out.append(row)
+    return out
+
+
 def expand_rows(grid, geometry=None):
     """A table with no rule between its rows comes out as one tall row whose cells hold one line
     per row. Cut such a row by the geometry of its text lines (geometry maps a row index to
@@ -768,11 +807,11 @@ def expand_rows(grid, geometry=None):
         parts = [(c or "").split("\n") for c in row]
         sizes = [len(p) for p in parts if any(x.strip() for x in p)]
         k = max(sizes, default=1)
-        if k > 1 and len(sizes) >= 2 and set(sizes) == {k}:
+        if k > 1 and len(sizes) >= 2 and set(sizes) == {k} and not wrapped_prose(row):
             out += [[p[i] if len(p) == k else "" for p in parts] for i in range(k)]
         else:
             out.append([" ".join(p) for p in parts])
-    return out
+    return join_wrapped(out)
 
 
 def mend_cuts(page, tb, grid):
@@ -920,6 +959,11 @@ def find_tables(page, lines, drawings, body):
         if any(p[0].col_count >= 3 for p in covered):
             continue
         again = best_table(page, reg + (-2, -2, 2, 2), "text")
+        # The ruled read already has the table's rows when it finds about as many as the text read finds
+        # row starts (a filled first cell); the text read would then cut each wrapped cell into line rows.
+        starts = sum(bool(r[0] and r[0].strip()) for r in again[1]) if again else 0
+        if again and covered and max(p[0].row_count for p in covered) >= max(4, .8 * starts):
+            continue
         if again:
             picked = [p for p in picked if p not in covered] + [again]
     out = []

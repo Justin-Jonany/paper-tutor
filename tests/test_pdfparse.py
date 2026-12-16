@@ -1089,3 +1089,80 @@ def test_a_name_followed_by_a_citation_comma_is_not_a_run_in_title():
     ln.lead = "Smith, Alex J."
     blk = pdfparse.Blk([ln], 1)
     assert blk.text.startswith(ln.lead) and pdfparse.split_runin(blk) is None
+
+
+# --- tables whose cells are wrapped prose ---------------------------------
+
+PROSE_ROWS = [("Alder reach", ["Divers searched each quadrat for", "thirty minutes before the", "counts were pooled."],
+               ["Counts fell with", "turbidity and were", "corrected by repeat passes."]),
+              ("Birch run", ["A second visit in late", "summer confirmed the", "early counts."],
+               ["Flow was low at both", "visits, so no", "correction was applied."]),
+              ("Cedar bend", ["Pools were searched with", "a mask and a hand", "net for each plot."],
+               ["Detection stayed high", "in every pool, with", "no repeat passes."]),
+              ("Elm pool", ["Riffles at this site were", "too shallow to dive, so", "wading counts were made."],
+               ["Wading counts were", "lower than dive counts", "in matched plots."])]
+
+
+def prose_table(path, row_rules=True):
+    """A table of three text columns whose cells wrap over three lines; the key is set once, on the first line."""
+    b = Builder()
+    page = b.new_page()
+    b.heading(72, 72, "1 Results")
+    b.text(72, 110, 468, "Table 1: Survey notes at four invented sites.", size=9, h=20)
+    x, y, widths, line = 72, 135, (90, 180, 180), 11
+    heads = ["Site", "Method", "Outcome"]
+    page.draw_line((x, y), (x + sum(widths), y), width=.8)
+    for i, h in enumerate(heads):
+        page.insert_text((x + sum(widths[:i]) + 3, y + 10), h, fontsize=9, fontname="hebo")
+    y += 16
+    page.draw_line((x, y), (x + sum(widths), y), width=.8)
+    for key, method, outcome in PROSE_ROWS:
+        page.insert_text((x + 3, y + 10), key, fontsize=9, fontname="helv")
+        for k, (m, o) in enumerate(zip(method, outcome)):
+            page.insert_text((x + widths[0] + 3, y + 10 + k * line), m, fontsize=9, fontname="helv")
+            page.insert_text((x + widths[0] + widths[1] + 3, y + 10 + k * line), o, fontsize=9, fontname="helv")
+        y += 3 * line + 6
+        if row_rules:
+            page.draw_line((x, y), (x + sum(widths), y), width=.5)
+    if not row_rules:
+        page.draw_line((x, y), (x + sum(widths), y), width=.8)
+    b.para(72, y + 20, 468, prose(3, 1))
+    return b.save(path)
+
+
+@pytest.mark.parametrize("row_rules", [True, False], ids=["rule between rows", "rules at top, head and foot only"])
+def test_a_row_of_wrapped_prose_cells_is_one_row_not_one_per_line(tmp_path, row_rules):
+    data = parse_pdf(prose_table(tmp_path / "t.pdf", row_rules), tmp_path / "pkg", "p")
+    table = next(b for b in data["blocks"] if b["type"] == "table")
+    rows = [l for l in table["text"].split("\n") if l.startswith("- ")]
+    assert len(rows) == len(PROSE_ROWS), rows
+    for line, (key, method, outcome) in zip(rows, PROSE_ROWS):
+        assert key in line and " ".join(method) in line and " ".join(outcome) in line
+
+
+def test_wrapped_prose_is_told_from_one_table_row_per_line():
+    prose_row = ["Memory poisoning", "Malicious context is\ninserted into persistent\nor short-term memory", "Edge,\ncloud\nlayers"]
+    assert pdfparse.wrapped_prose(prose_row)
+    per_line = ["merkle.py\naudit.py\nstorage.py", "digests, leaves\nproofs, all\nS3 client wrapper", "69\n136\n34"]
+    assert not pdfparse.wrapped_prose(per_line)                 # a key on every line
+    numbers = ["Reeds", "12.4\n7.9\n21.3", "10\n6\n18"]
+    assert not pdfparse.wrapped_prose(numbers)                  # a label for rows of numbers
+
+
+def test_a_continuation_line_joins_the_row_above_but_a_number_row_does_not():
+    grid = [["Dim.", "Example"], ["Entity", "256 shares from one"], ["", "member filer reported"],
+            ["Concept", "debt due within"], ["", "one year (XOM)"]]
+    assert pdfparse.join_wrapped(grid) == [["Dim.", "Example"], ["Entity", "256 shares from one member filer reported"],
+                                           ["Concept", "debt due within one year (XOM)"]]
+    same_as_above = [["Group", "n"], ["Reeds", "12"], ["", "7"], ["Gravel", "3"]]
+    assert pdfparse.join_wrapped(same_as_above) == same_as_above
+    new_entry = [["Dim.", "Note"], ["Entity", "per member filer"], ["", "Capitalised start, a new row"]]
+    assert pdfparse.join_wrapped(new_entry) == new_entry
+
+
+def test_a_table_of_words_has_a_one_row_header_and_a_number_still_ends_it():
+    words = [["Threat", "Effect"], ["Poisoning", "Persistent drift"], ["Misuse", "Unsafe actions in 6G cells"]]
+    assert pdfparse.table_text(words).split("\n") == ["- Threat = Poisoning; Effect = Persistent drift",
+                                                      "- Threat = Misuse; Effect = Unsafe actions in 6G cells"]
+    grouped = [["Site", "Counts", ""], ["", "Spring", "Summer"], ["Alder", "12", "9"], ["Birch", "7", "6"]]
+    assert pdfparse.table_text(grouped).split("\n")[0] == "- Site = Alder; Counts / Spring = 12; Counts / Summer = 9"
