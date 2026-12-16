@@ -404,8 +404,8 @@ def test_grouped_headers_are_joined_with_a_slash(tmp_path):
 def side_label_table(path, groups, how):
     """A table typeset with horizontal rules only (no ruled cells). Each (label, rows) group is
     set between two rules, its label written once: on a line of its own above its rows
-    ("above"), centred beside them ("centred"), turned 90 degrees beside them ("turned"), or
-    not at all ("none"). Each row holds a name and 3 + 2 + 3 numbers in three column groups."""
+    ("above"), centred beside them ("centred"), turned 90 degrees beside them ("turned"), on the
+    first row of the group ("top"), or not at all ("none"). Each row holds a name and 3 + 2 + 3 numbers in three column groups."""
     doc = pymupdf.open()
     page = doc.new_page(width=W, height=H)
     page.insert_text((72, 110), "Table 1: Counts by habitat.", fontsize=9, fontname="helv")
@@ -438,7 +438,9 @@ def side_label_table(path, groups, how):
                 put(x, y + step - 2, s)
             y += step
         mid = (top + y) / 2
-        if how == "centred":
+        if how == "top":
+            put(xs[0], top + step - 2, label)
+        elif how == "centred":
             put(xs[0], mid + 3, label)
         elif how == "turned":
             put(xs[0] + 8, mid + 15, label, rotate=90)
@@ -472,13 +474,55 @@ def expected_rows(groups, labelled=True):
 TWO_GROUPS = [("Reeds", ["Alder", "Birch", "Cedar", "Elm"]), ("Gravel", ["Fir", "Hazel", "Larch"])]
 
 
-@pytest.mark.parametrize("how", ["above", "centred", "turned"])
+@pytest.mark.parametrize("how", ["above", "centred", "turned", "top"])
 @pytest.mark.parametrize("groups", [TWO_GROUPS[:1], TWO_GROUPS], ids=["one group", "two groups"])
 def test_a_side_label_is_kept_as_a_group_and_does_not_merge_the_rows_it_spans(tmp_path, how, groups):
     data = parse_pdf(side_label_table(tmp_path / "t.pdf", groups, how), tmp_path / "pkg", "side")
     tables = [b for b in data["blocks"] if b["type"] == "table"]
     assert len(tables) == 1 and tables[0]["flags"] == []
     assert parsed_rows(tables[0]["text"]) == expected_rows(groups)
+
+
+def unruled_top_label_table(path, groups):
+    """One body with no rule between its groups; each group's label is written once, on the group's first row,
+    under a header that names the label column."""
+    doc = pymupdf.open()
+    page = doc.new_page(width=W, height=H)
+    page.insert_text((72, 110), "Table 1: Counts by habitat.", fontsize=9, fontname="helv")
+    xs, step, y = [72, 130, 240, 330, 420], 10.9, 140
+
+    def put(x, yy, s):
+        page.insert_text((x, yy), s, fontsize=9, fontname="helv")
+
+    page.draw_line((72, y), (500, y), width=0.8)
+    for x, s in zip(xs, ["Habitat", "Site", "A1 B1 C1", "A2 B2", "A3 B3 C3"]):
+        put(x, y + step, s)
+    y += step + 4
+    page.draw_line((72, y), (500, y), width=0.5)
+    y += 2
+    n = 0
+    for label, names in groups:
+        for i, name in enumerate(names):
+            n += 1
+            if i == 0:
+                put(xs[0], y + step - 2, label)
+            put(xs[1], y + step - 2, name)
+            for x, s in zip(xs[2:], [f"{n}.11 {n}.22 {n}.33", f"{n}.44 {n}.55", f"{n}.66 {n}.77 {n}.88"]):
+                put(x, y + step - 2, s)
+            y += step
+    y += 3
+    page.draw_line((72, y), (500, y), width=0.8)
+    page.insert_textbox(pymupdf.Rect(72, y + 30, 540, y + 120), prose(2, 3), fontsize=10, fontname="tiro")
+    doc.save(path)
+    doc.close()
+    return path
+
+
+def test_a_label_set_once_on_the_first_row_of_its_group_names_the_rows_below_it_not_the_next_group(tmp_path):
+    groups = [("Reeds", ["Alder", "Birch", "Cedar", "Elm"]), ("Gravel", ["Fir", "Hazel", "Larch", "Oak"])]
+    data = parse_pdf(unruled_top_label_table(tmp_path / "t.pdf", groups), tmp_path / "pkg", "top")
+    table = next(b for b in data["blocks"] if b["type"] == "table")
+    assert parsed_rows(table["text"]) == expected_rows(groups)
 
 
 def test_a_table_without_side_labels_has_one_row_per_line(tmp_path):
@@ -1070,6 +1114,36 @@ def test_run_in_titles_of_one_rank_are_siblings(tmp_path):
     assert [(s["level"], s["title"]) for s in data["sections"]][2:] == [(2, "First topic"), (2, "Second topic"), (2, "Third topic")]
 
 
+def test_a_lettered_run_in_title_that_ends_in_a_full_stop_and_a_colon_is_still_a_heading(tmp_path):
+    items = [("a)", "tiit", "Test firings.:", "tiit", False), ("b)", "tiit", "Crack diagnosis.:", "tiit", False)]
+    data = parse_pdf(runin_paper(tmp_path / "r.pdf", items), tmp_path / "pkg", "r")
+    assert [s["title"] for s in data["sections"]][2:] == ["a) Test firings", "b) Crack diagnosis"]
+
+
+@pytest.mark.parametrize("number_font", ["tiro", "hebo"])
+def test_a_numbered_list_of_bold_terms_in_the_body_is_not_split_into_headings(tmp_path, number_font):
+    b = Builder()
+    b.new_page()
+    b.text(72, 50, 468, "Counting Mussels With Few Plots", size=18, font="hebo", h=40)
+    y = b.heading(72, 120, "Abstract")
+    y = b.para(72, y, 468, prose(4, 0))
+    y = b.heading(72, y + 6, "1 Introduction")
+    y = b.para(72, y, 468, "Our contributions are the following. " + prose(1, 2))
+    for i, term in enumerate(["Fixed plots:", "Repeat passes:", "Open data:"], 1):
+        x = 72
+        b.page.insert_text((x, y + 10), f"{i})", fontsize=BODY, fontname=number_font)
+        x += pymupdf.get_text_length(f"{i}) ", fontname=number_font, fontsize=BODY)
+        b.page.insert_text((x, y + 10), term, fontsize=BODY, fontname="hebo")
+        x += pymupdf.get_text_length(term + " ", fontname="hebo", fontsize=BODY)
+        b.page.insert_text((x, y + 10), "we describe how the plots are read", fontsize=BODY, fontname="tiro")
+        y = b.para(72, y + 12, 468, "in practice and why it matters. " + prose(1, 3)) + 4
+    y = b.heading(72, y + 6, "2 Methods")
+    b.para(72, y, 468, prose(3, 1))
+    data = parse_pdf(b.save(tmp_path / "l.pdf"), tmp_path / "pkg", "l")
+    assert [s["title"] for s in data["sections"]] == ["Abstract", "1 Introduction", "2 Methods"]
+    assert any(blk["text"].startswith("1) Fixed plots: we describe") for blk in data["blocks"])
+
+
 def test_lettered_italic_run_in_titles_count_only_in_sequence(tmp_path):
     items = [("a)", "tiit", "Test firings.", "tiit", False), ("b)", "tiit", "Crack diagnosis.", "tiit", False),
              ("e)", "tiit", "Out of sequence.", "tiit", False)]
@@ -1085,6 +1159,20 @@ def test_a_number_set_apart_from_a_bold_title_still_gives_a_lead():
     assert pdfparse.numbered_lead([seg("1.1."), seg(" "), seg("Study area", False, True), seg(". Text")]) == "1.1. Study area."
     assert pdfparse.numbered_lead([seg("1.1."), seg(" Plain words only")]) == ""
     assert pdfparse.numbered_lead([seg("Table"), seg(" 1.", True), seg(" caption words")]) == ""
+    assert pdfparse.numbered_lead([seg("2.5", False, True), seg(" plain text")]) == ""     # an italic number alone is no title
+
+
+def test_a_paragraph_line_starting_with_an_italic_dotted_number_does_not_fail_the_parse(tmp_path):
+    b = Builder()
+    page = b.new_page()
+    b.heading(72, 72, "1 Results")
+    y = b.para(72, 100, 468, prose(4, 0))
+    page.insert_text((72, y + 10), "2.5", fontsize=10, fontname="tiit")
+    page.insert_text((72 + pymupdf.get_text_length("2.5 ", fontname="tiit", fontsize=10), y + 10),
+                     "is the bound used in every plot of this study.", fontsize=10, fontname="tiro")
+    b.para(72, y + 30, 468, prose(3, 2))
+    data = parse_pdf(b.save(tmp_path / "i.pdf"), tmp_path / "pkg", "i")
+    assert any("is the bound used in every plot" in blk["text"] for blk in data["blocks"])
 
 
 def test_a_name_followed_by_a_citation_comma_is_not_a_run_in_title():
@@ -1208,8 +1296,43 @@ def test_exponents_marks_only_digits_raised_after_a_base():
     page.insert_text((72 + pymupdf.get_text_length("12", fontname="helv", fontsize=9), 134), "3", fontsize=6, fontname="helv")   # lowered
     page.insert_text((72, 160), "12", fontsize=9, fontname="helv")
     page.insert_text((72 + pymupdf.get_text_length("12", fontname="helv", fontsize=9), 156), "a", fontsize=6, fontname="helv")  # a letter
-    assert [k for k, _ in pdfparse.exponents(page)] == ["23"]
-    assert pdfparse.mark_exponents("1223", [("23", None)]) == "122^3"
+    assert [k for k, *_ in pdfparse.exponents(page)] == ["123"]
+    assert pdfparse.mark_exponents("1223 123", [("123", None, 2)]) == "1223 12^3"
+    assert pdfparse.mark_exponents("10 x 105 and 105", [("105", None, 2), ("105", None, 2)]) == "10 x 10^5 and 10^5"
+
+
+def test_an_exponent_is_put_on_its_own_base_and_not_on_equal_digits_inside_another_number(tmp_path):
+    b = Builder()
+    page = b.new_page()
+    b.heading(72, 72, "1 Results")
+    b.text(72, 110, 468, "Table 1: Rates at three invented sites.", size=9, h=20)
+    rows = [["Site", "Rate", "Count"], ["Alder", "1.05 x 10", "88"], ["Birch", "2.10 x 10", "12"], ["Cedar", "3.30 x 10", "31"]]
+    draw_table(page, 72, 135, rows, col_w=110)
+    for r, sup in ((1, "5"), (2, "3"), (3, "7")):
+        x = 72 + 110 + 4 + pymupdf.get_text_length(rows[r][1], fontname="helv", fontsize=9)
+        page.insert_text((x, 135 + (r + 1) * 18 - 5 - 4), sup, fontsize=6, fontname="helv")
+    b.para(72, 230, 468, prose(3, 1))
+    data = parse_pdf(b.save(tmp_path / "e.pdf"), tmp_path / "pkg", "e")
+    table = next(x for x in data["blocks"] if x["type"] == "table")
+    assert [r.split("; ")[1] for r in table["text"].split("\n")] == ["Rate = 1.05 x 10^5", "Rate = 2.10 x 10^3", "Rate = 3.30 x 10^7"]
+
+
+def test_exponents_stays_fast_on_a_page_with_twenty_thousand_spans():
+    """Digit spans of two sizes packed along one band: each one is a candidate raised piece, and a pass over
+    every span of the band for each candidate would take minutes."""
+    doc = pymupdf.open()
+    page = doc.new_page(width=600, height=800)
+    page.insert_font(fontname="helv")
+    ops, x = ["BT"], 10.0
+    for i in range(20000):
+        ops.append(f"/helv {4 if i % 2 else 5} Tf 1 0 0 1 {x % 580 + 5:.2f} {700 - (i % 3) * .5} Tm (7) Tj")
+        x += .13
+    page.clean_contents()
+    doc.update_stream(page.get_contents()[0], "\n".join(ops + ["ET"]).encode())
+    page = pymupdf.open("pdf", doc.tobytes())[0]
+    start = time.time()
+    pdfparse.exponents(page)
+    assert time.time() - start < 2
 
 
 def half_ruled_table(path):
