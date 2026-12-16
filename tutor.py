@@ -4,7 +4,8 @@
 needs PyMuPDF; the rest is standard library). The only outside request is an
 arXiv download the user asks for.
 
-    python3 tutor.py --engine http://127.0.0.1:8080 --port 8765
+    python3 tutor.py --port 8765 --model 9b                          # launches llama-server itself (engine.py)
+    python3 tutor.py --engine http://127.0.0.1:8080 --port 8765      # uses an engine that is already running
 
 Every token count shown to the user is measured with the engine's /tokenize,
 never estimated.
@@ -28,6 +29,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import chats
+import engine
 import library
 
 HERE = Path(__file__).parent
@@ -73,8 +75,16 @@ class EngineError(Exception):
     pass
 
 
+# The model manager (engine.py). Until main() starts one, the engine in CFG is taken as already running.
+MODELS = engine.External(lambda: CFG["engine"], lambda: engine_model())
+
+
 # ---- engine access ----------------------------------------------------------
 def _engine_conn():
+    try:
+        MODELS.check_ready()   # no model loaded: say so instead of waiting on a program that is not there
+    except engine.NoModel as e:
+        raise EngineError(str(e)) from e
     u = urllib.parse.urlparse(CFG["engine"])
     return http.client.HTTPConnection(u.hostname, u.port or 80, timeout=3600), u.path.rstrip("/")
 
@@ -891,6 +901,8 @@ def saved_turn(turn, user, answer, emit):
     store, chat = chat_store(), turn["chat"]
     aid = answer["id"]
     st = {"text": "", "tools": [], "context": {}, "flushed": 0.0, "ended": False, "cut": 0}
+    # The question lock is held, so no switch can change the model while this answer is written.
+    model = MODELS.current()
 
     def end(status, extra, warnings=()):
         ctx = st["context"]
@@ -898,7 +910,7 @@ def saved_turn(turn, user, answer, emit):
         if trimmed:
             warnings = [{"kind": "history_trimmed", "dropped_turns": trimmed}, *warnings]
         store.finish(aid, status, st["text"],
-                     {"tool_calls": st["tools"], "warnings": list(warnings), **extra,
+                     {"tool_calls": st["tools"], "warnings": list(warnings), **extra, **({"model": model} if model else {}),
                       "context": {**{k: ctx[k] for k in ("fixed_tokens", "history_tokens", "kept_messages") if k in ctx},
                                   # what the search added, without the passage text: the chat shows only what was said
                                   **({"auto_search": [{k: p[k] for k in ("section", "score", "tokens")}
@@ -946,7 +958,7 @@ def saved_turn(turn, user, answer, emit):
         # The search runs on the reader's own words, not on the quoted passages the model also gets.
         payload = {"paper": chat["paper_id"], "messages": messages, "search_text": last_question(store, chat["id"], leaf)}
         emit({"type": "saved", "chat_id": chat["id"], "message_id": aid, "user_message": user,
-              "assistant_message": answer})
+              "assistant_message": answer, "model": model})
         chat_turn(payload, on_event)
     except Closed:
         if not st["ended"]:
@@ -1368,6 +1380,8 @@ class Handler(BaseHTTPRequestHandler):
             if not found or not found[0]:
                 return self._send(404, {"error": "not found"})
             return self._send_file(*found)
+        if path == "/api/models":
+            return self._send(200, MODELS.describe())
         if path == "/api/health":
             settings = {k: CFG[k] for k in ("temperature", "max_gen", "max_tool_calls", "tool_cap")}
             try:
@@ -1376,7 +1390,7 @@ class Handler(BaseHTTPRequestHandler):
                                         "model": engine_model(), "chats": chats_health(), **settings})
             except EngineError as e:
                 return self._send(200, {"engine": "down", "url": CFG["engine"], "error": str(e),
-                                        "chats": chats_health(), **settings})
+                                        "loading": MODELS.describe()["loading"], "chats": chats_health(), **settings})
         rel = "index.html" if path == "/" else path.lstrip("/")
         f = (WEB / rel).resolve()
         if WEB.resolve() not in f.parents or not f.is_file():
@@ -1455,6 +1469,22 @@ class Handler(BaseHTTPRequestHandler):
         except library.LibraryError as e:
             return self._send(e.status, {"error": str(e)})
         self._send(200 if meta.get("duplicate") else 201, paper_entry(meta))
+
+    def _post_select(self):
+        data = self._read_body(MAX_JSON)
+        if data is None:
+            return
+        try:
+            mid = json.loads(data).get("id")
+        except (ValueError, AttributeError):
+            mid = None
+        if not isinstance(mid, str) or not mid:
+            return self._send(400, {"error": 'expected {"id": "<model id>"}'})
+        try:
+            started = MODELS.select(mid)
+        except engine.Refused as e:
+            return self._send(e.status, {"error": str(e), "code": e.code})
+        self._send(202 if started else 200, {"id": mid, "started": started, **MODELS.describe()})
 
     def _post_arxiv(self):
         data = self._read_body(MAX_JSON)
@@ -1633,6 +1663,16 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, found) if found else self._send(404, {"error": "unknown highlight"})
         self._send(405, {"error": "method not allowed"})
 
+    def _model_ready(self):
+        """Called with the question lock held: a switch cannot begin meanwhile. With no model loaded the question is
+        answered with what to do, not left to wait on an engine that is not there."""
+        try:
+            MODELS.check_ready()
+        except engine.NoModel as e:
+            self._send(503, {"error": str(e)})
+            return False
+        return True
+
     def _post_saved_chat(self, payload):
         """POST /api/chat in the saved form: the server holds the history. Errors that are the request's fault are
         plain HTTP errors; once the stream has started they arrive as an `error` event."""
@@ -1643,6 +1683,8 @@ class Handler(BaseHTTPRequestHandler):
         if not busy.acquire(timeout=15):
             return self._send(409, {"error": "another question is still running"})
         try:
+            if not self._model_ready():
+                return
             try:
                 user, answer = chat_store().begin_turn(turn["chat"]["id"], turn["parent_id"], turn["message"],
                                                        turn["attachments"], turn["regenerate"])
@@ -1671,7 +1713,7 @@ class Handler(BaseHTTPRequestHandler):
         parsed = urllib.parse.urlparse(self.path)
         if self._chats_api("POST", parsed):
             return
-        if not self._host_ok() or parsed.path not in ("/api/chat", "/api/papers", "/api/papers/arxiv"):
+        if not self._host_ok() or parsed.path not in ("/api/chat", "/api/papers", "/api/papers/arxiv", "/api/models/select"):
             return self._send(404, {"error": "not found"})
         if not self._origin_ok():
             return self._send(403, {"error": "bad origin"})
@@ -1679,6 +1721,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._post_pdf(parsed.query)
         if parsed.path == "/api/papers/arxiv":
             return self._post_arxiv()
+        if parsed.path == "/api/models/select":
+            return self._post_select()
         data = self._read_body(MAX_CHAT)
         if data is None:
             return
@@ -1692,6 +1736,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._post_saved_chat(payload)
         if not busy.acquire(timeout=15):
             return self._send(409, {"error": "another question is still running"})
+        if not self._model_ready():
+            busy.release()
+            return
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Cache-Control", "no-store")
@@ -1757,17 +1804,35 @@ def papers_info():
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--engine", default=CFG["engine"], help="OpenAI-compatible engine URL (needs /tokenize)")
+    ap.add_argument("--engine", default=None, help="URL of an engine that is already running (needs /tokenize): the app "
+                    "uses it as it is and starts and stops no model. Without it the app launches llama-server itself.")
+    ap.add_argument("--model", default=next(m["id"] for m in engine.REGISTRY if m.get("default")),
+                    choices=[m["id"] for m in engine.REGISTRY], help="the model loaded at start (the page can switch)")
+    ap.add_argument("--llama-port", type=int, default=8091, help="the port of the llama-server the app launches")
+    ap.add_argument("--models-dir", default=str(HERE / "models"))
+    ap.add_argument("--log-dir", default=str(HERE / "logs"), help="llama.log goes here")
+    ap.add_argument("--no-draft", action="store_true", help="never load a draft model")
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--context-dir", default=str(CFG["context_dir"]))
     ap.add_argument("--data-dir", default=str(CFG["data_dir"]))
-    ap.add_argument("--ctx", type=int, default=CFG["ctx"], help="context size the engine runs with")
+    ap.add_argument("--ctx", type=int, default=None, help="context size of the models the app launches (each model's own if omitted)")
     ap.add_argument("--fixed-limit", type=int, default=CFG["fixed_limit"])
     ap.add_argument("--temperature", type=float, default=CFG["temperature"])
     ap.add_argument("--quiet", action="store_true")
     a = ap.parse_args()
-    CFG.update(engine=a.engine.rstrip("/"), context_dir=Path(a.context_dir),
-               data_dir=Path(a.data_dir), ctx=a.ctx, fixed_limit=a.fixed_limit, temperature=a.temperature)
+    CFG.update(context_dir=Path(a.context_dir), data_dir=Path(a.data_dir), fixed_limit=a.fixed_limit,
+               temperature=a.temperature)
+    if a.ctx:
+        CFG["ctx"] = a.ctx
+    global MODELS
+    if a.engine:
+        CFG["engine"] = a.engine.rstrip("/")
+    else:
+        CFG["engine"] = f"http://127.0.0.1:{a.llama_port}"
+        MODELS = engine.ModelManager(
+            engine.REGISTRY, dirs={"models": Path(a.models_dir), "cache": Path.home() / ".cache" / "klavis-models"},
+            port=a.llama_port, ctx=a.ctx, data_dir=CFG["data_dir"], log_path=Path(a.log_dir) / "llama.log", gate=busy,
+            use_draft=False if a.no_draft else None)
     lib().start()
     try:
         chat_store()   # opened now so a file left by a crash is repaired before the first request
@@ -1778,13 +1843,20 @@ def main():
     # start.sh stops the app with SIGTERM, which would end the process at once and leave a parse child running; as
     # an interrupt it takes the same way out as Ctrl-C, through the `finally` below.
     signal.signal(signal.SIGTERM, signal.default_int_handler)
-    print(f"tutor on http://127.0.0.1:{a.port}  engine {CFG['engine']}  context {CFG['context_dir']}", flush=True)
+    print(f"tutor on http://127.0.0.1:{a.port}  engine {CFG['engine']}{'' if a.engine else ' (started by the app)'}  "
+          f"context {CFG['context_dir']}", flush=True)
+    if MODELS.managed:
+        try:
+            MODELS.select(a.model)   # loads in the background; the page shows the progress
+        except engine.Refused as e:
+            print(f"[tutor] {e}", file=sys.stderr, flush=True)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
         print("\nstopped", flush=True)
     finally:
         srv.server_close()
+        MODELS.shutdown()   # the llama-server this app started, and only that one
         lib().stop()   # ends a parse in progress, so no child process outlives the app
         if _chats is not None:
             _chats.close()

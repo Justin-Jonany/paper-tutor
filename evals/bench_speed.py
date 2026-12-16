@@ -44,7 +44,7 @@ HERE = Path(__file__).resolve().parent
 START_SH = HERE.parent / "start.sh"
 DEFAULT_MODEL = "~/.cache/klavis-models/Qwen3.5-9B-Q4_K_M.gguf"
 FORBIDDEN_PORTS = {8080, 8091, 8765}
-# Copied from the ARGS line of start.sh (tests/test_bench_speed.py checks the two are in step).
+# Copied from engine.py's BASE_FLAGS, which the app launches llama-server with (tests/test_bench_speed.py checks the two are in step).
 SERVER_FLAGS = ["-np", "1", "--reasoning", "off", "--jinja"]
 GEN_TOKENS = 256
 SLOT_FILE = "bench-long.bin"

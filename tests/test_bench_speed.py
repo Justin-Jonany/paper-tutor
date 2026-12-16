@@ -176,9 +176,9 @@ def test_the_ports_are_never_the_busy_ones():
     assert bs.FORBIDDEN_PORTS == {8080, 8091, 8765}
 
 
-def test_the_server_flags_are_the_ones_start_sh_uses():
-    args = next(l for l in (ROOT / "start.sh").read_text().splitlines() if l.startswith("ARGS=("))
-    assert " ".join(bs.SERVER_FLAGS) in args
+def test_the_server_flags_are_the_ones_the_app_launches_llama_server_with():
+    import engine
+    assert bs.SERVER_FLAGS == engine.BASE_FLAGS
     cmd = bs.llama_cmd("m.gguf", 9999, 40960, "/tmp/slots")
     assert cmd[:9] == ["llama-server", "-m", "m.gguf", "--host", "127.0.0.1", "--port", "9999", "-c", "40960"]
     assert cmd[-2:] == ["--slot-save-path", "/tmp/slots"]

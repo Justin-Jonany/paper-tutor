@@ -791,6 +791,8 @@ def export_markdown(chat, paper_title, messages):
             lines += [f"> {l}" if l else ">" for l in body.splitlines() or [""]]
             lines += [f"> *(from {tag})*", ""]
         lines.append(m["content"])
+        if m["role"] == "assistant" and isinstance(m["meta"].get("model"), dict):
+            lines += ["", f"*Written by {one_line(m['meta']['model'].get('label') or m['meta']['model'].get('id') or '?', MAX_MODEL)}*"]
         if m["status"] in ("partial", "generating"):
             lines += ["", "*(this answer was cut short)*"]
         elif m["status"] == "error":
