@@ -4,13 +4,20 @@ POST /v1/chat/completions. Tests queue Turns; each chat request consumes one.
 
 The tokenizer is one token per word or punctuation mark and round-trips
 exactly, so token budgets can be reasoned about without a real model.
+
+Like llama-server with one slot it remembers the tokens of the last prompt it was sent, reports how many of the next
+prompt's leading tokens it already held as `timings.cache_n`, and with `slot_dir` set (llama-server's
+`--slot-save-path`) saves that memory to a file and restores it (POST /slots/0?action=save|restore). Without
+`slot_dir` the slot calls answer 501, as llama-server does without the flag.
 """
 import json
 import re
 import threading
 import time
+import urllib.parse
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 PIECE = re.compile(r"\s*\w{1,6}|\s*[^\w\s]|\s+")   # long words take several tokens, as with a real vocabulary
 
@@ -49,6 +56,7 @@ class FakeEngine:
     def __init__(self, n_ctx=40960):
         self.default_ctx = n_ctx
         self.vocab, self.pieces = {}, []
+        self.slot_dir = None   # where a slot save goes; None: the server was started without --slot-save-path
         self._lock = threading.Lock()
         self.reset()
         self._srv = None
@@ -68,6 +76,11 @@ class FakeEngine:
             self.models_delays = []                       # seconds to hold the next /v1/models answers, one entry per request
             self.disconnects = 0
             self.overflows = 0
+            self.slot_tokens = []                         # what the one slot holds: the token ids of the last prompt
+            self.slot_fault = None                        # callable(action) -> error message or None, to make a slot call fail
+            self.slot_log = None                          # a file that gets one JSON line per slot call
+            self.active_chats = 0                         # chat requests being answered right now
+            self.build_info = None                        # what /props reports as the program's build, if anything
 
     def script(self, *turns):
         with self._lock:
@@ -129,6 +142,16 @@ class FakeEngine:
                 n += self.count(tc["function"]["name"] + tc["function"]["arguments"])
         return n
 
+    def prompt_ids(self, body):
+        """The prompt as token ids, in the order a real engine reads it: tools, then every message in turn, so a
+        prompt that starts with the same messages starts with the same ids."""
+        ids = self.tokenize(json.dumps(body["tools"])) if body.get("tools") else []
+        for m in body.get("messages", []):
+            ids += self.tokenize(f"<{m.get('role')}>" + (m.get("content") or ""))
+            for tc in m.get("tool_calls") or []:
+                ids += self.tokenize(tc["function"]["name"] + tc["function"]["arguments"])
+        return ids
+
 
 class _Handler(BaseHTTPRequestHandler):
     engine = None
@@ -150,7 +173,8 @@ class _Handler(BaseHTTPRequestHandler):
         if self.path == "/health":
             return self._json(e.health_status, {"status": "ok" if e.health_status == 200 else "loading model"})
         if self.path == "/props":
-            return self._json(200, {"default_generation_settings": {"n_ctx": e.n_ctx}})
+            return self._json(200, {"default_generation_settings": {"n_ctx": e.n_ctx},
+                                    **({"build_info": e.build_info} if e.build_info else {})})
         if self.path == "/v1/models":
             if e.models_delays:
                 time.sleep(e.models_delays.pop(0))
@@ -166,8 +190,49 @@ class _Handler(BaseHTTPRequestHandler):
         if self.path == "/detokenize":
             return self._json(200, {"content": e.detokenize(body["tokens"])})
         if self.path == "/v1/chat/completions":
-            return self._chat(body)
+            with e._lock:
+                e.active_chats += 1
+            try:
+                return self._chat(body)
+            finally:
+                with e._lock:
+                    e.active_chats -= 1
+        url = urllib.parse.urlparse(self.path)
+        if url.path == "/slots/0":
+            return self._slot(urllib.parse.parse_qs(url.query).get("action", [""])[0], body)
         self._json(404, {"error": "not found"})
+
+    def _slot(self, action, body):
+        e = self.engine
+        err = lambda code, msg: self._json(code, {"error": {"code": code, "message": msg, "type": "invalid_request_error"}})
+        if e.slot_dir is None:
+            return err(501, "This server does not support slots action. Start it with `--slot-save-path`")
+        name = body.get("filename")
+        if action not in ("save", "restore") or not isinstance(name, str) or not name or "/" in name or ".." in name:
+            return err(400, "Invalid slot action or filename")
+        with e._lock:
+            if e.slot_log:
+                with open(e.slot_log, "a") as f:
+                    f.write(json.dumps({"action": action, "filename": name, "active": e.active_chats}) + "\n")
+        why = e.slot_fault(action) if e.slot_fault else None
+        if why:
+            return err(500, why)
+        path = Path(e.slot_dir) / name
+        if action == "save":
+            try:
+                path.write_text(json.dumps({"tokens": e.slot_tokens}))
+            except OSError as ex:
+                return err(500, f"failed to write {name}: {ex}")
+            return self._json(200, {"id_slot": 0, "filename": name, "n_saved": len(e.slot_tokens),
+                                    "n_written": path.stat().st_size, "timings": {"save_ms": 1.0}})
+        try:
+            tokens = json.loads(path.read_text())["tokens"]
+            assert isinstance(tokens, list)
+        except (OSError, ValueError, KeyError, TypeError, AssertionError):
+            return err(400, f"failed to restore slot from {name}")
+        e.slot_tokens = tokens
+        return self._json(200, {"id_slot": 0, "filename": name, "n_restored": len(tokens),
+                                "n_read": path.stat().st_size, "timings": {"restore_ms": 1.0}})
 
     def _chat(self, body):
         e = self.engine
@@ -183,6 +248,12 @@ class _Handler(BaseHTTPRequestHandler):
                                               "message": f"request ({prompt} tokens) exceeds the available context size ({e.n_ctx} tokens)"}})
         if turn.status != 200:
             return self._json(turn.status, {"error": turn.body or "scripted failure"})
+        ids = e.prompt_ids(body)
+        held = 0
+        while held < min(len(ids), len(e.slot_tokens)) and ids[held] == e.slot_tokens[held]:
+            held += 1
+        timings = {"cache_n": held, "prompt_n": len(ids) - held}
+        e.slot_tokens = ids   # the prompt is in the slot from here on, whether or not the answer is finished
         if turn.first_delay:
             time.sleep(turn.first_delay)
         self.send_response(200)
@@ -222,7 +293,7 @@ class _Handler(BaseHTTPRequestHandler):
                 emit({"tool_calls": [{"index": i, "function": {"arguments": raw[mid:]}}]})
             emit({}, turn.finish or ("tool_calls" if turn.tool_calls else "stop"))
             usage = turn.usage or {"prompt_tokens": prompt, "completion_tokens": e.count(turn.text) + 10 * len(turn.tool_calls)}
-            self.wfile.write(b"data: " + json.dumps({"choices": [], "usage": usage}).encode() + b"\n\n")
+            self.wfile.write(b"data: " + json.dumps({"choices": [], "usage": usage, "timings": timings}).encode() + b"\n\n")
             self.wfile.write(b"data: [DONE]\n\n")
             self.wfile.flush()
         except _Die:

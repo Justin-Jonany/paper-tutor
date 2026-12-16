@@ -8,6 +8,9 @@ the model file, so a test decides per model without touching the command line:
     <model>.pid / <model>.args   written at start, so a test can find the process and see its flags
 
 Answers say which model wrote them. $STAND_IN_ANSWER_DELAY (seconds per word) makes answers slow to write.
+With `--slot-save-path DIR` it serves the slot save and restore calls, writing one JSON line per call to
+<model>.slots.log (action, filename, and how many answers were being written at that moment); a file <model>.slot_fail
+holding "save" and/or "restore" makes those calls fail, and $STAND_IN_BUILD is the build it reports in /props.
 $STAND_IN_ANSWER_HOLD=N makes every answer stop after N words and wait (at most 60 s) until <model>.release exists,
 so a test decides when an answer ends instead of racing a clock.
 """
@@ -39,6 +42,13 @@ if mode == "deaf":
 
 e = FakeEngine()
 e.port, e.model = port, model
+if "--slot-save-path" in args:
+    e.slot_dir = args[args.index("--slot-save-path") + 1]
+    e.slot_log = str(ctl / f"{model}.slots.log")
+    fail_file = ctl / f"{model}.slot_fail"
+    e.slot_fault = lambda action: f"{action} failed (simulated: no space left on device)" \
+        if fail_file.exists() and action in fail_file.read_text().split() else None
+e.build_info = os.environ.get("STAND_IN_BUILD")
 e.default_text = f"Answer from {model}. " + "More words follow in this answer. " * 12
 e.default_delay = float(os.environ.get("STAND_IN_ANSWER_DELAY") or 0)
 hold = os.environ.get("STAND_IN_ANSWER_HOLD")
