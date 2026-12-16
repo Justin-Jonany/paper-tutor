@@ -322,6 +322,35 @@ def test_low_quality_and_flagged_pages_are_copied_from_the_parse(lib, monkeypatc
     assert got["title"] == "A Real Title" and got["pages"] == 4
 
 
+def test_a_rename_that_lands_while_the_parse_finishes_is_not_overwritten(lib, monkeypatch):
+    meta = lib.add_pdf(make_pdf(), "a.pdf")
+    pid = meta["id"]
+    data = {"title": "Parsed Title", "pages": [{}], "quality": {"low_quality": False, "flagged_pages": []}}
+    real_get, armed, renamers = lib.get, [], []
+
+    def run_parser(p, progress):
+        armed.append(1)   # only the reads after the parse count, not the ones that claimed the paper
+        return data
+
+    monkeypatch.setattr(lib, "_run_parser", run_parser)
+
+    def get(p):
+        got = real_get(p)
+        if armed:   # the rename lands right after the worker read the title: the window the lock closes
+            armed.clear()
+            t = threading.Thread(target=lambda: lib.rename(pid, "Mine"))
+            renamers.append(t)
+            t.start()
+            t.join(0.5)   # unlocked it finishes here; locked it waits for the worker
+        return got
+
+    monkeypatch.setattr(lib, "get", get)
+    lib.parse_next()
+    renamers[0].join(5)
+    got = real_get(pid)
+    assert got["state"] == "ready" and got["title"] == "Mine" and got["title_custom"] is True
+
+
 def test_the_title_falls_back_to_the_file_name(lib, monkeypatch):
     meta = lib.add_pdf(make_pdf(), "My Notes.pdf")
     fake_child(monkeypatch, READY_BLOCKS % ("", 1, False, []))

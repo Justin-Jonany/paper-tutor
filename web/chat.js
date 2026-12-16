@@ -1,5 +1,8 @@
-// The chat: rendering, the "What the model sees" panel, streaming, and one in-memory conversation per paper.
-import { $, esc, fmt } from "./util.js";
+// The chat: saved conversations (the server keeps them), rendering, streaming answers, the "What the model sees" panel.
+// One answer is written at a time. Tokens are routed by the chat id and message id each stream event carries, so
+// switching chat or paper while an answer streams never puts text in the wrong place.
+import { $, esc, fmt, h } from "./util.js";
+import { api, ApiError, q as enc } from "./api.js";
 import { initComposer } from "./composer.js";
 
 const log = $("log"), panel = $("panel"), jump = $("jump");
@@ -21,17 +24,21 @@ function renderMarkdown(src) {
     s = s.replace(rx, (_, tex) => { store.push([tex, display]); return `@@M${store.length - 1}@@`; });
   }
   const html = marked.parse(s, { gfm: true, breaks: false });
-  // Put the math in first and sanitise the whole string last, so nothing KaTeX or the model wrote skips the sanitiser.
+  // The model's own markup is cleaned before the math goes in, so it cannot carry what KaTeX's output needs (classes,
+  // styles) or what could cover the page: a fixed, full-screen element with a style attribute swallows every click, and
+  // an answer is saved, so it would come back each time its chat opens. No images, video, audio or svg (which can
+  // load an <image>): an answer has no use for them, and a remote one would make the page fetch whatever address the model wrote. No form controls either.
+  const clean = DOMPurify.sanitize(html, { FORBID_TAGS: ["img", "style", "form", "input", "button", "textarea", "select", "svg", "video", "audio", "source", "track", "picture", "image"], FORBID_ATTR: ["style", "class", "id"] });
+  // Put the math in next and sanitise the whole string last, so nothing KaTeX wrote skips the sanitiser.
   // Only text between tags is touched: a placeholder inside an attribute (a link's address or title) stays as it is,
   // because KaTeX's markup would break out of the attribute's quotes.
-  const withMath = html.split(/(<[^>]*>)/).map((part) => part.startsWith("<") ? part : part.replace(/@@M(\d+)@@/g, (m, i) => {
+  const withMath = clean.split(/(<[^>]*>)/).map((part) => part.startsWith("<") ? part : part.replace(/@@M(\d+)@@/g, (m, i) => {
     if (!store[+i]) return m;
     const [tex, display] = store[+i];
     try { return katex.renderToString(tex.trim(), { displayMode: display, throwOnError: false, output: "html" }); }
     catch { return esc(tex); }
   })).join("");
-  // No images: an answer has no use for one, and a remote one would make the page fetch whatever address the model wrote.
-  return DOMPurify.sanitize(withMath, { FORBID_TAGS: ["img"] });
+  return DOMPurify.sanitize(withMath, { FORBID_TAGS: ["img", "image", "video", "audio", "source", "track", "picture"] });
 }
 const NUM = /(?:(?<![\w.])[+\-−])?(?<![\d.])(?:\d+(?:,\d{3})*(?:\.\d+)?|\.\d+)(?:%|[kKmM](?![A-Za-z]))?/g;
 function underline(root, bad) {
@@ -54,37 +61,42 @@ function underline(root, bad) {
   }
 }
 
-// ---- conversations: one per paper, kept for the life of the page ------------------
-const convs = new Map();
-let cur = null;        // the conversation on screen
-let paper = null;      // the library entry of the open paper, or null
-let libLoaded = false; // the paper list has arrived at least once
-let pending = false;   // Enter pressed before it did
-let busy = null;       // the conversation whose answer is streaming
-let ctrl = null;
-let follow = true;     // stay at the bottom while tokens arrive: only if the reader was there
+// ---- state -------------------------------------------------------------------------
+// cur: the chat on screen, {chat, messages (the path to its active leaf), byId}, or null for a new chat that is not
+// saved yet (it is created with its first question).
+const S = { paper: null, libLoaded: false, pending: false, list: [], cur: null, loading: null, seq: 0, unavailable: "", keepBox: false, boxKey: null };
+const streams = new Map();     // answer id -> the stream writing it
+const ctxs = new Map();        // chat id -> { ctx, done } of its last answer, for the panel
+const drafts = new Map();      // what was typed and quoted per chat ("new:<paper>" before it exists)
+const scrolls = new Map();     // chat id -> { follow, top }
+let busy = null;               // the stream being written (one at a time)
+let follow = true;             // stay at the bottom while tokens arrive: only if the reader was there
+let composer = null, listeners = [], syncTimer = 0;
+let editing = null;            // {id, parent, saved}: a question being rewritten
 
-function conv(id) {
-  if (!convs.has(id)) {
-    const el = document.createElement("div"); el.className = "conv";
-    convs.set(id, { id, el, messages: [], toolLog: [], lastCtx: null, done: null, qCount: 0, gen: 0, follow: true, top: 0 });
+const paperTitle = () => (S.paper ? S.paper.title || S.paper.id : "");
+// While a chat is on its way, S.cur is still the old one but the box belongs to the arriving one (boxKey): a save in
+// that gap must not file the emptied box under the old chat, which would delete its draft.
+const draftKey = () => S.boxKey ?? (S.cur ? S.cur.chat.id : "new:" + (S.paper?.id ?? ""));
+const changed = () => listeners.forEach((f) => f());
+
+function adopt(view) {
+  const c = { chat: view.chat, messages: view.messages, byId: new Map() };
+  for (const m of c.messages) {
+    c.byId.set(m.id, m);
+    const s = streams.get(m.id);
+    if (s) applyStream(m, s);   // a stream still running knows more than the file does
   }
-  return convs.get(id);
+  return c;
 }
-
-function addMsg(c, cls, text) {
-  const d = document.createElement("div"); d.className = "msg " + cls;
-  if (text != null) d.textContent = text;
-  c.el.append(d);
-  if (c === cur && cls === "user") follow = true;   // a new question brings the reader back to the bottom
-  stick(c);
-  return d;
+function applyStream(m, s) {
+  m.content = s.acc; m.status = s.status;
+  m.meta = { ...m.meta, tool_calls: s.tools, warnings: s.warnings, ...(s.error ? { error: s.error } : {}) };
 }
 
 // ---- following the bottom ---------------------------------------------------------
 const atBottom = () => log.scrollHeight - log.scrollTop - log.clientHeight <= 16;
-function stick(c) {
-  if (c !== cur) return;
+function stick() {
   if (follow) log.scrollTop = log.scrollHeight;
   syncJump();
 }
@@ -93,42 +105,57 @@ log.addEventListener("scroll", () => { follow = atBottom(); syncJump(); });
 jump.addEventListener("click", () => { follow = true; log.scrollTop = log.scrollHeight; syncJump(); $("q").focus(); });
 
 // ---- panel -------------------------------------------------------------------------
-function drawPanel(c) {
-  if (c !== cur) return;
-  const x = c.lastCtx, done = c.done;
-  if (!x) { panel.innerHTML = EMPTY_PANEL; return; }
+function toolLog(c) {
+  const out = [];
+  let q = 0;
+  for (const m of c?.messages || []) {
+    if (m.role === "user") { q++; continue; }
+    for (const t of m.meta?.tool_calls || []) out.push({ q, ...t });
+  }
+  return out;
+}
+function drawPanel() {
+  const c = S.cur;
+  if (!c) { panel.innerHTML = EMPTY_PANEL; return; }
+  const { ctx: x, done } = ctxs.get(c.chat.id) || {};
+  const tools = toolLog(c);
+  if (!x && !tools.length) { panel.innerHTML = EMPTY_PANEL; return; }
   const pct = (a, b) => Math.min(100, (a / b) * 100).toFixed(1);
-  let h = `<h2>What the model sees</h2>`;
-  h += `<div>Fixed prompt (measured with the engine's /tokenize): <b>${fmt(x.fixed_tokens)}</b> of ${fmt(x.fixed_limit)} allowed</div>
+  let html = `<h2>What the model sees</h2>`;
+  if (x) {
+    html += `<div>Fixed prompt (measured with the engine's /tokenize): <b>${fmt(x.fixed_tokens)}</b> of ${fmt(x.fixed_limit)} allowed</div>
     <div class="bar ${x.fixed_tokens > x.fixed_limit ? "over" : ""}"><i style="width:${pct(x.fixed_tokens, x.fixed_limit)}%"></i></div>`;
-  const total = x.fixed_tokens + x.history_tokens;
-  h += `<div>Fixed + conversation: <b>${fmt(total)}</b> of ${fmt(x.ctx)} context</div>
+    const total = x.fixed_tokens + x.history_tokens;
+    html += `<div>Fixed + conversation: <b>${fmt(total)}</b> of ${fmt(x.ctx)} context</div>
     <div class="bar"><i style="width:${pct(total, x.ctx)}%"></i></div>`;
-  if (done && done.prompt_tokens != null)
-    h += `<div class="mut">Engine's last prompt size: ${fmt(done.prompt_tokens)} (includes chat-template markup and tool results), ${fmt(done.completion_tokens)} generated</div>`;
-  h += `<h3>Files and text loaded, in order</h3><table class="f">`;
-  for (const it of x.items) {
-    const cls = it.status === "missing" || it.status === "error" ? "missing" : it.status === "dropped" ? "dropped" : it.status === "search-only" ? "so" : "";
-    const label = it.status === "error" ? "UNREADABLE: " + esc(it.reason || "") : it.status === "missing" ? "MISSING" : it.status === "search-only" ? "search only" : it.status === "dropped" ? "dropped" : "loaded";
-    h += `<tr class="${cls}"><td>${esc(it.name)}</td><td>${label}</td><td class="n">${it.status === "loaded" || it.status === "dropped" ? fmt(it.tokens) : ""}</td></tr>`;
+    if (done && done.prompt_tokens != null)
+      html += `<div class="mut">Engine's last prompt size: ${fmt(done.prompt_tokens)} (includes chat-template markup and tool results), ${fmt(done.completion_tokens)} generated</div>`;
+    html += `<h3>Files and text loaded, in order</h3><table class="f">`;
+    for (const it of x.items) {
+      const cls = it.status === "missing" || it.status === "error" ? "missing" : it.status === "dropped" ? "dropped" : it.status === "search-only" ? "so" : "";
+      const label = it.status === "error" ? "UNREADABLE: " + esc(it.reason || "") : it.status === "missing" ? "MISSING" : it.status === "search-only" ? "search only" : it.status === "dropped" ? "dropped" : "loaded";
+      html += `<tr class="${cls}"><td>${esc(it.name)}</td><td>${label}</td><td class="n">${it.status === "loaded" || it.status === "dropped" ? fmt(it.tokens) : ""}</td></tr>`;
+    }
+    html += `</table>`;
+    if (x.dropped.length) {
+      html += `<h3 class="dropped">Dropped from the prompt</h3><ul>` +
+        x.dropped.map((d) => `<li>${esc(d.name.replace("paper: ", ""))} (${fmt(d.tokens)} tokens) &mdash; ${esc(d.reason)}</li>`).join("") +
+        `</ul><div class="mut">The model is told these are missing and can read them with read_section.</div>`;
+    }
+    if (x.dropped_turns.length) {
+      html += `<h3 class="dropped">Oldest turns dropped to fit</h3><ul>` +
+        x.dropped_turns.map((d) => `<li>${esc(d.role)}: &ldquo;${esc(d.preview)}&hellip;&rdquo; (${fmt(d.tokens)} tokens)</li>`).join("") + `</ul>`;
+    }
+    html += `<div class="mut">Conversation kept: ${x.kept_messages} message(s), ${fmt(x.history_tokens)} tokens.</div>`;
+  } else {
+    html += `<div class="mut">The size of the prompt is shown after the next question.</div>`;
   }
-  h += `</table>`;
-  if (x.dropped.length) {
-    h += `<h3 class="dropped">Dropped from the prompt</h3><ul>` +
-      x.dropped.map((d) => `<li>${esc(d.name.replace("paper: ", ""))} (${fmt(d.tokens)} tokens) &mdash; ${esc(d.reason)}</li>`).join("") +
-      `</ul><div class="mut">The model is told these are missing and can read them with read_section.</div>`;
+  html += `<h3>Tool calls (${tools.length})</h3>`;
+  if (!tools.length) html += `<div class="mut">None yet.</div>`;
+  for (const t of tools) {
+    html += `<details><summary>Q${t.q} #${t.n} <b>${esc(t.name)}</b>(${esc(JSON.stringify(t.args))}) &mdash; ${fmt(t.tokens)} tokens${t.cut ? ' <span class="cut">CUT</span>' : ""}</summary><pre>${esc(t.result)}</pre></details>`;
   }
-  if (x.dropped_turns.length) {
-    h += `<h3 class="dropped">Oldest turns dropped to fit</h3><ul>` +
-      x.dropped_turns.map((d) => `<li>${esc(d.role)}: &ldquo;${esc(d.preview)}&hellip;&rdquo; (${fmt(d.tokens)} tokens)</li>`).join("") + `</ul>`;
-  }
-  h += `<div class="mut">Conversation kept: ${x.kept_messages} message(s), ${fmt(x.history_tokens)} tokens.</div>`;
-  h += `<h3>Tool calls (${c.toolLog.length})</h3>`;
-  if (!c.toolLog.length) h += `<div class="mut">None yet.</div>`;
-  for (const t of c.toolLog) {
-    h += `<details><summary>Q${t.q} #${t.n} <b>${esc(t.name)}</b>(${esc(JSON.stringify(t.args))}) &mdash; ${fmt(t.tokens)} tokens${t.cut ? ' <span class="cut">CUT</span>' : ""}</summary><pre>${esc(t.result)}</pre></details>`;
-  }
-  panel.innerHTML = h;
+  panel.innerHTML = html;
 }
 
 function showTab(name) {
@@ -142,46 +169,364 @@ function showTab(name) {
 // ---- what the box and buttons allow -----------------------------------------------
 function controls() {
   let off = false, reason = "";
-  if (libLoaded && !paper) { off = true; reason = "Open a paper from the library to ask about it."; }
-  else if (paper && paper.state !== "ready") {
+  if (S.libLoaded && !S.paper) { off = true; reason = "Open a paper from the library to ask about it."; }
+  else if (S.paper && S.paper.state !== "ready") {
     off = true;
-    reason = paper.state === "failed" ? "This paper could not be read, so there is nothing to ask about. Delete it and add it again."
+    reason = S.paper.state === "failed" ? "This paper could not be read, so there is nothing to ask about. Delete it and add it again."
       : "This paper is still being read. You can read the PDF now; the chat opens when it is ready.";
+  } else if (S.paper && S.unavailable) { off = true; reason = "Saved chats are unavailable, so nothing can be asked: " + S.unavailable; }
+  const other = busy && busy.chatId !== S.cur?.chat.id;
+  if (!off && other) {
+    reason = busy.paperId !== S.paper?.id
+      ? "Another answer is still being written (for a different paper). Wait for it or press Stop."
+      : "Another answer is still being written (in another chat of this paper). Wait for it or press Stop.";
   }
-  const other = busy && busy !== cur;
-  if (!off && other) reason = "Another answer is still being written (for a different paper). Wait for it or press Stop.";
   $("q").disabled = off;
   $("q").placeholder = off ? reason : "Ask about the paper. Enter sends, Shift+Enter adds a line.";
   $("send").disabled = off || !!busy;
-  $("stop").disabled = !busy;
+  $("stop").disabled = !busy || !!busy.stopping;
   $("chat-reason").textContent = reason;
   $("chat-reason").hidden = !reason;
-  $("chat-title").textContent = paper ? paper.title || paper.id : "";
-  $("new").disabled = !paper;
-  if (pending && libLoaded) {
-    pending = false;
+  $("chat-title").textContent = paperTitle();
+  $("new").disabled = !S.paper || !S.cur;
+  $("export").disabled = !S.cur?.messages.length;
+  for (const b of log.querySelectorAll("button[data-needs-idle]")) b.disabled = !!busy || !!b.dataset.locked;
+  if (S.pending && S.libLoaded) {
+    S.pending = false;
     if (!off && !busy && $("q").value.trim()) $("form").requestSubmit();
   }
 }
+function flash(text) {
+  $("chat-flash").textContent = text || "";
+  $("chat-flash").hidden = !text;
+}
+
+// ---- messages on screen ------------------------------------------------------------
+const rows = new Map();   // message id -> { row, bubble, state }, for the chat on screen
+
+function attNode(c, a) {
+  if (a.type === "region") {
+    return h("figure", { class: "rg" },
+      a.image ? h("img", { src: `/api/chats/${enc(c.chat.id)}/images/${enc(a.image)}`, alt: `The selected region of page ${a.page}` }) : null,
+      h("figcaption", { text: `Region of page ${a.page}` }));
+  }
+  return h("blockquote", { class: "qt" }, h("span", { class: "qmeta", text: `Page ${a.page}` + (a.block_id ? ` · block ${a.block_id}` : "") }), h("div", { class: "qbody", text: a.text }));
+}
+
+function paintBot(m) {
+  const r = rows.get(m.id);
+  if (!r) return;
+  const meta = m.meta || {}, warn = meta.warnings || [];
+  const body = h("div");
+  body.innerHTML = renderMarkdown(m.content || "");
+  const chips = (meta.tool_calls || []).length ? h("div", {}, ...meta.tool_calls.map((t) =>
+    h("span", { class: "chip", text: `${t.name}(${Object.values(t.args || {}).join(", ")})${t.cut ? " [cut]" : ""}` }))) : null;
+  r.bubble.replaceChildren(...(chips ? [chips] : []), body);
+  for (const w of warn) {
+    if (w.kind === "unverified_numbers") {
+      underline(body, w.items || []);
+      if (w.items?.length) r.bubble.append(h("div", { class: "cut", text: `Underlined numbers were not found in the notes or paper: ${w.items.join(", ")}` }));
+    } else if (w.kind === "truncated") r.bubble.append(h("div", { class: "cut", text: "Answer cut: the reply hit the length limit." }));
+  }
+  r.bubble.hidden = !m.content && m.status !== "generating" && m.status !== "complete";
+  if (!m.content && m.status === "complete") r.bubble.append(h("div", { class: "mut", text: "[no answer]" }));
+  drawState(m);
+  stick();
+}
+
+// The line under a message: what happened to it, and what can be done with it.
+function drawState(m) {
+  const r = rows.get(m.id);
+  if (!r) return;
+  const kids = [];
+  if (m.role === "assistant") {
+    if (m.status === "partial") kids.push(h("span", { class: "badge warn", text: "Stopped early" + (m.meta?.error ? ": " + m.meta.error : "") }));
+    else if (m.status === "error") kids.push(h("div", { class: "msg err", text: "Error: " + (m.meta?.error || "the answer could not be written") }));
+    else if (m.status === "generating" && !streams.has(m.id)) kids.push(h("span", { class: "badge", text: "Still being written..." }));
+  }
+  for (const w of m.meta?.warnings || []) {
+    if (w.kind === "history_trimmed") kids.push(h("div", { class: "msg note", text: `The model no longer sees the ${w.dropped_turns} oldest message(s): the context is full. Details are in the panel.` }));
+    else if (w.kind === "notes_missing") kids.push(h("div", { class: "msg note", text: "Some notes files are MISSING or unreadable and were not loaded. See the panel." }));
+  }
+  kids.push(...actions(m));
+  r.state.replaceChildren(...kids);
+  r.row.dataset.status = m.status;
+}
+
+// Buttons that start or change a turn are off while an answer is being written.
+function idleButton(label, props, onclick) {
+  const locked = props.locked || (S.cur?.messages.some((m) => m.status === "generating"));
+  return h("button", { type: "button", "data-needs-idle": "1", ...(locked ? { "data-locked": "1", disabled: true } : {}), ...props.attrs, onclick }, label);
+}
+// "‹ 2 of 3 ›": the versions of a message, an edited question or a regenerated answer. Nothing is deleted, so each
+// stays reachable.
+function switcher(m) {
+  const sib = m.siblings;
+  if (!sib || sib.count < 2) return null;
+  const go = (d) => () => switchTo(sib.ids[sib.position - 1 + d]);
+  return h("span", { class: "sw", role: "group", "aria-label": "Versions of this message" },
+    idleButton("‹", { locked: sib.position === 1, attrs: { "aria-label": "Previous version", class: "swp" } }, go(-1)),
+    h("span", { class: "swn", text: `${sib.position} of ${sib.count}` }),
+    idleButton("›", { locked: sib.position === sib.count, attrs: { "aria-label": "Next version", class: "swn-btn swx" } }, go(1)));
+}
+function actions(m) {
+  const out = [];
+  if (m.role === "user") {
+    out.push(switcher(m), idleButton("Edit", { attrs: { class: "edit", title: "Rewrite this question; the answer to the old one is kept" } }, () => startEdit(m)));
+  } else {
+    out.push(idleButton("Regenerate", { attrs: { class: "regen", title: "Ask for another answer; this one is kept" } }, () => regenerate(m)), switcher(m));
+  }
+  return out.filter(Boolean);
+}
+
+function buildRow(c, m) {
+  const user = m.role === "user";
+  const row = h("div", { class: "mrow " + (user ? "user" : "bot"), "data-id": m.id });
+  const bubble = h("div", { class: "msg " + (user ? "user" : "bot") });
+  const state = h("div", { class: "mstate" });
+  if (user) {
+    bubble.textContent = m.content;
+    const atts = m.meta?.attachments || [];
+    if (atts.length) row.append(h("div", { class: "atts" }, ...atts.map((a) => attNode(c, a))));
+  }
+  row.append(bubble, state);
+  rows.set(m.id, { row, bubble, state });
+  return row;
+}
+
+function renderLog() {
+  rows.clear();
+  const c = S.cur;
+  const kids = [];
+  for (const m of c?.messages || []) {
+    kids.push(buildRow(c, m));
+  }
+  log.replaceChildren(...kids);
+  for (const m of c?.messages || []) {
+    if (m.role === "assistant") paintBot(m); else drawState(m);
+  }
+  const sc = c && scrolls.get(c.chat.id);
+  follow = sc ? sc.follow : true;
+  log.scrollTop = follow ? log.scrollHeight : sc.top;
+  syncJump();
+  drawPanel();
+  controls();
+}
+
+// ---- opening chats ------------------------------------------------------------------
+function saveDraft() {
+  if (!composer) return;
+  const d = composer.snapshot();
+  if (editing) d.editing = editing;   // the box then holds the edit; the draft before it is in `editing.draft`
+  if (d.text || d.atts.length) drafts.set(draftKey(), d); else drafts.delete(draftKey());
+  if (S.cur) scrolls.set(S.cur.chat.id, { follow, top: log.scrollTop });
+}
+function loadDraft() {
+  const d = drafts.get(draftKey());
+  // The box was emptied (or held text typed before any paper was open) when the paper changed, so whatever it
+  // holds now is the reader's own, typed while the chats were still loading: it stays, and is never overwritten.
+  if (S.keepBox && (!d || composer.hasContent())) { S.keepBox = false; return; }
+  S.keepBox = false;
+  setEditing(d?.editing || null);
+  composer.restore(d);
+}
+// `e.draft` is what the box held before the edit began, put back if the reader cancels.
+function setEditing(e) {
+  editing = e;
+  composer.notice(e ? "Editing a question: sending it adds a new branch; the old one stays." : "", () => {
+    const back = editing.draft;
+    setEditing(null);
+    composer.restore(back);
+    $("q").focus();
+  });
+}
+
+async function loadList() {
+  const seq = S.seq;
+  try {
+    const r = await api("GET", "/api/chats?paper=" + enc(S.paper.id));
+    if (seq !== S.seq) return null;
+    S.list = r.chats; S.unavailable = "";
+  } catch (e) {
+    if (seq !== S.seq) return null;
+    S.list = []; S.unavailable = e.message;
+  }
+  changed();
+  return S.list;
+}
+async function refreshList() {
+  if (!S.paper) return;
+  const seq = S.seq;
+  try {
+    const r = await api("GET", "/api/chats?paper=" + enc(S.paper.id));
+    if (seq === S.seq) { S.list = r.chats; changed(); }
+  } catch { /* the list stays as it was */ }
+}
+
+function showChat(view, keepBox) {
+  S.boxKey = null;
+  S.cur = view ? adopt(view) : null;
+  if (!keepBox) loadDraft();
+  renderLog();
+  changed();
+  if (S.cur?.messages.some((m) => m.status === "generating" && !streams.has(m.id))) scheduleSync();
+}
+
+// The paper changed: its most recent chat, or an empty new one. Nothing is erased.
+function loadPaper() {
+  const seq = ++S.seq;
+  S.list = []; S.unavailable = "";
+  S.cur = null; renderLog(); changed();
+  if (!S.paper || S.paper.state !== "ready") { loadDraft(); return; }
+  S.loading = (async () => {
+    const list = await loadList();
+    if (seq !== S.seq) return;
+    if (list?.length) {
+      try {
+        const view = await api("GET", "/api/chats/" + enc(list[0].id));
+        if (seq === S.seq) showChat(view);
+        return;
+      } catch (e) { if (seq !== S.seq) return; flash("The chat could not be opened: " + e.message); }
+    }
+    showChat(null);
+  })().finally(() => { if (seq === S.seq) S.loading = null; controls(); });
+}
+
+function open(id) {
+  if (S.cur?.chat.id === id) return;
+  saveDraft();
+  // Same as a paper change: the old chat's draft leaves the box now, and what is typed until the chat arrives stays.
+  setEditing(null); composer.restore(null); S.keepBox = true; S.boxKey = id;
+  const seq = ++S.seq;
+  flash("");
+  // A question typed while the chat is still on its way waits for it (see submit).
+  S.loading = (async () => {
+    try {
+      const view = await api("GET", "/api/chats/" + enc(id));
+      if (seq === S.seq) showChat(view);
+    } catch (e) {
+      if (seq !== S.seq) return;
+      flash("The chat could not be opened: " + e.message);
+      S.boxKey = null;
+      loadDraft();   // the old chat stays open: its draft comes back unless the reader typed something since
+    }
+  })().finally(() => { if (seq === S.seq) S.loading = null; });
+}
+
+function startNew() {
+  if (!S.paper || !S.cur) { $("q").focus(); return; }   // a new chat is already open: leaving it would only wipe the box
+  saveDraft();
+  S.seq++;
+  flash("");
+  showChat(null);
+  $("q").focus();
+}
+
+// An answer the page is not writing (another tab, or just stopped): look at the file until it has ended.
+function scheduleSync(tries = 0) {
+  clearTimeout(syncTimer);
+  const id = S.cur?.chat.id;
+  if (!id) return;   // no limit on tries: it ends by itself when no message is still being written
+  syncTimer = setTimeout(async () => {
+    if (S.cur?.chat.id !== id) return;
+    try {
+      const view = await api("GET", "/api/chats/" + enc(id));
+      if (S.cur?.chat.id !== id) return;
+      const wait = view.messages.some((m) => m.status === "generating" && !streams.has(m.id));
+      const now = JSON.stringify(S.cur.messages.map((m) => [m.id, m.status, m.content.length]));
+      if (JSON.stringify(view.messages.map((m) => [m.id, m.status, m.content.length])) !== now) {
+        S.cur = adopt(view); renderLog(); changed();
+      }
+      if (wait) scheduleSync(tries + 1);
+    } catch { scheduleSync(tries + 1); }
+  }, tries < 40 ? 1500 : 5000);   // slower after a minute: a long answer should not keep the server busy with polls
+}
 
 // ---- asking -------------------------------------------------------------------------
-async function ask(c, text) {
-  c.messages.push({ role: "user", content: text });
-  addMsg(c, "user", text);
-  const bubble = addMsg(c, "bot"); let acc = "", chips = null, raf = 0;
-  const paint = () => {
-    raf = 0; bubble.innerHTML = ""; if (chips) bubble.append(chips);
-    const d = document.createElement("div"); d.innerHTML = renderMarkdown(acc); bubble.append(d); stick(c);
-  };
-  const schedule = () => { if (!raf) raf = requestAnimationFrame(paint); };
-  c.qCount++; const q = c.qCount, gen = c.gen;
-  busy = c; controls(); ctrl = new AbortController();
-  let finished = false, stopped = false, doneEv = null;
+async function ensureChat() {
+  if (S.cur) return S.cur;
+  const seq = S.seq;
+  const view = await api("POST", "/api/chats", { paper_id: S.paper.id });
+  if (seq !== S.seq || S.cur) return S.cur;   // the reader moved on meanwhile
+  S.cur = adopt(view);
+  S.list = [{ ...view.chat, messages: 0 }, ...S.list];
+  changed();
+  return S.cur;
+}
+
+function ctxFor(chatId) {
+  if (!ctxs.has(chatId)) ctxs.set(chatId, {});
+  return ctxs.get(chatId);
+}
+
+function route(s, ev) {
+  const here = S.cur && S.cur.chat.id === ev.chat_id;
+  const m = here ? S.cur.byId.get(ev.message_id) : null;
+  let paint = false;
+  switch (ev.type) {
+    case "saved":
+      s.id = ev.message_id; streams.set(s.id, s);
+      if (here) {
+        const parent = ev.user_message ? ev.user_message.parent_id : ev.assistant_message.parent_id;
+        const at = parent ? S.cur.messages.findIndex((x) => x.id === parent) : -1;
+        if (parent && at < 0) {
+          // The question was written against a message that is not on screen now (an edit, then a switch to another
+          // version above it): the server has the right path, so show that instead of guessing one.
+          api("GET", "/api/chats/" + enc(ev.chat_id)).then((v) => { if (S.cur?.chat.id === ev.chat_id) { S.cur = adopt(v); renderLog(); } }).catch(() => {});
+          return;
+        }
+        S.cur.messages = S.cur.messages.slice(0, at + 1);
+        if (ev.user_message) S.cur.messages.push(ev.user_message);
+        S.cur.messages.push(ev.assistant_message);
+        S.cur.byId = new Map(S.cur.messages.map((x) => [x.id, x]));
+        applyStream(ev.assistant_message, s);
+        renderLog();
+      }
+      return;
+    case "context":
+      Object.assign(ctxFor(ev.chat_id), { ctx: ev });
+      if (here) drawPanel();
+      if (ev.items.some((x) => x.status === "missing" || x.status === "error")) s.warnings.push({ kind: "notes_missing" });
+      paint = true;
+      break;
+    case "token": s.acc += ev.text; paint = true; break;
+    case "tool_break": s.acc = ""; paint = true; break;
+    case "replace": s.acc = ev.text; paint = true; break;
+    case "tool_call": s.tools.push(ev); if (here) drawPanel(); paint = true; break;
+    case "error": s.error = ev.message; s.status = "error"; s.ended = true; paint = true; break;
+    case "done": {
+      s.status = ev.status || "complete"; s.ended = true; s.done = ev;
+      if (ev.unverified?.length) s.warnings.push({ kind: "unverified_numbers", items: ev.unverified });
+      if (ev.truncated) s.warnings.push({ kind: "truncated" });
+      Object.assign(ctxFor(ev.chat_id), { done: ev });
+      if (here) drawPanel();
+      paint = true;
+      break;
+    }
+  }
+  if (paint && m) {
+    applyStream(m, s);
+    if (ev.type === "token" || ev.type === "replace" || ev.type === "tool_break") schedulePaint(m);
+    else { paintBot(m); }
+  }
+}
+function schedulePaint(m) {
+  const r = rows.get(m.id);
+  if (!r || r.raf) return;
+  r.raf = requestAnimationFrame(() => { r.raf = 0; if (rows.get(m.id) === r) paintBot(m); });
+}
+
+// Send one turn and write the answer as it streams. `body` is the saved form of /api/chat.
+async function run(c, body) {
+  const s = { chatId: c.chat.id, paperId: c.chat.paper_id, id: null, acc: "", tools: [], warnings: [], status: "generating",
+    error: "", ended: false, ctrl: new AbortController() };
+  busy = s;
+  flash("");
+  controls();
+  let lost = false;
   try {
-    const r = await fetch("/api/chat", { method: "POST", signal: ctrl.signal,
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ paper: c.id, messages: c.messages, extra_sources: c.toolLog.map((t) => t.result) }) });
-    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || "HTTP " + r.status);
+    const r = await fetch("/api/chat", { method: "POST", signal: s.ctrl.signal, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    if (!r.ok) throw new ApiError(r.status, (await r.json().catch(() => ({}))).error || "HTTP " + r.status);
     const reader = r.body.getReader(), dec = new TextDecoder(); let buf = "";
     for (;;) {
       const { value, done } = await reader.read(); if (done) break;
@@ -189,101 +534,190 @@ async function ask(c, text) {
       let i;
       while ((i = buf.indexOf("\n\n")) >= 0) {
         const line = buf.slice(0, i); buf = buf.slice(i + 2);
-        if (!line.startsWith("data: ")) continue;
-        const ev = JSON.parse(line.slice(6));
-        if (ev.type === "context") {
-          c.lastCtx = ev; drawPanel(c);
-          if (ev.dropped_turns.length) addMsg(c, "note", `The model no longer sees the ${ev.dropped_turns.length} oldest message(s): the context is full. Details are in the panel.`);
-          if (ev.items.some((x) => x.status === "missing" || x.status === "error")) addMsg(c, "note", "Some notes files are MISSING or unreadable and were not loaded. See the panel.");
-        } else if (ev.type === "token") { acc += ev.text; schedule(); }
-        else if (ev.type === "tool_break") { acc = ""; }
-        else if (ev.type === "replace") { acc = ev.text; schedule(); }
-        else if (ev.type === "tool_call") {
-          c.toolLog.push({ q, ...ev });
-          chips ??= document.createElement("div");
-          const chip = document.createElement("span"); chip.className = "chip";
-          chip.textContent = `${ev.name}(${Object.values(ev.args || {}).join(", ")})${ev.cut ? " [cut]" : ""}`; chips.append(chip);
-          drawPanel(c); schedule();
-        } else if (ev.type === "error") { addMsg(c, "err", "Error: " + ev.message); }
-        else if (ev.type === "done") { doneEv = ev; finished = true; }
+        if (line.startsWith("data: ")) route(s, JSON.parse(line.slice(6)));
       }
     }
+    if (!s.ended) lost = true;
   } catch (e) {
-    if (e.name === "AbortError") stopped = true; else addMsg(c, "err", "Error: " + e.message);
-  } finally {
-    if (raf) cancelAnimationFrame(raf);
-    paint();
-    if (doneEv) {
-      underline(bubble, doneEv.unverified);
-      if (doneEv.unverified.length) { const n = document.createElement("div"); n.className = "cut"; n.textContent = `Underlined numbers were not found in the notes or paper: ${doneEv.unverified.join(", ")}`; bubble.append(n); }
-      if (doneEv.truncated) { const n = document.createElement("div"); n.className = "cut"; n.textContent = "Answer cut: the reply hit the length limit."; bubble.append(n); }
-      c.done = doneEv; drawPanel(c);
-    }
-    if (stopped) { const n = document.createElement("div"); n.className = "cut"; n.textContent = "[stopped]"; bubble.append(n); }
-    if (c.gen === gen) {   // not when "New chat" cleared the conversation while this answer was still coming
-      c.messages.push({ role: "assistant", content: (acc || "") + (stopped ? " [stopped]" : "") || "[no answer]" });
-      if (!finished && !stopped && !acc) c.messages.pop(), c.messages.pop();   // failed turn: don't keep a dangling question
-    }
-    stick(c);
-    busy = null; ctrl = null; controls();
-    if (c === cur) $("q").focus();
+    if (e.name === "AbortError") s.stopped = true;
+    else if (e instanceof ApiError) {
+      flash(e.status === 409 ? (/another question/.test(e.message)
+        ? "Another answer is being written (maybe in another window). Wait for it, then ask again." : e.message) : e.message);
+    } else { console.error("chat stream:", e); lost = true; }
+  }
+  if (!s.id) {   // never started
+    if (lost) flash("The connection to the server was lost before the answer started.");
+    busy = null; controls(); return false;
+  }
+  if (!s.ended) {   // stopped by the reader or the connection went: what was written is kept as a partial answer
+    s.status = "partial";
+    if (lost) s.error = "the connection to the server was lost";
+  }
+  streams.delete(s.id);
+  const m = S.cur?.chat.id === s.chatId ? S.cur.byId.get(s.id) : null;
+  if (m) { applyStream(m, s); paintBot(m); }
+  if (!s.ended) {
+    // The server learns that the reader has gone only when it next has a word to send: until then the answer is still
+    // "being written" there, and a new question or a regenerate would be refused. Hold the box until it has ended.
+    s.stopping = true;
+    controls();
+    await settle(s);
+  }
+  busy = null;
+  controls();
+  refreshList();
+  S.cur?.messages.forEach(drawState);   // the buttons of the earlier messages were off while this answer was written
+  // Not when the reader has moved on to type somewhere else (a rename box in a list): the answer ending must not take the focus.
+  const at = document.activeElement;
+  if (S.cur?.chat.id === s.chatId && (!at || at === document.body || at.closest("#chat"))) $("q").focus();
+  return true;
+}
+// Wait (briefly) for the server to close the answer a stream left, then show what it kept.
+async function settle(s) {
+  for (let i = 0; i < (s.error ? 3 : 40); i++) {
+    try {
+      const view = await api("GET", "/api/chats/" + enc(s.chatId));
+      const kept = view.messages.find((x) => x.id === s.id);
+      if (!view.messages.some((x) => x.status === "generating")) {
+        const m = S.cur?.chat.id === s.chatId ? S.cur.byId.get(s.id) : null;
+        if (m && kept) { Object.assign(m, { content: kept.content, status: kept.status, meta: { ...kept.meta, ...(s.error && !kept.meta?.error ? { error: s.error } : {}) } }); paintBot(m); }
+        return;
+      }
+    } catch { /* the server may be gone: the answer keeps what the page has */ }
+    await new Promise((r) => setTimeout(r, 150));
   }
 }
 
-function reset() {
-  if (!cur) return;
-  if (busy === cur) ctrl.abort();
-  Object.assign(cur, { messages: [], toolLog: [], lastCtx: null, done: null, qCount: 0, gen: cur.gen + 1 });
-  cur.el.replaceChildren();
-  panel.innerHTML = EMPTY_PANEL;
-  follow = true; syncJump();
+async function switchTo(id) {
+  if (busy || !S.cur) return;
+  const cid = S.cur.chat.id;
+  scrolls.set(cid, { follow, top: log.scrollTop });
+  try {
+    const view = await api("PATCH", "/api/chats/" + enc(cid), { switch_to: id });
+    // Not when a question was sent meanwhile: this view is older than the turn it would draw over.
+    if (S.cur?.chat.id === cid && !busy) showChat(view, true);
+  } catch (e) { flash("Could not switch: " + e.message); }
+}
+
+function startEdit(m) {
+  if (busy) return;
+  const draft = editing ? editing.draft : composer.snapshot();
+  const cid = S.cur.chat.id;
+  setEditing({ id: m.id, parent: m.parent_id, draft });
+  composer.restore({ text: m.content, atts: (m.meta?.attachments || []).map((a) => (a.type === "region"
+    ? { type: "region", page: a.page, box: a.box, image: a.image, thumb: a.image ? `/api/chats/${enc(cid)}/images/${enc(a.image)}` : null }
+    : { type: "quote", text: a.text, page: a.page, block_id: a.block_id ?? null })) });
+  $("q").focus();
+}
+
+async function regenerate(m) {
+  if (busy || !S.cur) return;
+  follow = true;
+  await run(S.cur, { chat_id: S.cur.chat.id, parent_id: m.parent_id, regenerate: true });
+}
+
+async function submit() {
+  if (!$("q").value.trim() || busy) return;
+  if (!S.libLoaded) { S.pending = true; $("chat-reason").textContent = "The library is still loading; your question is sent as soon as it has."; $("chat-reason").hidden = false; return; }
+  if (!S.paper || $("q").disabled) return;
+  const paperId = S.paper.id;
+  if (S.loading) await S.loading;   // its saved chats are on their way: a question belongs in the most recent one
+  if (S.paper?.id !== paperId || busy) return;
+  const text = $("q").value.trim();   // read after the wait: the reader may have typed more meanwhile
+  if (!text) return;
+  const atts = composer.attachments.map((a) => (a.type === "quote" ? { type: "quote", text: a.text, page: a.page, block_id: a.block_id ?? null }
+    : { type: "region", page: a.page, box: a.box, image: a.image }));
+  let c;
+  try { c = await ensureChat(); } catch (e) { flash("The chat could not be created: " + e.message); return; }
+  if (!c || S.paper?.id !== paperId) return;
+  const parent = editing ? editing.parent : (c.messages.at(-1)?.id ?? null);
+  const body = { chat_id: c.chat.id, parent_id: parent, message: text, ...(atts.length ? { attachments: atts } : {}) };
+  const sent = composer.snapshot(), was = editing;
+  composer.restore(null); setEditing(null); drafts.delete(draftKey());
+  follow = true;
+  if (!await run(c, body)) {   // refused before anything was saved: the question is not lost
+    if (!$("q").value) { setEditing(was); composer.restore(sent); }
+  }
 }
 
 // ---- the app's side of it ---------------------------------------------------------------
-function show(id) {
-  if (cur) { cur.follow = follow; cur.top = log.scrollTop; }
-  cur = id ? conv(id) : null;
-  log.replaceChildren(...(cur ? [cur.el] : []));
-  if (cur) { follow = cur.follow; log.scrollTop = follow ? log.scrollHeight : cur.top; }
-  if (cur) drawPanel(cur); else panel.innerHTML = EMPTY_PANEL;
-  syncJump();
-}
-
 export const chat = {
-  // The open paper changed, or its entry did (queued -> parsing -> ready).
+  // The open paper changed, or its entry did (queued -> parsing -> ready, or a new title).
   setPaper(entry) {
-    const changed = (entry?.id ?? null) !== (paper?.id ?? null);
-    paper = entry || null;
-    if (changed) show(paper?.id);
+    const newId = entry?.id ?? null, oldId = S.paper?.id ?? null;
+    const wasReady = S.paper?.state === "ready";
+    if (newId !== oldId) {
+      saveDraft();
+      // The other paper's chats are still on their way: until they arrive the box must not hold this paper's draft,
+      // or Enter in that gap would send it into the new paper's chat.
+      if (oldId !== null) { setEditing(null); composer.restore(null); S.keepBox = true; }
+    }
+    if (oldId === null && newId !== null) S.keepBox = true;
+    S.paper = entry || null;
+    const turned = newId === oldId && !!S.paper && (S.paper.state === "ready") !== wasReady;
+    if (turned) saveDraft();   // the reload below starts from the saved draft, so what was added meanwhile must be in it
+    if (newId !== oldId || turned) loadPaper();
     controls();
   },
   // The library list has arrived: only now can a missing paper be told from one not yet known.
-  libraryLoaded() { libLoaded = true; controls(); },
-  // A paper was deleted: its conversation goes with it.
+  libraryLoaded() { S.libLoaded = true; controls(); },
+  // A paper was deleted: its chats went with it on the server.
   drop(id) {
-    const c = convs.get(id);
-    if (c && busy === c) ctrl.abort();
-    convs.delete(id);
-    if (paper?.id === id) { paper = null; show(null); }
+    if (S.paper?.id === id) { S.seq++; S.paper = null; S.cur = null; S.list = []; renderLog(); changed(); }
     controls();
   },
-  hasConversation: (id) => !!convs.get(id)?.messages.length,
+  // Quotes and regions from the PDF go into the box as chips.
+  addQuotes(quotes) { composer.add(quotes.map((q) => ({ type: "quote", text: q.text, page: q.page, block_id: q.block_id ?? null }))); },
+  focus() { $("q").focus(); },
+  problem: flash,
+  // "Explain": send the quote at once with a fixed question; what was half typed is put back afterwards.
+  async explain(quotes) {
+    chat.addQuotes(quotes);
+    if (editing || busy || $("q").disabled) { $("q").focus(); return; }
+    const prev = $("q").value;
+    $("q").value = "Explain this passage.";
+    await submit();
+    // Sent: the box is empty. Refused (another answer running, too large): it still holds the fixed question, and the
+    // reader's own text must not be lost to it.
+    if (!$("q").value || $("q").value === "Explain this passage.") { $("q").value = prev; composer.fit(); }
+  },
+  // A rectangle cut from a page: kept with the chat (made now if this is a new one) and added as a chip.
+  async addRegion(r) {
+    if (!S.paper || S.paper.id !== r.paper || $("q").disabled) return;
+    try {
+      const c = await ensureChat();
+      if (!c) return;
+      const res = await fetch(`/api/chats/${enc(c.chat.id)}/images`, { method: "POST", headers: { "Content-Type": "image/png" }, body: r.blob });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body.error || "HTTP " + res.status);
+      composer.add([{ type: "region", page: r.page, box: r.box, image: body.image, thumb: r.thumb }]);
+    } catch (e) { flash("The region could not be added: " + e.message); }
+  },
+  busyFor: (paperId) => !!busy && busy.paperId === paperId,
+  onChange(f) { listeners.push(f); },
+  open, startNew, refreshList,
+  get state() { return { paper: S.paper, list: S.list, current: S.cur?.chat.id ?? null, unavailable: S.unavailable }; },
+  // The chat list's own changes, so the conversation on screen follows them.
+  renamed(id, title) { if (S.cur?.chat.id === id) S.cur.chat.title = title; },
+  removed(id) {
+    drafts.delete(id); scrolls.delete(id); ctxs.delete(id);
+    const s = [...streams.values()].find((x) => x.chatId === id);
+    if (s) s.ctrl.abort();
+    if (S.cur?.chat.id === id) { S.seq++; showChat(null); }
+    S.list = S.list.filter((x) => x.id !== id); changed();
+  },
 };
 
 export function initChat() {
-  const composer = initComposer(() => $("form").requestSubmit());
-  $("form").addEventListener("submit", (e) => {
-    e.preventDefault();
-    const t = $("q").value.trim();
-    if (!t || busy) return;
-    if (!libLoaded) { pending = true; $("chat-reason").textContent = "The library is still loading; your question is sent as soon as it has."; $("chat-reason").hidden = false; return; }
-    if (!cur || $("q").disabled) return;
-    $("q").value = ""; composer.fit();
-    ask(cur, t);
-    $("q").focus();
+  composer = initComposer(() => $("form").requestSubmit(), () => controls());
+  $("form").addEventListener("submit", (e) => { e.preventDefault(); submit(); });
+  $("stop").addEventListener("click", () => busy?.ctrl.abort());
+  $("new").addEventListener("click", startNew);
+  $("export").addEventListener("click", () => {
+    if (!S.cur) return;
+    const a = h("a", { href: `/api/chats/${enc(S.cur.chat.id)}/export.md`, download: "" });
+    document.body.append(a); a.click(); a.remove();
   });
-  $("stop").addEventListener("click", () => ctrl && ctrl.abort());
-  $("new").addEventListener("click", reset);
   $("tab-chat").addEventListener("click", () => showTab("chat"));
   $("tab-ctx").addEventListener("click", () => showTab("ctx"));
   panel.innerHTML = EMPTY_PANEL;

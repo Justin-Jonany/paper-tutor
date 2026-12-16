@@ -21,8 +21,11 @@ export function arxivIds(text) {
 
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 
-export function createLibrary({ onOpen, onPapers, onRemoved }) {
-  let papers = [], shown = "", selected = null, confirming = null, timer = 0, refreshTimer = 0, loaded = false;
+export function createLibrary({ onOpen, onPapers, onRemoved, onDrop }) {
+  let papers = [], shown = "", selected = null, confirming = null, renaming = null, timer = 0, refreshTimer = 0, loaded = false;
+  // What is typed in the rename box is kept here: the list is redrawn on every poll while a paper is being read, and the
+  // new box must start from the typed text with the caret where it was.
+  let typed = "", fresh = false, caret = null;
 
   // ---- the list --------------------------------------------------------------
   async function refresh() {
@@ -60,29 +63,70 @@ export function createLibrary({ onOpen, onPapers, onRemoved }) {
     if (p.state === "failed") open.append(h("span", { class: "perr", text: p.error || "Unknown error" }));
     if (p.low_quality) open.append(h("span", { class: "badge", text: "low-quality text" }));
     if (p.flagged_pages > 0) open.append(h("span", { class: "pnote", text: `${plural(p.flagged_pages, "page needs", "pages need")} a better parser` }));
+    if (renaming === p.id) return renameRow(p);
     const li = h("li", { class: "paper", "data-id": p.id, "data-state": p.state, ...(p.id === selected ? { "aria-current": "true" } : {}) }, open);
     if (confirming === p.id) {
       li.append(h("div", { class: "confirm", role: "alertdialog", "aria-label": "Confirm delete" },
-        h("span", { text: "Delete this paper and its files from the library?" }),
+        h("span", { text: "Delete this paper and its files from the library?" + goes(p) }),
         h("button", { type: "button", class: "danger", text: "Delete", onclick: () => remove(p) }),
         h("button", { type: "button", text: "Cancel", onclick: () => { confirming = null; draw(); } })));
     } else {
+      li.append(h("button", { type: "button", class: "ren", title: "Rename", "aria-label": "Rename " + (p.title || p.id),
+        onclick: () => { renaming = p.id; typed = p.title || ""; fresh = true; draw(); } }, "✎"));
       li.append(h("button", { type: "button", class: "del", title: "Delete from the library", "aria-label": "Delete " + (p.title || p.id),
         onclick: () => { confirming = p.id; draw(); } }, "×"));
     }
     return li;
   }
 
+  // What goes with the paper, said before the reader agrees (null counts: saved chats are unavailable).
+  function goes(p) {
+    if (p.chats == null || p.highlights == null) return " Its saved chats and highlights cannot be counted right now.";
+    if (!p.chats && !p.highlights) return "";
+    return ` Its ${plural(p.chats, "chat", "chats")} and ${plural(p.highlights, "highlight", "highlights")} are deleted too.`;
+  }
+
+  function renameRow(p) {
+    const input = h("input", { type: "text", class: "rename-in", value: typed, "aria-label": "Paper title", maxlength: "200" });
+    input.addEventListener("input", () => { typed = input.value; });
+    const save = (title) => rename(p, title);
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") { e.preventDefault(); save(input.value); }
+      else if (e.key === "Escape") { e.preventDefault(); renaming = null; draw(); }
+    });
+    queueMicrotask(() => {
+      input.focus();
+      if (fresh) { input.select(); fresh = false; }
+      else if (caret) input.setSelectionRange(...caret);
+    });
+    return h("li", { class: "paper renaming", "data-id": p.id }, h("div", { class: "crename" }, input,
+      h("button", { type: "button", text: "Save", onclick: () => save(input.value) }),
+      p.title_custom ? h("button", { type: "button", class: "auto", text: "Use automatic title", title: p.auto_title || "", onclick: () => save("") }) : null,
+      h("button", { type: "button", text: "Cancel", onclick: () => { renaming = null; draw(); } })));
+  }
+
+  async function rename(p, title) {
+    renaming = null;
+    try {
+      const r = await fetch("/api/papers/" + encodeURIComponent(p.id), { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ title }) });
+      const body = await r.json().catch(() => ({}));   // read it all: a reply left unread is cut off when the page goes away
+      if (!r.ok) throw new Error(body.error || "HTTP " + r.status);
+    } catch (e) { line(`${p.title || p.id}: could not rename: ${e.message}`, "err"); }
+    await refresh();
+  }
+
   function draw(force) {
     // Before the unchanged-list return: a poll that succeeds must also clear "Could not reach the server".
     $("libnote").textContent = loaded && !papers.length ? "No papers yet. Drop PDF files here or add arXiv ids." : "";
-    const sig = JSON.stringify([papers, selected, confirming]);
+    const sig = JSON.stringify([papers, selected, confirming, renaming]);
     if (sig === shown && !force) return;
     shown = sig;
     const list = $("papers");
     const keep = document.activeElement?.closest?.("#papers li")?.dataset.id;
+    const box = document.activeElement?.classList?.contains("rename-in") ? document.activeElement : null;
+    caret = box ? [box.selectionStart, box.selectionEnd] : null;
     list.replaceChildren(...papers.map(row));
-    if (keep) list.querySelector(`li[data-id="${CSS.escape(keep)}"] button`)?.focus();
+    if (keep && renaming !== keep) list.querySelector(`li[data-id="${CSS.escape(keep)}"] button`)?.focus();
   }
 
   function select(id, userAction) {
@@ -176,6 +220,7 @@ export function createLibrary({ onOpen, onPapers, onRemoved }) {
   lib.addEventListener("dragleave", () => { if (--depth <= 0) { depth = 0; lib.classList.remove("dragging"); } });
   lib.addEventListener("drop", (e) => {
     if (!hasFiles(e)) return;
+    onDrop?.();   // the messages about the files are in the Library tab
     e.preventDefault();
     depth = 0; lib.classList.remove("dragging");
     addFiles(e.dataTransfer.files);

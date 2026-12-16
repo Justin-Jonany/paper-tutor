@@ -3,7 +3,12 @@ import { $, fmt, store } from "./util.js";
 import { initLayout } from "./layout.js";
 import { createLibrary } from "./library.js";
 import { closePdf, openPdf } from "./viewer.js";
+import { initSelection } from "./selection.js";
+import { initRegion } from "./region.js";
+import { highlights } from "./highlights.js";
 import { chat, initChat } from "./chat.js";
+import { initSidebar, showSideTab } from "./sidebar.js";
+import { initChatList } from "./chatlist.js";
 
 let openId = null, first = true;
 
@@ -13,6 +18,7 @@ function open(entry) {
   store.set("last", entry.id);
   library.select(entry.id);
   openPdf(entry.id);
+  highlights.setPaper(entry.id);
   chat.setPaper(entry);
 }
 
@@ -36,12 +42,14 @@ function closeOpen() {
   openId = null;
   store.del("last");
   closePdf();
+  highlights.setPaper(null);
   chat.setPaper(null);
 }
 
 const library = createLibrary({
   onOpen: open,
   onPapers,
+  onDrop: () => showSideTab("lib"),
   onRemoved(id) { chat.drop(id); if (id === openId) closeOpen(); },
 });
 
@@ -50,13 +58,28 @@ const library = createLibrary({
 for (const ev of ["dragover", "drop"]) window.addEventListener(ev, (e) => { if (!e.target.closest?.("input, textarea")) e.preventDefault(); });
 
 initLayout();
+initSidebar();
 initChat();
+initChatList();
+highlights.init();
+initSelection({
+  ask(quotes) { chat.addQuotes(quotes); chat.focus(); },
+  explain: (quotes) => chat.explain(quotes),
+  add: (quotes) => chat.addQuotes(quotes),
+  highlight: (quotes) => highlights.add(quotes),
+});
+initRegion({ onRegion: (r) => chat.addRegion(r), onProblem: (t) => chat.problem(t) });
 library.refresh();
 
 async function health() {
   try {
     const h = await (await fetch("/api/health")).json();
     $("engine").textContent = h.engine === "ok" ? `engine ${h.url} ok, context ${fmt(h.ctx)}` : `engine DOWN (${h.url})`;
+    // One plain line when the saved chats are not as the reader left them.
+    const c = h.chats, note = $("health-note");
+    note.textContent = !c ? "" : !c.ok ? `Saved chats are unavailable: ${c.error}`
+      : c.recovered ? `The saved-chats file could not be read and was set aside${c.recovered.moved_to ? " as " + c.recovered.moved_to : ""}; chats start empty again.` : "";
+    note.hidden = !note.textContent;
   } catch { $("engine").textContent = "tutor server not reachable"; }
 }
 health(); setInterval(health, 15000);

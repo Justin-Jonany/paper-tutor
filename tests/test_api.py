@@ -53,8 +53,10 @@ def test_papers_endpoint_lists_the_library(tutor_server):
 def test_health_reports_the_engine(tutor_server, engine):
     engine.n_ctx = 12345
     status, body = tutor_server.get("/api/health")
-    assert json.loads(body) == {"engine": "ok", "url": engine.url, "ctx": 12345, "model": "fake-model-q4",
-                                "temperature": 0.2, "max_gen": 2048, "max_tool_calls": 4, "tool_cap": 2500}
+    got = json.loads(body)
+    assert got.pop("chats") == {"ok": True, "error": None, "recovered": None}   # the saved-chat store is reported too
+    assert got == {"engine": "ok", "url": engine.url, "ctx": 12345, "model": "fake-model-q4",
+                   "temperature": 0.2, "max_gen": 2048, "max_tool_calls": 4, "tool_cap": 2500}
     engine.health_status = 503
     assert json.loads(tutor_server.get("/api/health")[1])["engine"] == "down"
 
