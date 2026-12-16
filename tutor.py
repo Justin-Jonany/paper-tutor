@@ -250,37 +250,39 @@ def build_fixed(pid):
         texts = [p["text"] for p in loaded] + ([notice["text"]] if notice else [])
         return "\n\n".join(texts), notice
 
-    for p in reversed(parts):
-        if total() <= CFG["fixed_limit"]:
-            break
-        if p["kind"] == "section" and p.get("appendix") and p["status"] == "loaded":
-            drop(p, f"over the {CFG['fixed_limit']:,}-token limit: the appendix goes first")
-    for label, rx in DROP_ORDER:
-        if total() <= CFG["fixed_limit"]:
-            break
-        for p in parts:
-            if p["kind"] == "section" and p["status"] == "loaded" and rx.search(p["name"]):
-                drop(p, f"over the {CFG['fixed_limit']:,}-token limit: {label} go first")
-    # Still over: drop the remaining sections from the end, method and results last.
-    for protect in (True, False):
+    def drop_order():
+        """The sections still loaded, in the order they go: the appendix (last section first), then the DROP_ORDER
+        rules, then the rest from the end with method and results last (never the first section)."""
         for p in reversed(parts):
-            if total() <= CFG["fixed_limit"]:
-                break
-            if p["kind"] == "section" and p["status"] == "loaded" and p["idx"] > 0 \
-                    and not (protect and KEEP_LAST.search(p["name"].replace("paper: ", ""))):
-                drop(p, "still over the limit: least useful remaining section"
-                     + ("" if protect else " (method/results; the notes need trimming)"))
+            if p["kind"] == "section" and p.get("appendix") and p["status"] == "loaded":
+                yield p, f"over the {CFG['fixed_limit']:,}-token limit: the appendix goes first"
+        for label, rx in DROP_ORDER:
+            for p in parts:
+                if p["kind"] == "section" and p["status"] == "loaded" and rx.search(p["name"]):
+                    yield p, f"over the {CFG['fixed_limit']:,}-token limit: {label} go first"
+        for protect in (True, False):
+            for p in reversed(parts):
+                if p["kind"] == "section" and p["status"] == "loaded" and p["idx"] > 0 \
+                        and not (protect and KEEP_LAST.search(p["name"].replace("paper: ", ""))):
+                    yield p, ("still over the limit: least useful remaining section"
+                              + ("" if protect else " (method/results; the notes need trimming)"))
+
+    while total() > CFG["fixed_limit"]:
+        nxt = next(drop_order(), None)
+        if nxt is None:
+            break
+        drop(*nxt)
     text, notice = build()
     measured = count_tokens(text)
     # The per-part sum can differ from the whole by a few join tokens; the
     # whole is what the engine sees, so enforce the limit on that.
-    for p in reversed(parts):
-        if measured <= CFG["fixed_limit"]:
+    while measured > CFG["fixed_limit"]:
+        nxt = next(drop_order(), None)   # the same order as above, not from the end of the paper
+        if nxt is None:
             break
-        if p["kind"] == "section" and p["status"] == "loaded" and p["idx"] > 0:
-            drop(p, "whole prompt measured over the limit: dropped from the end")
-            text, notice = build()
-            measured = count_tokens(text)
+        drop(nxt[0], "whole prompt measured over the limit: " + nxt[1].split(": ", 1)[-1])
+        text, notice = build()
+        measured = count_tokens(text)
     if measured > CFG["fixed_limit"]:
         raise EngineError(f"fixed prompt is {measured:,} tokens even with the main text cut "
                           f"to the abstract; limit {CFG['fixed_limit']:,}. Shorten the notes.")

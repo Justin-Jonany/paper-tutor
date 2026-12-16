@@ -69,6 +69,21 @@ def test_drops_are_visible_to_the_page_and_to_the_model(app, engine):
     assert engine.count(system) <= context["fixed_limit"]
 
 
+def test_a_prompt_that_measures_over_the_limit_after_the_first_drops_goes_on_in_the_same_order(app):
+    # The loading notice is not part of the per-section sum the first pass uses, so a limit that the main text just
+    # fits is still exceeded once the appendix is gone; what goes next must be what the order says, not the end.
+    total = full_fixed_tokens(app)
+    appendix = {x["title"] for x in app.load_paper(PAPER_ID)["sections"] if x["appendix"]}
+    for limit in range(total - 1, 0, -1):   # the largest limit at which that second pass reaches the main text
+        app.CFG["fixed_limit"] = limit
+        dropped = app.build_fixed(PAPER_ID)[2]
+        second = [d["name"].replace("paper: ", "") for d in dropped if d["reason"].startswith("whole prompt measured")]
+        if any(n not in appendix for n in second):
+            break
+    assert appendix <= {d["name"].replace("paper: ", "") for d in dropped}   # the appendix goes before any main text
+    assert [n for n in second if n not in appendix][0] == "2 Related Work", dropped   # not "Acknowledgments", the end
+
+
 def test_last_resort_keeps_the_method_after_the_sections_around_it(app):
     # Once the DROP_ORDER sections are gone, a section that is not a method or results section
     # (3.1, 3.2 here) is dropped before the method is.
