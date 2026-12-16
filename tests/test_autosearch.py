@@ -114,7 +114,7 @@ def test_saved_form_searches_on_the_question_not_on_the_quoted_passages(srv, eng
     events = ask_saved(srv, chat, QUESTION, attachments=[{"type": "quote", "text": "Plots are one metre square.", "page": 2}])
     assert of(events, "context")[0]["auto_search"]["query"] == QUESTION
     sent = last_user(engine)
-    assert sent.index("<quote") < sent.index("<auto_search>") or sent.index("<auto_search>") < sent.index("<quote")
+    assert sent.index("<auto_search>") < sent.index("<quote")   # the block leads, then the reader's quote and question
     assert sent.endswith(QUESTION)
 
 
