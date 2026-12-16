@@ -14,7 +14,7 @@ import time
 import pytest
 
 import engine
-from conftest import PAPER_ID, free_port
+from conftest import PAPER_ID, ROOT, free_port
 from fake_engine import FakeEngine
 from standin import StandIn, alive, tiny_gguf, wait_for
 from test_chats_api import ask_saved, new_chat, of, ok, req, srv  # noqa: F401  (srv is a fixture)
@@ -425,6 +425,12 @@ def test_when_the_memory_cannot_be_read_nothing_is_refused(rig, make):
     assert entry(m, "27b")["memory"]["status"] == "unknown"
     m.select("27b")
     wait_loaded(m, "27b")
+
+
+def test_model_together_with_engine_is_refused_at_start():
+    r = subprocess.run([sys.executable, str(ROOT / "tutor.py"), "--engine", "http://127.0.0.1:9", "--model", "9b",
+                        "--port", str(free_port())], capture_output=True, text=True, timeout=30)
+    assert r.returncode == 2 and "--model cannot be used with --engine" in r.stderr and "tutor on http" not in r.stdout
 
 
 def test_the_physical_memory_reader_returns_a_plausible_number():

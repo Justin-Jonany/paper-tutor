@@ -1808,8 +1808,9 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--engine", default=None, help="URL of an engine that is already running (needs /tokenize): the app "
                     "uses it as it is and starts and stops no model. Without it the app launches llama-server itself.")
-    ap.add_argument("--model", default=next(m["id"] for m in engine.REGISTRY if m.get("default")),
-                    choices=[m["id"] for m in engine.REGISTRY], help="the model loaded at start (the page can switch)")
+    ap.add_argument("--model", default=None, choices=[m["id"] for m in engine.REGISTRY],
+                    help="the model loaded at start (the page can switch); the registry's default if omitted. "
+                    "Not with --engine, which starts no model")
     ap.add_argument("--llama-port", type=int, default=8091, help="the port of the llama-server the app launches")
     ap.add_argument("--models-dir", default=str(HERE / "models"))
     ap.add_argument("--log-dir", default=str(HERE / "logs"), help="llama.log goes here")
@@ -1822,6 +1823,10 @@ def main():
     ap.add_argument("--temperature", type=float, default=CFG["temperature"])
     ap.add_argument("--quiet", action="store_true")
     a = ap.parse_args()
+    if a.engine and a.model:
+        ap.error("--model cannot be used with --engine: an engine that is already running is used as it is, so no "
+                 "model would be loaded. Drop one of the two.")
+    a.model = a.model or next(m["id"] for m in engine.REGISTRY if m.get("default"))
     CFG.update(context_dir=Path(a.context_dir), data_dir=Path(a.data_dir), fixed_limit=a.fixed_limit,
                temperature=a.temperature)
     if a.ctx:
