@@ -101,6 +101,41 @@ class Line:
         return (self.y0 + self.y1) / 2
 
 
+RUNIN_NUMBER = re.compile(r"^(?:\d{1,2}(?:\.\d{1,2}){1,3}\.?|[A-Z](?:\.\d{1,2}){1,3}\.?|\d{1,2}\)|[a-z]\))$")
+
+
+def numbered_lead(segs):
+    """'1.1. Title.' from a line set as a section number, a bold or italic title, then plain text.
+    The number may be in the body font, so the styled lead does not start the line, or in the
+    title's style. segs are the line's (text, bold, italic) spans. Returns '' when the line has
+    another shape."""
+    k = next((i for i, sg in enumerate(segs) if sg[0].strip()), None)
+    if k is None:
+        return ""
+    tok, _, tail = segs[k][0].strip().partition(" ")
+    if not RUNIN_NUMBER.match(tok):
+        return ""
+    if tail:                                     # number and title in one run of text
+        segs = segs[:k] + [(tok,) + segs[k][1:], (" " + tail,) + segs[k][1:]] + segs[k + 1:]
+    title, style, j = "", "b" if segs[k][1] else "i" if segs[k][2] else None, k + 1
+    while j < len(segs):
+        t, bold, ital = segs[j]
+        if t.strip():
+            now = "b" if bold else "i" if ital else None
+            if now is None or style not in (None, now):
+                break
+            style = now
+        title += t
+        j += 1
+    rest = "".join(sg[0] for sg in segs[j:]).lstrip()
+    if style is None or not rest:
+        return ""
+    title = title.strip()
+    if title[-1] not in ".:" and rest[0] in ".:":
+        title += rest[0]                         # the full stop after the title is set in the body font
+    return clean(segs[k][0].strip() + " " + title)
+
+
 def upright(page):
     """The page rectangle in the frame the text, drawing and image queries use: the page before
     its /Rotate is applied. Output coordinates are turned into the displayed frame at the end."""
@@ -128,12 +163,18 @@ def read_lines(page):
                 continue
             sizes, bold, ital, math_n, bad, n = Counter(), 0, 0, 0, 0, 0
             parts, lead, leading, ilead, ileading = [], [], True, [], True
+            segs = []
             for sp in ln["spans"]:
                 t = sp["text"]
-                if not t.strip():
-                    parts.append(t)
-                    continue
+                segs.append((t, bool(sp["flags"] & 16 or BOLD_FONT.search(sp["font"])),
+                             bool(sp["flags"] & 2 or ITAL_FONT.search(sp["font"]))))
                 parts.append(t)
+                if not t.strip():
+                    if leading:                  # a space set as its own span still belongs to the lead
+                        lead.append(t)
+                    if ileading:
+                        ilead.append(t)
+                    continue
                 k = len(t.replace(" ", ""))
                 n += k
                 sizes[round(sp["size"], 1)] += k
@@ -169,6 +210,8 @@ def read_lines(page):
             ln_.ilead = clean("".join(ilead)) if not ileading else ""
             if not ln_.lead and NUMBERING.match(ln_.ilead):
                 ln_.lead = ln_.ilead                                 # an italic numbered run-in heading
+            if not ln_.lead:
+                ln_.lead = numbered_lead(segs)
             out.append(ln_)
     return out, rotated, vertical
 
@@ -259,6 +302,7 @@ class Blk:
         self.cap_taken = False
         self.marker = None
         self.kind, self.depth = None, 0   # section numbering, for headings
+        self.rest = None        # on a run-in title: the paragraph it was cut from, whose text it can be put back into
         self.zone = self.section = None
 
     @property
@@ -380,6 +424,7 @@ def numbering_of(text):
     return None, 0
 
 
+ITEM_NUMBER = re.compile(r"^(?:(\d{1,2})|([a-z]))\)\s")
 ROMAN_VALUE = re.compile(r"^(X{0,3})(IX|IV|V?I{0,3})$")
 ROMAN_TOKEN = re.compile(r"^([IVX]{1,5}|[A-Z])\.\s+(?=[A-Z0-9])")
 
@@ -477,13 +522,21 @@ def split_runin(b):
     if not (4 <= len(lead) <= 100 and lead[-1] in ".:" and len(lead.split()) <= 12 and b.text.startswith(lead)):
         return None
     rest = b.text[len(lead):].strip()
-    if not rest or PROOF_WORD.match(lead) or not lead[0].isupper() and not lead[0].isdigit() and lead[0] != "(":
+    if rest[:1] in tuple(",;)]"):
+        return None                    # not the start of a sentence: a name followed by a citation's punctuation
+    number = lead.split(" ", 1)[0]
+    if RUNIN_NUMBER.match(number):
+        title = lead[len(number):].strip()          # "1.1. Title." and "a) Title.": the number sets the rank
+        if not rest or not title[:1].isupper():
+            return None
+    elif not rest or PROOF_WORD.match(lead) or not lead[0].isupper() and not lead[0].isdigit() and lead[0] != "(":
         return None
     first = b.lines[0]
     h = Blk([line_of(pymupdf.Rect(b.x0, first.y0, b.x1, first.y1), lead)], b.page)
     h.type, h.text, h.size, h.hc, h.words = "paragraph", lead.rstrip(".:"), b.size, "runin", len(lead.split())
-    h.x0, h.x1 = first.x0, first.x1
+    h.x0, h.x1 = b.x0, first.x1          # not the indent: a block that starts at the same height sorts by x0, and the paragraph must come second
     h.key = f"{h.page}:{id(h)}"
+    h.rest, h.lead_text = b, lead
     b.text, b.words = rest, len(rest.split())
     return h
 
@@ -971,7 +1024,7 @@ def order_blocks(blocks, body=None, first_page=False):
     spans both columns, and a column-wise reading would put its right-hand cells after the whole
     left column, long after the front matter has ended."""
     x = gutter_of(blocks)
-    ordered = sorted(blocks, key=lambda b: (b.y0, b.x0))
+    ordered = sorted(blocks, key=lambda b: (b.y0, b.x0, b.rest is None))   # a run-in title before the paragraph it was cut from
     if x is None:
         return ordered
     out = []
@@ -1233,6 +1286,8 @@ def assemble(pages, heights, body, metadata_title):
     title_blocks = find_title(pages[0] if pages else [], heights[0], body)
     zone, numeric_seen, front = "front", False, True
     seq = {"roman": 0, "letter": 0}              # last roman numeral and last letter heading, as numbers
+    dropped = set()
+    item_last = 0                                # last "a)" or "1)" run-in title in this section, as a number
     ends = None                                  # (page, y) of the block that ended the front matter
     for b in flat:
         if b in title_blocks:
@@ -1250,7 +1305,12 @@ def assemble(pages, heights, body, metadata_title):
         if heading:
             b.kind, b.depth = numbering_of(b.text)
             fit = None
-            if b.type != "heading" and not numeric_seen and zone not in ("appendix", "references"):
+            n = ITEM_NUMBER.match(b.text) if b.hc == "runin" else None
+            if n:
+                nth = int(n.group(1)) if n.group(1) else ord(n.group(2)) - 96
+                heading = item_last < nth <= item_last + (2 if item_last else 1)
+                item_last = nth if heading else item_last
+            elif b.type != "heading" and not numeric_seen and zone not in ("appendix", "references"):
                 fit = sequence_kind(b.text, seq)
             if fit:
                 b.kind, b.depth = fit
@@ -1258,8 +1318,16 @@ def assemble(pages, heights, body, metadata_title):
                 heading = False                  # a numeral or letter out of sequence: an initial, a list item
             elif b.kind == "letter" and not (numeric_seen or zone == "references") and b.type != "heading":
                 heading = False                  # "A Study of ..." is a title, not appendix A
+        if not heading and b.rest is not None:
+            # a run-in title the document pass did not accept goes back into its paragraph
+            b.rest.text = join_text([b.lead_text, b.rest.text])
+            b.rest.words = len(b.rest.text.split())
+            dropped.add(id(b))
+            continue
         if heading:
             b.type = "heading"
+            if not ITEM_NUMBER.match(b.text):
+                item_last = 0
             title = heading_title(b.text)
             if front:
                 ends = (b.page, b.y0)
@@ -1274,17 +1342,21 @@ def assemble(pages, heights, body, metadata_title):
             elif zone == "front":
                 zone = "body"
         b.zone = "front" if front else zone
+    flat = [b for b in flat if id(b) not in dropped]
     if front:                                    # no abstract, heading or long paragraph: not a paper's front matter
         for b in flat:
             if b not in title_blocks:
                 b.zone = "body"
 
     assign_levels([b for b in flat if b.type == "heading" and b not in title_blocks])
-    sections, stack, cur, out = [], [], None, []
+    sections, stack, cur, out, base = [], [], None, [], 0
     for b in merge_continuations(flat):
         if b.type == "heading" and b not in title_blocks:
             if b.hc == "runin":
-                b.level = min(stack[-1]["level"] + 1, 5) if stack else 1
+                # numbered ("1.1.") by its number, else one below the last full heading, so titles of one rank stay siblings
+                b.level = min(b.depth, 5) if b.kind == "num" else min(base + 1, 5)
+            else:
+                base = b.level
             while stack and stack[-1]["level"] >= b.level:
                 stack.pop()
             sec = {"id": f"s{len(sections) + 1}", "title": b.text, "level": b.level, "zone": b.zone,

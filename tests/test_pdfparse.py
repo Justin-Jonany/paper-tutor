@@ -1019,3 +1019,73 @@ def test_a_numbered_subheading_under_a_title_of_the_same_weight_starts_its_own_b
     wrapped = pdfparse.line_of(pymupdf.Rect(72, 112, 250, 122), "and Positioning")
     wrapped.bold, wrapped.size = 1.0, 9.0
     assert not pdfparse.breaks(a, wrapped, None, 72, 300)
+
+
+# --- run-in titles --------------------------------------------------------
+
+def runin_paper(path, items):
+    """A section '1 Introduction' whose paragraphs open with a run-in title. items are
+    (number, number_font, title, title_font, title_follows_period_in_body_font)."""
+    b = Builder()
+    b.new_page()
+    b.text(72, 50, 468, "Counting Mussels With Few Plots", size=18, font="hebo", h=40)
+    y = b.heading(72, 120, "Abstract")
+    y = b.para(72, y, 468, prose(4, 0))
+    y = b.heading(72, y + 6, "1 Introduction")
+    for number, nfont, title, tfont, plain_stop in items:
+        x = 72
+        if number and nfont == tfont:            # one run of text, as a typesetter writes "a) Title."
+            title, number = f"{number} {title}", ""
+        if number:
+            b.page.insert_text((x, y + 10), number, fontsize=BODY, fontname=nfont)
+            x += pymupdf.get_text_length(number + " ", fontname=nfont, fontsize=BODY)
+        b.page.insert_text((x, y + 10), title, fontsize=BODY, fontname=tfont)
+        x += pymupdf.get_text_length(title, fontname=tfont, fontsize=BODY)
+        if plain_stop:
+            b.page.insert_text((x, y + 10), ".", fontsize=BODY, fontname="tiro")
+            x += 3
+        b.page.insert_text((x + 4, y + 10), "We describe how the filings are read", fontsize=BODY, fontname="tiro")
+        y = b.para(72, y + 12, 468, "in practice and why it matters. " + prose(2, 3)) + 4
+    return b.save(path)
+
+
+def test_a_numbered_run_in_title_is_split_off_and_ranked_by_its_number(tmp_path):
+    items = [("1.1.", "tiro", "Study area.", "hebo", False), ("1.2.", "tiro", "Sampling design", "tiit", True),
+             ("Proof.", "tiit", "", "tiit", False)]
+    data = parse_pdf(runin_paper(tmp_path / "r.pdf", items), tmp_path / "pkg", "r")
+    got = [(s["level"], s["title"]) for s in data["sections"]]
+    assert got == [(1, "Abstract"), (1, "1 Introduction"), (2, "1.1. Study area"), (2, "1.2. Sampling design")]
+    assert all(not t.startswith("Proof") for _, t in got)
+    para = next(b for b in data["blocks"] if b["type"] == "paragraph" and b["text"].startswith("We describe how"))
+    assert "1.1." not in para["text"] and para["section"] == "s3"
+
+
+def test_run_in_titles_of_one_rank_are_siblings(tmp_path):
+    items = [("", "tiro", "First topic.", "hebo", False), ("", "tiro", "Second topic.", "hebo", False),
+             ("", "tiro", "Third topic.", "hebo", False)]
+    data = parse_pdf(runin_paper(tmp_path / "r.pdf", items), tmp_path / "pkg", "r")
+    assert [(s["level"], s["title"]) for s in data["sections"]][2:] == [(2, "First topic"), (2, "Second topic"), (2, "Third topic")]
+
+
+def test_lettered_italic_run_in_titles_count_only_in_sequence(tmp_path):
+    items = [("a)", "tiit", "Practice rollouts.", "tiit", False), ("b)", "tiit", "Failure diagnosis.", "tiit", False),
+             ("e)", "tiit", "Out of sequence.", "tiit", False)]
+    data = parse_pdf(runin_paper(tmp_path / "r.pdf", items), tmp_path / "pkg", "r")
+    assert [s["title"] for s in data["sections"]][2:] == ["a) Practice rollouts", "b) Failure diagnosis"]
+    assert any(b["text"].startswith("e) Out of sequence. We describe how") for b in data["blocks"])
+
+
+def test_a_number_set_apart_from_a_bold_title_still_gives_a_lead():
+    seg = lambda t, b=False, i=False: (t, b, i)
+    assert pdfparse.numbered_lead([seg("1.1."), seg(" ", True), seg("Study", True), seg(" ", True), seg("area.", True),
+                                   seg(" "), seg("Text follows")]) == "1.1. Study area."
+    assert pdfparse.numbered_lead([seg("1.1."), seg(" "), seg("Study area", False, True), seg(". Text")]) == "1.1. Study area."
+    assert pdfparse.numbered_lead([seg("1.1."), seg(" Plain words only")]) == ""
+    assert pdfparse.numbered_lead([seg("Table"), seg(" 1.", True), seg(" caption words")]) == ""
+
+
+def test_a_name_followed_by_a_citation_comma_is_not_a_run_in_title():
+    ln = pdfparse.line_of(pymupdf.Rect(72, 100, 400, 112), "Smith, Alex J., \u201cA title\u201d")
+    ln.lead = "Smith, Alex J."
+    blk = pdfparse.Blk([ln], 1)
+    assert blk.text.startswith(ln.lead) and pdfparse.split_runin(blk) is None
