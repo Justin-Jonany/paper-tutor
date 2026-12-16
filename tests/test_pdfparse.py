@@ -1114,6 +1114,12 @@ def test_run_in_titles_of_one_rank_are_siblings(tmp_path):
     assert [(s["level"], s["title"]) for s in data["sections"]][2:] == [(2, "First topic"), (2, "Second topic"), (2, "Third topic")]
 
 
+def test_a_lettered_run_in_title_that_ends_in_a_full_stop_and_a_colon_is_still_a_heading(tmp_path):
+    items = [("a)", "tiit", "Test firings.:", "tiit", False), ("b)", "tiit", "Crack diagnosis.:", "tiit", False)]
+    data = parse_pdf(runin_paper(tmp_path / "r.pdf", items), tmp_path / "pkg", "r")
+    assert [s["title"] for s in data["sections"]][2:] == ["a) Test firings", "b) Crack diagnosis"]
+
+
 @pytest.mark.parametrize("number_font", ["tiro", "hebo"])
 def test_a_numbered_list_of_bold_terms_in_the_body_is_not_split_into_headings(tmp_path, number_font):
     b = Builder()

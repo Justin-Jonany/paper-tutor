@@ -530,8 +530,8 @@ def split_runin(b):
         return None                    # not the start of a sentence: a name followed by a citation's punctuation
     number = lead.split(" ", 1)[0]
     if RUNIN_NUMBER.match(number):
-        if number.endswith(")") and lead[-1] == ":":
-            return None                # "1) Term: text" is an item of a list in the body; a run-in title ends in a full stop
+        if number.endswith(")") and lead[-1] == ":" and lead[-2:-1] != ".":
+            return None                # "1) Term: text" is an item of a list in the body; a run-in title ends in a full stop (maybe then a colon)
         title = lead[len(number):].strip()          # "1.1. Title." and "a) Title.": the number sets the rank
         if not rest or not title[:1].isupper():
             return None
