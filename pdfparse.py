@@ -327,7 +327,7 @@ def breaks(a, b, c, left, right):
         return True
     if b.y0 - a.y1 > 0.4 * size:
         return True
-    if a.bold >= .8 and b.bold >= .8 and a.x1 < right - 6 and NUMBERING.match(b.text):
+    if a.bold >= .8 and b.bold >= .8 and a.x1 < right - 6 and NUMBERING.match(b.text) and NUMBER_DELIMITED.match(b.text):
         return True                 # a numbered subheading set right under a section title in the same weight
     indent = b.x0 - left
     centred = abs(a.cx - b.cx) < 3
@@ -389,6 +389,7 @@ BULLET = re.compile(r"^(?:[•◦▪●·‣⁃*\-–—])\s+")
 ENUM = re.compile(r"^\(?(\d{1,2}|[a-z]|[ivx]{1,4})[.)]\s+\S")
 REF_START = re.compile(r"^(?:\[[^\]]{1,12}\]|\d{1,3}\.)\s*\S")
 
+NUMBER_DELIMITED = re.compile(r"^(?:\d|[A-Z]\.|[IVX]{1,5}\.)")      # a letter or numeral counts as a number only with its full stop: "A Better Model" is words
 NUMBERING = re.compile(r"^(?:(\d{1,2}(?:\.\d{1,2}){0,3})\.?|([A-Z](?:\.\d{1,2}){0,3})\.?|([IVX]{1,5})\.)\s+(?=[A-Z0-9])")
 APPENDIX_WORD = re.compile(r"^(?:appendix|appendices|supplement(?:ary|al)?\b|supporting information|online supplement)", re.I)
 REFERENCES_WORD = re.compile(r"^(?:references?(?: and notes| cited| list)?|bibliography|works cited|literature cited)$", re.I)

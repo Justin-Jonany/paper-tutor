@@ -1019,6 +1019,9 @@ def test_a_numbered_subheading_under_a_title_of_the_same_weight_starts_its_own_b
     wrapped = pdfparse.line_of(pymupdf.Rect(72, 112, 250, 122), "and Positioning")
     wrapped.bold, wrapped.size = 1.0, 9.0
     assert not pdfparse.breaks(a, wrapped, None, 72, 300)
+    words = pdfparse.line_of(pymupdf.Rect(72, 112, 250, 122), "A Survey of Methods")      # a wrapped title, not a lettered subsection
+    words.bold, words.size = 1.0, 9.0
+    assert not pdfparse.breaks(a, words, None, 72, 300)
 
 
 # --- run-in titles --------------------------------------------------------
