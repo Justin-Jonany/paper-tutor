@@ -574,22 +574,26 @@ def tool_read_section(args, default_pid):
     return text
 
 
-ROW_KEY = re.compile(r"^- (?:\[[^\]]*\] )?(.*?) = ")
+# The key stops at the first ';': pdfparse writes a cell with an empty header as a bare value, so a row that starts
+# with one (`- M03; Acc = 3.0`) has no key of its own and must not read on to the next ' = ' as if it did.
+ROW_KEY = re.compile(r"^- (?:\[[^\]]*\] )?([^;]*?) = ")
 
 
 def matching_rows(rows, flt):
-    """The rows containing `flt`, each with the rows right after it that continue the same entry: a row with no
-    value of its own in the key column (the first one), which leaves its entry's name off."""
+    """The rows containing `flt`, each with its entry: the head row that names it (found by walking back from a
+    match in a continuation row) and the rows right after it that continue it. A continuation row has no value
+    of its own in the key column (the first one), which leaves its entry's name off."""
     keys = [m.group(1) if (m := ROW_KEY.match(r)) else None for r in rows]
     key = keys[0]   # the first column's name, as the table's first row writes it
     out = set()
     for i, r in enumerate(rows):
         if flt not in r.lower():
             continue
+        head = i
         j = i + 1
         while j < len(rows) and keys[j] != key:
             j += 1
-        out.update(range(i, j))
+        out.update(range(head, j))
     return [rows[i] for i in sorted(out)]
 
 

@@ -284,11 +284,17 @@ def big_data_dir(tmp_path_factory):
         entry_rows += [f"- Model = M{i:02d}; Setting = base; Score = {i}.1",
                        f"- Setting = tuned; Score = {i}.2", f"- Setting = full; Score = {i}.3"]
     table8 = "Table 8: Scores per model and setting.\n" + "\n".join(entry_rows)
+    # The first column has no heading, so pdfparse writes each entry's name as a bare value.
+    bare_rows = []
+    for i in range(40):
+        bare_rows += [f"- M{i:02d}; Setting = base; Score = {i}.1", f"- Setting = tuned; Score = {i}.2"]
+    table9 = "Table 9: Scores where the first column has no heading.\n" + "\n".join(bare_rows)
     title = "Appendix C Long digression"
     # An appendix too long for the fixed prompt (big_app lowers its limit), so it is reachable only through the tools.
     blocks["sections"].append({"id": "s99", "title": title, "level": 1, "zone": "appendix", "page": 4, "parent": None})
     for i, (typ, text) in enumerate([("heading", title), ("paragraph", " ".join(sents)), ("paragraph", table),
-                                     ("paragraph", table8)]):
+                                     ("paragraph", table8),
+                                     ("paragraph", table9)]):
         blocks["blocks"].append({"id": f"b{900 + i}", "type": typ, "zone": "appendix", "section": "s99", "page": 4,
                                  "bbox": [72, 100, 540, 130], "text": text, "label": None, "caption": None,
                                  "crop": None, "flags": []})

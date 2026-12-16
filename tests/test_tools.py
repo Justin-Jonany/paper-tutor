@@ -134,6 +134,21 @@ def test_get_table_row_filter_on_a_big_table_adds_the_rows_that_continue_the_mat
     assert "No row contains 'zzz'" in big_app.tool_get_table({"number": "8", "rows": "zzz"}, PAPER_ID)
 
 
+def test_get_table_row_filter_when_the_first_column_has_no_heading_stays_on_the_matching_entry(big_app, engine):
+    # pdfparse writes such a cell as a bare value, so a row's text before its first ' = ' must not be read as a key.
+    big_app.CFG["tool_cap"] = 500
+    out = big_app.tool_get_table({"number": "9", "rows": "m07"}, PAPER_ID)
+    assert re.findall(r"^- .*$", out, re.M) == ["- M07; Setting = base; Score = 7.1", "- Setting = tuned; Score = 7.2"]
+    assert "78 other row(s) of 80 left out" in out
+
+
+def test_matching_rows_reads_a_bare_first_value_as_an_entry_head(app):
+    rows = ["- [Group A] Method X; 4.1; Set P = 7.7", "- Set Q = 1.0; Set P = 2.0",
+            "- [Group A] Method Y; 4.2; Set P = 7.8", "- Set Q = 1.1; Set P = 2.1"]
+    assert app.matching_rows(rows, "method y") == rows[2:]
+    assert app.matching_rows(rows, "7.7") == rows[:2]
+
+
 def test_get_table_does_not_confuse_1_with_10(app):
     # Table 1 and Table 10 must not share a prefix match; only Table 1 exists here.
     assert "not found" in app.tool_get_table({"number": "10"}, PAPER_ID)
