@@ -160,6 +160,27 @@ def test_explain_sends_at_once_with_the_quote(page, sel_srv, engine, watched):
     assert "Alpha line one" in engine.chat_requests()[-1]["body"]["messages"][-1]["content"]
 
 
+def test_explain_sends_only_its_own_quote_and_leaves_what_was_queued_in_the_box(page, sel_srv, engine, watched):
+    engine.script(say("It describes the schedule."))
+    open_pdf(page, sel_srv)
+    select(page, (1, "glaze tests"))
+    page.click("#selmenu >> text=Add to chat")   # queued for a question the reader has not finished
+    expect(chips(page)).to_have_count(1)
+    page.fill("#q", "my half-written thought")
+    select(page, (1, "Alpha line one"))
+    page.click("#selmenu >> text=Explain")
+    expect(page.locator(".msg.bot")).to_have_text("It describes the schedule.")
+    msg = chat_of(sel_srv)["messages"][0]
+    assert msg["content"] == "Explain this passage."
+    assert msg["meta"]["attachments"] == [{"type": "quote", "text": "Alpha line one", "block_id": "b1", "page": 1}]
+    sent = engine.chat_requests()[-1]["body"]["messages"][-1]["content"]
+    assert "Alpha line one" in sent and "glaze tests" not in sent
+    expect(page.locator("#q")).to_have_value("my half-written thought")
+    expect(chips(page)).to_have_count(1)   # the queued quote is still waiting
+    expect(chips(page)).to_contain_text("glaze tests")
+    assert watched == []
+
+
 def test_explain_refused_because_another_answer_is_running_gives_the_typed_draft_back(page, sel_srv, engine, watched):
     c, r = sel_srv.request("POST", "/api/chats", {"paper_id": SEL_ID})
     cid = json.loads(r.read())["chat"]["id"]
@@ -174,12 +195,15 @@ def test_explain_refused_because_another_answer_is_running_gives_the_typed_draft
             time.sleep(0.1)
         open_pdf(page, sel_srv)
         expect(page.locator(".mrow.bot .badge")).to_contain_text("Still being written")
+        select(page, (1, "glaze tests"))
+        page.click("#selmenu >> text=Add to chat")
         page.fill("#q", "my half-written thought")
         select(page, (1, "Alpha line one"))
         page.click("#selmenu >> text=Explain")
         expect(page.locator("#chat-flash")).to_contain_text("still being written")
         expect(page.locator("#q")).to_have_value("my half-written thought")
-        expect(chips(page)).to_have_count(1)   # the quote is kept for the next try
+        expect(chips(page)).to_have_count(2)   # the quote is kept for the next try, and so is the one queued before
+        expect(chips(page).first).to_contain_text("glaze tests")
     finally:
         gate.set()
         t.join(timeout=20)

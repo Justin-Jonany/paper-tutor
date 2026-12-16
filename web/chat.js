@@ -74,6 +74,7 @@ let follow = true;             // stay at the bottom while tokens arrive: only i
 let composer = null, listeners = [], syncTimer = 0;
 let editing = null;            // {id, parent, saved}: a question being rewritten
 
+const EXPLAIN = "Explain this passage.";
 const paperTitle = () => (S.paper ? S.paper.title || S.paper.id : "");
 // While a chat is on its way, S.cur is still the old one but the box belongs to the arriving one (boxKey): a save in
 // that gap must not file the emptied box under the old chat, which would delete its draft.
@@ -677,16 +678,20 @@ export const chat = {
   addQuotes(quotes) { composer.add(quotes.map((q) => ({ type: "quote", text: q.text, page: q.page, block_id: q.block_id ?? null }))); },
   focus() { $("q").focus(); },
   problem: flash,
-  // "Explain": send the quote at once with a fixed question; what was half typed is put back afterwards.
+  // "Explain": send the quote at once with a fixed question, alone: what the reader had typed and queued waits in
+  // the box and is put back afterwards, sent or refused.
   async explain(quotes) {
+    if (editing || busy || $("q").disabled) { chat.addQuotes(quotes); $("q").focus(); return; }
+    const before = composer.snapshot();
+    composer.restore(null);
     chat.addQuotes(quotes);
-    if (editing || busy || $("q").disabled) { $("q").focus(); return; }
-    const prev = $("q").value;
-    $("q").value = "Explain this passage.";
+    $("q").value = EXPLAIN;
     await submit();
-    // Sent: the box is empty. Refused (another answer running, too large): it still holds the fixed question, and the
-    // reader's own text must not be lost to it.
-    if (!$("q").value || $("q").value === "Explain this passage.") { $("q").value = prev; composer.fit(); }
+    // Sent: the box is empty, or holds what was typed while the answer came. Refused (another answer running, too
+    // large): it still holds the fixed question and the quotes, which stay for the next try.
+    const now = composer.snapshot();
+    const typed = now.text === EXPLAIN ? "" : now.text;
+    composer.restore({ text: [before.text, typed].filter(Boolean).join("\n"), atts: [...before.atts, ...now.atts] });
   },
   // A rectangle cut from a page: kept with the chat (made now if this is a new one) and added as a chip.
   async addRegion(r) {
