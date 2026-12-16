@@ -14,7 +14,7 @@ cannot call read_section.
 Results are appended to <out>/results.jsonl, one line per call, so evals/grade.py and evals/report.py read them
 unchanged. A call that finished is never repeated; a failed one is retried once (on the spot), and a rerun retries
 an item only if it has failed once so far. --max-calls caps every call ever made for this label in the folder.
-A rate or usage limit stops the run (exit 3); rerun later and it resumes.
+A rate or usage limit stops the run (exit 3); rerun later and it resumes (a limit is not held against the item).
 Logs print item ids only, never question or answer text.
 """
 import argparse
@@ -187,7 +187,8 @@ def main(argv=None):
     finished = {common.call_key(r) for r in mine if not r.get("error")}
     failures = {}
     for r in mine:
-        if r.get("error"):
+        # a limit says nothing about the item, so it does not use up one of its two tries
+        if r.get("error") and r.get("error_kind") != "limit":
             failures[r["id"]] = failures.get(r["id"], 0) + 1
     used = sum(r.get("engine_calls") or 1 for r in mine)
     todo = [(it, rep) for it, rep in run.plan(items, a.condition, 1)

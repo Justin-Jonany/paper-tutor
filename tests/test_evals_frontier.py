@@ -164,3 +164,12 @@ def test_the_default_command_is_the_judge_style_cli_with_the_chosen_model(monkey
     rc = run_frontier.main(["--library", str(arm.lib), "--model-label", "fr", "--goldens", str(GOLDENS), "--out", str(arm.tmp / "d"),
                             "--papers-dir", str(arm.tmp / "no-pdfs"), "--only", Q1, "--model", "opus"])
     assert rc == 0 and seen["cmd"][:4] == ["claude", "-p", "--model", "opus"] and "--tools" in seen["cmd"]
+
+
+def test_a_limit_on_two_runs_does_not_use_up_the_items_tries(arm):
+    assert arm("limit", "--only", Q1)[0] == 3
+    assert arm("limit", "--only", Q1)[0] == 3
+    before = len(arm.calls())
+    rc, recs = arm("ok", "--only", Q1)
+    assert rc == 0 and len(arm.calls()) - before == 1
+    assert [bool(r["error"]) for r in recs] == [True, True, False]
