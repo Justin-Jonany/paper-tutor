@@ -3,6 +3,7 @@
 import http.client
 import json
 import os
+import shutil
 import signal
 import socket
 import struct
@@ -764,7 +765,7 @@ def test_a_port_taken_by_another_program_at_app_start_fails_the_model_and_kills_
 def test_files_identity_names_the_models_files_and_nothing_that_changes_per_launch(make, rig):
     m = make()
     first = m.files_identity("9b")
-    assert [f[0].rsplit("/", 1)[1] for f in first["files"]] == [F9, V9] and first["model"] == "9b"
+    assert [f[0] for f in first["files"]] == [F9, V9] and first["model"] == "9b"
     m.select("9b")
     wait_loaded(m, "9b")
     assert m.files_identity("9b") == first          # loading it changes nothing
@@ -776,3 +777,12 @@ def test_files_identity_names_the_models_files_and_nothing_that_changes_per_laun
     assert m.files_identity("9b") != first          # a changed vision file is another reader
     (rig.cache / F9).unlink()
     assert m.files_identity("9b") is None
+
+
+def test_files_identity_does_not_change_when_the_models_folder_moves(make, rig, tmp_path):
+    first = make().files_identity("9b")
+    moved = tmp_path / "moved"
+    for src in (rig.models, rig.cache):
+        shutil.copytree(src, moved / src.name, copy_function=shutil.copy2)   # same names, sizes and times, another folder
+    again = make(dirs={"models": moved / rig.models.name, "cache": moved / rig.cache.name}).files_identity("9b")
+    assert again == first

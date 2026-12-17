@@ -319,7 +319,7 @@ class ModelManager:
 
     def files_identity(self, mid):
         """What a reading made by model `mid` depends on, loaded or not: its main file and its vision file as
-        [path, size, mtime], and nothing that changes per launch (flags, build, launch count). None for an unknown
+        [file name, size, mtime] (not the folder, so moving the models folder re-reads no table), and nothing that changes per launch (flags, build, launch count). None for an unknown
         model or a main file that cannot be read."""
         m = self.registry.get(mid)
         if m is None:
@@ -331,11 +331,11 @@ class ModelManager:
             p = self._path(m, key)
             try:
                 st = p.stat()
-                out.append([str(p), st.st_size, st.st_mtime_ns])
+                out.append([p.name, st.st_size, st.st_mtime_ns])
             except OSError:
                 if key == "file":
                     return None
-                out.append([str(p), None, None])
+                out.append([p.name, None, None])
         return {"model": mid, "files": out}
 
     def check_ready(self):
