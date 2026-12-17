@@ -207,7 +207,8 @@ class TableQueue:
             counts = self.store.counts(pid, version, hashes)
             reasons = self.store.kept_reasons(pid, version, hashes)
         except Exception as e:   # a cache that cannot be read must not break the library list
-            return {**empty, "state": "off", "total": len(ids), "why": f"the table cache cannot be read ({one_line(e)})"}
+            print(f"[tables] the table cache cannot be read: {one_line(e)}", file=sys.stderr, flush=True)
+            return {**empty, "state": "off", "total": len(ids), "why": "the table cache could not be read"}
         out = {**empty, **{k: counts[k] for k in tableread.STATUSES}, "done": len(ids) - pending, "total": len(ids),
                "kept_why": sorted({KEPT_WHY.get(r, KEPT_WHY["unknown"]) for r in reasons})}
         if not pending:
@@ -224,7 +225,7 @@ class TableQueue:
             try:
                 worked = self._step()
             except Exception as e:   # whatever happens, the queue keeps going and no question is ever failed by it
-                self._why = f"the table reader hit an error ({one_line(e)}); trying again"
+                self._why = "the table reader hit an error; trying again"
                 print(f"[tables] {one_line(e)}", file=sys.stderr, flush=True)
             if not worked:
                 self._working = None
@@ -435,7 +436,7 @@ class TableQueue:
             self._problem = ""
             self._keep(m, job, version, "reader_failed")
         else:
-            self._problem = f"the picture reader failed ({one_line(error)}); trying again"
+            self._problem = "the picture reader failed; trying again"
             self._pause_until = time.monotonic() + self.retry_pause
 
     def _keep(self, m, job, version, reason):

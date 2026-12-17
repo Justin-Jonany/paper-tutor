@@ -3,6 +3,7 @@ paper. Synthetic papers (tests/tablepaper.py); no model. The tests wait on condi
 race a clock: a held read is released by the test."""
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -431,3 +432,28 @@ def test_a_reading_made_for_another_parse_is_read_again_and_the_paper_is_applied
     held.set()
     assert wait_for(lambda: rig.marked("p"), LONG)
     assert engine.table_log[:2] == ["start", "done"] and rig.records("p")[tables[0]]["jobhash"] == rig.hash("p", tables[0])
+
+
+# ---- what the page is told never carries an exception's own words -------------------------------
+def test_a_failing_post_with_a_path_in_its_message_shows_a_fixed_phrase_and_logs_the_detail(rig, engine, capsys):
+    rig.paper("p", 1)
+
+    def post(body, stop):
+        raise OSError("[Errno 2] No such file or directory: '/Users/someone/data/secret.bin'")
+    rig.start(post=post, retry_pause=60)
+    assert wait_for(lambda: rig.state("p")["why"] == "the picture reader failed; trying again", LONG)
+    assert "/Users" not in json.dumps(rig.state("p"))
+    assert "/Users/someone/data/secret.bin" in capsys.readouterr().err
+
+
+def test_a_cache_that_cannot_be_read_shows_a_fixed_phrase_and_logs_the_detail(rig, engine, capsys):
+    rig.paper("p", 1)
+    rig.start()
+    assert wait_for(lambda: rig.state("p") and rig.state("p")["total"], LONG)
+
+    def broken(*a, **k):
+        raise sqlite3.OperationalError("unable to open database file /Users/someone/data/tables.db")
+    rig.store.pending = broken
+    s = rig.state("p")
+    assert s["why"] == "the table cache could not be read" and "/Users" not in json.dumps(s)
+    assert "/Users/someone/data/tables.db" in capsys.readouterr().err
