@@ -785,6 +785,24 @@ def test_everything_below_the_separator_is_data_even_when_it_looks_like_a_header
     assert text_of(md) == "- [Dev] Model = m1; Score = 1.5"
 
 
+def test_a_second_header_row_written_below_the_separator_is_still_header():
+    # markdown has one header line, so a model writes the sub-columns of a column group as the first row under it
+    md = ("| Model | Seen | | Unseen | |\n|---|---|---|---|---|\n| | Acc | F1 | Acc | F1 |\n"
+          "| m1 | 1.5 | 2.5 | 3.5 | 4.5 |\n| m2 | 5.5 | 6.5 | 7.5 | 8.5 |")
+    assert T.parse_reading(reply(md))[0].head == 1
+    assert text_of(md).split("\n") == ["- Model = m1; Seen / Acc = 1.5; Seen / F1 = 2.5; Unseen / Acc = 3.5; Unseen / F1 = 4.5",
+                                      "- Model = m2; Seen / Acc = 5.5; Seen / F1 = 6.5; Unseen / Acc = 7.5; Unseen / F1 = 8.5"]
+    # it ends at the first row with a number in it, and a lone value (a group heading) is data
+    md = "| Model | Score |\n|---|---|\n| Trained | |\n| m1 | 1.5 |\n| m2 | 2.5 |"
+    assert text_of(md).split("\n") == ["- [Trained] Model = m1; Score = 1.5", "- [Trained] Model = m2; Score = 2.5"]
+    md = "| Model | Acc | F1 |\n|---|---|---|\n| | a | b |\n| m1 | 1.5 | 2.5 |\n| | c | d |\n| m2 | 3.5 | 4.5 |"
+    assert text_of(md).split("\n") == ["- Model = m1; Acc / a = 1.5; F1 / b = 2.5", "- Acc / a = c; F1 / b = d",
+                                      "- Model = m2; Acc / a = 3.5; F1 / b = 4.5"]
+    # a table with no number at all has nothing to say where its header ends: it ends at the separator
+    md = "| Model | Kind | Size |\n|---|---|---|\n| a | big | large |\n| | tiny | small |\n| | mid | medium |"
+    assert text_of(md).split("\n")[0] == "- Model = a; Kind = big; Size = large"
+
+
 def test_a_reading_without_a_usable_separator_is_written_as_the_parser_would():
     for md in ("| Item | A | B |\n| x | 1.5 | 2.5 |\n| y | 3.5 | 4.5 |",
                "|---|---|---|\n| Item | A | B |\n| x | 1.5 | 2.5 |\n| y | 3.5 | 4.5 |",

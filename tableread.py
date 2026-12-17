@@ -27,7 +27,7 @@ from pathlib import Path
 
 import pymupdf
 
-from pdfparse import ROW, cell_text, table_text   # the reading is written in the parser's own row shape
+from pdfparse import ROW, cell_text, is_number, table_text   # the reading is written in the parser's own row shape
 
 DB_NAME = "tables.db"
 RULES_VERSION = 7          # bump when the box rules, the number check or decide's thresholds change
@@ -737,6 +737,25 @@ def _could_be_in_place(idx, ri, ci, al, read, where, layer, typical, trusted, wo
     return found
 
 
+def _matched(rows, words, spans):
+    """(read, where, layer, al): the numbers of the reading's plain-value cells in row order (`where` the (row, column) of
+    each), the numbers of the layer with their word's box and line (`_layer_numbers`), and which layer number each reading
+    number is matched to (`_align`: {index in read: index in layer})."""
+    read_at, read_items, layer_at, layer_items = _all_items(rows, words)
+    _, _, read_use, layer_use = _settle(read_items, layer_items)
+    in_word = [[] for _ in words]
+    for wi, nums in zip(layer_at, layer_use):
+        in_word[wi].extend(nums)
+    layer = _layer_numbers(words, spans, in_word)
+    plain = {}
+    read, where = [], []
+    for (ri, ci), nums in zip(read_at, read_use):
+        if plain.setdefault((ri, ci), not _LETTER.search(MARKUP.sub(" ", rows[ri][ci]))):
+            read.extend(nums)
+            where.extend([(ri, ci)] * len(nums))
+    return read, where, layer, _align(read, [n for n, _, _ in layer])
+
+
 def check_columns(rows, words, spans, work=None):
     """The cells (row, column) of the reading whose numbers sit where the PDF keeps another column's numbers.
     Only cells of plain values count (no letters in them: a header's words say nothing about where its numbers are).
@@ -755,19 +774,7 @@ def check_columns(rows, words, spans, work=None):
     if not words or len(spans) != len(words):
         return []
     work = work or _Work(MAX_WORK)
-    read_at, read_items, layer_at, layer_items = _all_items(rows, words)
-    _, _, read_use, layer_use = _settle(read_items, layer_items)
-    in_word = [[] for _ in words]
-    for wi, nums in zip(layer_at, layer_use):
-        in_word[wi].extend(nums)
-    layer = _layer_numbers(words, spans, in_word)
-    plain = {}
-    read, where = [], []
-    for (ri, ci), nums in zip(read_at, read_use):
-        if plain.setdefault((ri, ci), not _LETTER.search(MARKUP.sub(" ", rows[ri][ci]))):
-            read.extend(nums)
-            where.extend([(ri, ci)] * len(nums))
-    al = _align(read, [n for n, _, _ in layer])
+    read, where, layer, al = _matched(rows, words, spans)
     cells = {}
     for i in sorted(al):
         cells.setdefault(where[i], []).append(i)
@@ -814,12 +821,30 @@ def _merge_continuations(rows, first=0):
     return out
 
 
+MAX_HEADER_ROWS = 4    # as the parser's own guess: a header is never taller than this
+
+
+def _below_separator(head, data):
+    """How many rows at the top of `data` are really header rows. A markdown table has one header line above its
+    separator, so a table with two header rows (groups of columns over their sub-columns) is written with the second
+    below it. Those rows are the ones between the separator and the first row with a number in a column after the
+    first, and only when the reading has such a row at all: an all-text table has nothing to say where its header
+    ends, so its header is what is above the separator. A row with one value only is a group heading, data."""
+    first = next((i for i, r in enumerate(data) if any(is_number(c) for c in r[1:])), None)
+    n = 0
+    while (first is not None and n < first and len(head) + n < MAX_HEADER_ROWS and n < len(data) - 1
+           and len({c for c in data[n] if c}) > 1):
+        n += 1
+    return n
+
+
 def _written(head_rows, data_rows):
     """The parser's table text (pdfparse.table_text) for a table whose header rows are known: the rows above the
-    separator are the header, the rest is data. table_text has to guess where the header ends, which a reading does not
-    need (it took data rows of an all-text table for column names, and a second header row for data), so its second
-    half is written out here with the header given; the row shape is the same, a lone value is a '[group]' of the rows
-    below it. None when either part is empty (the caller then lets table_text decide)."""
+    separator are the header, and so are the text-only rows right below it (`_below_separator`); the rest is data.
+    table_text has to guess where the header ends, which a reading mostly does not need (it took data rows of an
+    all-text table for column names, and a second header row for data), so its second half is written out here with the
+    header given; the row shape is the same, a lone value is a '[group]' of the rows below it. None when either part
+    is empty (the caller then lets table_text decide)."""
     head = [r for r in ([cell_text(c) for c in row] for row in head_rows) if any(r)]
     data = [r for r in ([cell_text(c) for c in row] for row in data_rows) if any(r)]
     if not head or not data:
@@ -827,6 +852,8 @@ def _written(head_rows, data_rows):
     width = max(len(r) for r in head + data)
     head = [r + [""] * (width - len(r)) for r in head]
     data = _merge_continuations([r + [""] * (width - len(r)) for r in data])
+    extra = _below_separator(head, data)
+    head, data = head + data[:extra], data[extra:]
     for row in head[:-1]:                          # a group header spans the columns to its right
         for c in range(2, width):
             if not row[c] and row[c - 1]:
