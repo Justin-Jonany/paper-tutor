@@ -222,6 +222,8 @@ def start_tutor(engine, data_dir, context_dir):
         --models-dir in `extra`, and an `env` whose PATH and HOME hold the stand-in)."""
         if managed and "--table-reader" not in extra:   # a background reader would put its pictures between the questions these tests count
             extra = (*extra, "--table-reader", "off")
+        if managed and "--warm-up" not in extra:   # nor may a warm-up put a read of the paper before the first question these tests ask
+            extra = (*extra, "--warm-up", "off")
         for attempt in range(port_tries):
             port = free_port()
             proc = subprocess.Popen(

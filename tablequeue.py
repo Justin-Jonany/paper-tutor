@@ -151,16 +151,19 @@ def one_line(e):
 
 class TableQueue:
     def __init__(self, *, library, store, gate, engine_url, engine_state, identity, forget=None, idle=IDLE,
-                 retry_pause=RETRY_PAUSE, post=None):
+                 retry_pause=RETRY_PAUSE, post=None, hold_off=None, applied=None):
         """`library`: library.Library (ready papers, their files, mark_tables). `store`: tableread.Store. `gate`:
         the question lock. `engine_url()`: where the engine is. `engine_state()` -> (ok, why): whether the reading
         model is loaded with pictures on and no switch is under way, and if not, why in plain words. `identity()`:
         what the READING model's files are (see tableread.reader_version), None when they cannot be read; it
         names no launch, so it is known while another model is loaded. `forget()`: called under the lock before a
         table is sent, to say the slot no longer holds the paper (papercache.PaperCache.forget). `post(body, stop)`
-        replaces the engine call (tests)."""
+        replaces the engine call (tests). `hold_off()`: true while something that outranks table reading (a warm-up)
+        is pending or running; no table is started then. `applied(pid)`: called, without waiting, when the paper's
+        readings were just applied, so its text is no longer the one the model has read."""
         self.lib, self.store, self.gate = library, store, gate
         self._url, self._engine_state, self._identity, self._forget = engine_url, engine_state, identity, forget
+        self._hold_off, self._applied = hold_off, applied
         self.idle, self.retry_pause = idle, retry_pause
         self._post = post or (lambda body, stop: post_chat(self._url(), body, stop))
         self._cond = threading.Condition()
@@ -398,12 +401,15 @@ class TableQueue:
                 self.lib.mark_tables(m["id"], None)
             if not pending:
                 if m.get("tables_version") != version:   # a stop between the last record and the mark, or a new reader
-                    self.lib.mark_tables(m["id"], version)
+                    self._mark(m["id"], version)
                 continue
             if todo is None:
                 todo = (m, next(j for j in jobs if j["block"] in pending))
         if todo is None:
             self._why = ""
+            return False
+        if self._hold_off is not None and self._hold_off():
+            self._why = "waiting while the open paper is read into the model"
             return False
         ok, why = self._engine_state()
         if not ok:
@@ -494,7 +500,11 @@ class TableQueue:
             plan = self._plans.get(pid)
             if plan and plan["jobs"] is not None and not self.store.pending(
                     pid, [j["block"] for j in plan["jobs"]], version, {j["block"]: j["hash"] for j in plan["jobs"]}):
-                self.lib.mark_tables(pid, version)
+                self._mark(pid, version)
+
+    def _mark(self, pid, version):
+        if self.lib.mark_tables(pid, version) and self._applied is not None:
+            self._applied(pid)
 
     def discard(self, pid):
         """The paper was deleted: its readings go, and one that comes back late from the engine is dropped."""

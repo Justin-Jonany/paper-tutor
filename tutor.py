@@ -34,6 +34,7 @@ import library
 import papercache
 import tableread
 import tablequeue
+import warmup
 
 HERE = Path(__file__).parent
 
@@ -263,7 +264,8 @@ def make_table_queue(mode="auto", idle=tablequeue.IDLE):
     return tablequeue.TableQueue(
         library=lib(), store=store, gate=busy, engine_url=lambda: CFG["engine"], engine_state=table_engine_state,
         identity=lambda: MODELS.files_identity(READER) if MODELS.managed else "external",
-        forget=lambda: (c := paper_cache()) and c.forget(), idle=idle)
+        forget=lambda: (c := paper_cache()) and c.forget(), idle=idle,
+        hold_off=lambda: WARM is not None and WARM.blocking(), applied=lambda pid: WARM is not None and WARM.reread(pid))
 
 
 def discard_tables(pid):
@@ -283,21 +285,27 @@ YIELD_TRIES = 21     # a refused lock is tried again this many times, 50 ms apar
 
 
 def yield_tables():
-    """Before a question, a switch or a delete takes the question lock: the table queue lets go of it (at once, the
-    table in flight is cut off and read again later)."""
+    """Before a question, a switch or a delete takes the question lock: the table queue and the warm-up let go of it
+    (at once, the table or the paper being read is cut off and done again later)."""
     if TABLEQ is not None:
         TABLEQ.yield_now()
+    if WARM is not None:
+        WARM.yield_now()
+
+
+def background_runs():
+    return TABLEQ is not None or WARM is not None
 
 
 def take_busy():
-    """Make the table queue let go, then take the question lock without waiting. The queue's worker may take the lock
-    again in the instant after it let go (it checks, takes, and only then sees the activity and lets go), so with a
-    queue running a refusal is tried again for about a second before it is believed."""
+    """Make the table queue and the warm-up let go, then take the question lock without waiting. Their workers may
+    take the lock again in the instant after they let go (they check, take, and only then see the activity and let
+    go), so with one running a refusal is tried again for about a second before it is believed."""
     for _ in range(YIELD_TRIES):
         yield_tables()
         if busy.acquire(blocking=False):
             return True
-        if TABLEQ is None:
+        if not background_runs():
             break
         time.sleep(0.05)
     return False
@@ -307,6 +315,8 @@ def tables_done():
     """After one of those: the quiet time before the next table counts from here, not from when the answer began."""
     if TABLEQ is not None:
         TABLEQ.note_activity()
+    if WARM is not None:
+        WARM.note_activity()
 
 
 def tables_info(pid):
@@ -358,6 +368,55 @@ def paper_cache_status():
     why = ("off: the engine was started outside the app (--engine), so the folder it saves into is not known"
            if not MODELS.managed else "off: the size cap is 0")
     return {"enabled": False, "reason": why, "cap_bytes": CFG["paper_cache_bytes"], "files": 0, "bytes": 0, "problem": ""}
+
+
+# ---- warm-up (warmup.py) ------------------------------------------------------
+WARM = None          # the running warmup.WarmUp, or None with --warm-up off
+WARM_USER = "Ready?"   # the user turn of the warm-up request; its one-token answer is thrown away
+
+
+def warm_paper(pid, stop, reading):
+    """Make the engine hold this paper's fixed prompt, as chat_turn would find it, for the loaded model: nothing when
+    it already does, a restore when a state is saved, else one read of the prompt (a one-token answer, in no chat)
+    and a save. Under the question lock. True when the engine holds the paper afterwards; False when there is nothing
+    to do (no model, no saved states, the paper is not ready). Raises tablequeue.Aborted when `stop()` cuts the read."""
+    meta = lib().get(pid)
+    pc = paper_cache()
+    if pc is None or not meta or meta["state"] != "ready":
+        return False
+    try:
+        MODELS.check_ready()
+    except engine.NoModel:
+        return False
+    fixed_text, _, _, fixed_tokens = build_fixed(pid)
+    if stop():
+        raise tablequeue.Aborted()
+    use = pc.before(fixed_text, fixed_tokens)
+    if use.key is None:
+        return False
+    if use.held or use.info["restored"]:
+        return True
+    reading()
+    # The tools go in too: the engine renders them before the system text, so without them its prompt would not begin
+    # with the same tokens as a question's and nothing would be reused.
+    body = {"messages": [{"role": "system", "content": fixed_text}, {"role": "user", "content": WARM_USER}],
+            "tools": TOOLS, "stream": True, "max_tokens": 1, "temperature": CFG["temperature"]}
+    try:
+        tablequeue.post_chat(CFG["engine"], body, stop)
+    except BaseException:
+        pc.forget()   # the slot holds a part of the prompt, or something unknown: never claim it holds the paper
+        raise
+    pc.after(use, None, True)
+    return True
+
+
+def make_warmup(idle=warmup.IDLE):
+    return warmup.WarmUp(gate=busy, run=warm_paper, cut_tables=lambda: TABLEQ is not None and TABLEQ.yield_now(), idle=idle)
+
+
+def warm_info():
+    """What GET and POST /api/warm say: fixed words only."""
+    return {"enabled": WARM is not None, **(WARM.state() if WARM is not None else {"paper": None, "state": "none"})}
 
 
 # ---- fixed prompt -----------------------------------------------------------
@@ -1565,6 +1624,8 @@ class Handler(BaseHTTPRequestHandler):
             if not found or not found[0]:
                 return self._send(404, {"error": "not found"})
             return self._send_file(*found)
+        if path == "/api/warm":
+            return self._send(200, warm_info())
         if path == "/api/models":
             return self._send(200, {**MODELS.describe(), "paper_cache": paper_cache_status()})
         if path == "/api/health":
@@ -1672,10 +1733,29 @@ class Handler(BaseHTTPRequestHandler):
                 started = MODELS.select(mid)
                 break
             except engine.Refused as e:
-                if e.code != "busy" or TABLEQ is None or tries == YIELD_TRIES - 1:
+                if e.code != "busy" or not background_runs() or tries == YIELD_TRIES - 1:
                     return self._send(e.status, {"error": str(e), "code": e.code})
             time.sleep(0.05)
         self._send(202 if started else 200, {"id": mid, "started": started, **MODELS.describe()})
+
+    def _post_warm(self):
+        """The page says which paper is open (or that a model finished loading under it): warm-up starts at once, in
+        the background. A newer call replaces an older one that has not started."""
+        data = self._read_body(MAX_JSON)
+        if data is None:
+            return
+        try:
+            pid = json.loads(data).get("paper")
+        except (ValueError, AttributeError):
+            pid = None
+        if not library.valid_id(pid):
+            return self._send(400, {"error": 'expected {"paper": "<paper id>"}'})
+        meta = lib().get(pid)
+        if not meta or meta.get("state") != "ready":
+            return self._send(404, {"error": "unknown paper"})
+        if WARM is not None:
+            WARM.request(pid)
+        self._send(200, warm_info())
 
     def _post_arxiv(self):
         data = self._read_body(MAX_JSON)
@@ -1906,7 +1986,7 @@ class Handler(BaseHTTPRequestHandler):
         parsed = urllib.parse.urlparse(self.path)
         if self._chats_api("POST", parsed):
             return
-        if not self._host_ok() or parsed.path not in ("/api/chat", "/api/papers", "/api/papers/arxiv", "/api/models/select"):
+        if not self._host_ok() or parsed.path not in ("/api/chat", "/api/papers", "/api/papers/arxiv", "/api/models/select", "/api/warm"):
             return self._send(404, {"error": "not found"})
         if not self._origin_ok():
             return self._send(403, {"error": "bad origin"})
@@ -1916,6 +1996,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._post_arxiv()
         if parsed.path == "/api/models/select":
             return self._post_select()
+        if parsed.path == "/api/warm":
+            return self._post_warm()
         data = self._read_body(MAX_CHAT)
         if data is None:
             return
@@ -2023,6 +2105,10 @@ def main():
                     "that runs); on: also with --engine, which then must serve a model that can read pictures")
     ap.add_argument("--table-idle", type=float, default=tablequeue.IDLE, metavar="SECONDS",
                     help="seconds without a question before the next table is read (default %(default)s)")
+    ap.add_argument("--warm-up", choices=["on", "off"], default="on",
+                    help="when a paper is opened or the model switched, make the model read the paper in the background "
+                    "(before the first question), using the saved paper states; a question, a switch or a delete cuts it "
+                    "off at once. Does nothing with --engine, whose save folder the app cannot know")
     ap.add_argument("--temperature", type=float, default=CFG["temperature"])
     ap.add_argument("--quiet", action="store_true")
     a = ap.parse_args()
@@ -2034,7 +2120,7 @@ def main():
                temperature=a.temperature, paper_cache_bytes=int(a.paper_cache_gb * 1000 ** 3))
     if a.ctx:
         CFG["ctx"] = a.ctx
-    global MODELS, TABLEQ
+    global MODELS, TABLEQ, WARM
     if a.engine:
         CFG["engine"] = a.engine.rstrip("/")
     else:
@@ -2057,6 +2143,9 @@ def main():
         TABLEQ = make_table_queue(a.table_reader, a.table_idle)
         if TABLEQ is not None:
             TABLEQ.start()
+        if a.warm_up == "on":
+            WARM = make_warmup(a.table_idle)
+            WARM.start()
         srv = ThreadingHTTPServer(("127.0.0.1", a.port), Handler)
         srv.daemon_threads = True
         print(f"tutor on http://127.0.0.1:{a.port}  engine {CFG['engine']}{'' if a.engine else ' (started by the app)'}  "
@@ -2072,6 +2161,8 @@ def main():
     finally:
         if srv is not None:
             srv.server_close()
+        if WARM is not None:
+            WARM.stop()
         if TABLEQ is not None:
             TABLEQ.stop()   # before the engine goes: a table in flight is cut off, not left to fail
         MODELS.shutdown()   # the llama-server this app started, and only that one

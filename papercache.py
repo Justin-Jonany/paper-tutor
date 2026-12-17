@@ -39,6 +39,7 @@ class Use:
     """What the cache did for one question; `info` is what the page and the stored answer carry."""
     def __init__(self, key=None, start=None, fixed_tokens=None):
         self.key, self.start, self.fixed_tokens, self.notes = key, start, fixed_tokens, []
+        self.held = False   # `before` found the engine already holding this prompt: nothing to restore or read
         self.info = {"used": False, "restored": False, "saved": False, "seconds": None, "tokens_reused": None, "reason": ""}
 
     def note(self, text):
@@ -143,6 +144,7 @@ class PaperCache:
         with self._lock:
             held, self._held = self._held, (use.start, use.key)   # the request that follows puts this prompt in the slot
         if held == (use.start, use.key):
+            use.held = True
             use.note("the engine already holds this paper")
             return use
         f = self._file(use.key)

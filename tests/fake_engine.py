@@ -380,6 +380,9 @@ class _Handler(BaseHTTPRequestHandler):
 
         try:
             words = re.findall(r"\s*\S+|\s+", turn.text)
+            limit = body.get("max_tokens")   # one word is one token here: an answer past the cap ends as "length", as llama-server's does
+            if isinstance(limit, int) and 0 < limit < len(words):
+                words, turn.finish = words[:limit], turn.finish or "length"
             for i in range(0, len(words), max(1, turn.chunk_words)):
                 emit({"content": "".join(words[i:i + turn.chunk_words])})
             for i, (name, args) in enumerate(turn.tool_calls):
