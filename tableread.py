@@ -26,10 +26,10 @@ from pathlib import Path
 
 import pymupdf
 
-from pdfparse import ROW, table_text   # the reading is written in the parser's own row shape
+from pdfparse import table_text   # the reading is written in the parser's own row shape
 
 DB_NAME = "tables.db"
-RULES_VERSION = 3          # bump when the box rules, the number check or decide's thresholds change
+RULES_VERSION = 4          # bump when the box rules, the number check or decide's thresholds change
 MARGIN = 4.0               # pt added around the parser's table box (the trial's v1)
 # Trial: every crop was sent at 300 dpi; the largest table crop it read well was 3.9 Mpx (2.7k tokens of
 # context at most for one table), so a bigger crop is rendered at a lower dpi.
@@ -476,18 +476,6 @@ def check_columns(rows, words, spans):
     return sorted(out)
 
 
-def unnamed_values(text):
-    """How many values of a block text (the parser's row shape) are written without a column name: a value under
-    a header that spans columns, or after a header row that was taken for data, shows up bare after the first cell."""
-    n = 0
-    for line in text.split("\n"):
-        line = re.sub(r"^" + re.escape(ROW) + r"(\[[^\]]*\] )?", "", line)
-        for piece in line.split("; ")[1:]:
-            if " = " not in piece and re.search(r"\d", piece) and not re.search(r"[^\W\d_]{2}", MARKUP.sub(" ", piece)):
-                n += 1
-    return n
-
-
 # ---- the decision ------------------------------------------------------------
 def to_block_text(rows):
     """The reading as the parser writes a table block: '- Col = value; Col = value' lines, a lone value
@@ -528,9 +516,8 @@ def decide(parser_block, rows, check, rejected=None):
         return out
     if _norm(new) == _norm(old):
         return {**out, "status": "same", "reason": None}
-    # Values under the wrong names: the columns of the reading are not the PDF's (check_columns), or the text it
-    # makes has lost the names the parser's text gave every value.
-    if len(check.get("shifted") or ()) >= MIN_SHIFTED or (old.strip() and unnamed_values(new) and not unnamed_values(old)):
+    # Values under the wrong names: the columns of the reading are not the PDF's (check_columns).
+    if len(check.get("shifted") or ()) >= MIN_SHIFTED:
         out["reason"] = "shifted_columns"
         return out
     return {**out, "status": "replaced", "text": new, "reason": None}

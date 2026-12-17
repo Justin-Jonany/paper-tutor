@@ -399,7 +399,7 @@ def test_underlined_and_emphasised_cells_keep_their_numbers():
     table = "| Item | v |\n|---|---|\n| a | <u>12.5</u> |\n| b | <b>7.25</b> <i>x</i>|\n| c | <sup>2</sup>9 |"
     rows, _ = T.parse_reading(reply(table))
     assert rows == [["Item", "v"], ["a", "12.5"], ["b", "7.25 x"], ["c", "29"]]
-    assert T.RULES_VERSION == 3
+    assert T.RULES_VERSION == 4
 
 
 # ---- the decision --------------------------------------------------------------
@@ -624,26 +624,14 @@ def test_a_reading_with_values_under_the_wrong_names_is_kept_with_its_own_reason
     assert rec["status"] == "replaced"
 
 
-SPLIT = [["Name", "Set", "", ""], ["", "95% CI", "B", "C"], ["r1", "1.5", "2.5", "3.5"], ["r2", "1.6", "2.6", "3.6"]]   # the second header row reads as data
-NAMED = [["Name", "Set", "", ""], ["", "A", "B", "C"], ["r1", "1.5", "2.5", "3.5"], ["r2", "1.6", "2.6", "3.6"]]
-
-
-def test_unnamed_values_counts_the_values_written_without_a_column_name():
-    assert T.unnamed_values(T.to_block_text(NAMED)) == 0
-    assert T.unnamed_values(T.to_block_text(SPLIT)) == 4   # Set = 1.5; 2.5; 3.5, twice
-    assert T.unnamed_values("- [Group 2] Name = r1; Set = 1.5; 7") == 1
-    assert T.unnamed_values("- 12; 14; x = 1") == 1   # the first cell is the row's key, whatever it is
-
-
-def test_a_reading_that_loses_the_names_the_parser_gave_every_value_is_kept():
-    old = T.to_block_text(NAMED)
-    check = {"checked": True, "unverified": [], "missing": [], "layer": 6, "shifted": []}
-    d = T.decide({"text": old}, SPLIT, check)
-    assert (d["status"], d["reason"], d["text"]) == ("kept", "shifted_columns", old)
-    # the parser's text has the same flaw: the reading is no worse
-    assert T.decide({"text": T.to_block_text(SPLIT)[:-1] + "7"}, SPLIT, check)["status"] == "replaced"
-    # no parser text at all (a caption with no table block): the reading is all there is
-    assert T.decide({"text": ""}, SPLIT, check)["status"] == "replaced"
+def test_a_reading_is_not_rejected_for_writing_values_without_the_names_the_parsers_text_gave_them():
+    # the columns are the geometric check's business alone: bare values in the text say nothing when it finds no cell out of place
+    old = T.to_block_text([["Name", "Set", "", ""], ["", "A", "B", "C"], ["r1", "1.5", "2.5", "3.5"]])
+    new = [["Name", "Set", "", ""], ["", "95% CI", "B", "C"], ["r1", "1.5", "2.5", "3.5"]]
+    check = {"checked": True, "unverified": [], "missing": [], "layer": 3, "shifted": []}
+    d = T.decide({"text": old}, new, check)
+    assert (d["status"], d["reason"], d["text"]) == ("replaced", None, T.to_block_text(new))
+    assert not hasattr(T, "unnamed_values")
 
 
 def test_a_page_set_sideways_is_checked_along_the_rows_of_the_table(tmp_path):
