@@ -5,7 +5,7 @@
 #   ./start.sh 27b        27B, with its draft model (multi-token-prediction speculative decoding); --no-mtp turns that off
 #   options: --no-mtp  --mtp (accepted for the 27B, where it is the default; an error for the 9B)  --no-open
 #            --context-dir DIR  --fixed-limit N (token limit of the fixed prompt; the app's own default if omitted)
-#            --engine-cache-mib N (MiB of llama-server's own prompt cache, 0 = off; llama-server's default if omitted)
+#            --engine-cache-mib N (MiB of llama-server's own prompt cache; default: 0 = off; the word `default` = llama-server's own default)
 # Env: LLAMA_PORT (8091)  TUTOR_PORT (8765)  CTX (40960)  FIXED_LIMIT (same as --fixed-limit)  ENGINE_CACHE_MIB (same as --engine-cache-mib)
 #      READY_TIMEOUT (300; seconds to wait for the model to load before giving up)
 #      MODELS_DIR (./models)  DATA_DIR (./data; the paper library is DATA_DIR/library)
@@ -38,7 +38,7 @@ MODELS_DIR=${MODELS_DIR:-$ROOT/models}; DATA_DIR=${DATA_DIR:-$ROOT/data}; READY_
 [ -d "$CONTEXT_DIR" ] || { echo "--context-dir: no such folder: $CONTEXT_DIR" >&2; exit 1; }
 
 case $FIXED_LIMIT in *[!0-9]*) echo "--fixed-limit needs a whole number of tokens, not '$FIXED_LIMIT'" >&2; exit 2 ;; esac
-case $CACHE_MIB in *[!0-9]*) echo "--engine-cache-mib needs a whole number of MiB, not '$CACHE_MIB'" >&2; exit 2 ;; esac
+case $CACHE_MIB in default) ;; *[!0-9]*) echo "--engine-cache-mib needs a whole number of MiB or 'default', not '$CACHE_MIB'" >&2; exit 2 ;; esac
 if [ "$MODEL" = 9b ]; then
   [ "$MTP" = 1 ] && { echo "--mtp needs the 27B (there is no MTP file for the 9B)" >&2; exit 2; }
   MTP=0

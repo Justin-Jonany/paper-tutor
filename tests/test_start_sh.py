@@ -136,12 +136,16 @@ def test_the_fixed_prompt_limit_is_passed_to_the_app_by_flag_or_env(rig):
 def test_the_engine_cache_limit_is_passed_to_the_app_by_flag_or_env(rig):
     _, uv = rig("--engine-cache-mib", "0")
     assert flag(uv, "--engine-cache-mib") == "0"   # 0 is a value: it turns the cache off
+    _, uv = rig("--engine-cache-mib", "default")
+    assert flag(uv, "--engine-cache-mib") == "default"   # the app turns this into "pass nothing to llama-server"
+    _, uv = rig(extra_env={"ENGINE_CACHE_MIB": "default"})
+    assert flag(uv, "--engine-cache-mib") == "default"
     _, uv = rig(extra_env={"ENGINE_CACHE_MIB": "2048"})
     assert flag(uv, "--engine-cache-mib") == "2048"
     _, uv = rig("--engine-cache-mib", "512", extra_env={"ENGINE_CACHE_MIB": "2048"})
     assert flag(uv, "--engine-cache-mib") == "512"   # the flag wins
     _, uv = rig()
-    assert "--engine-cache-mib" not in uv   # nothing passed: llama-server's default
+    assert "--engine-cache-mib" not in uv   # nothing passed: the app's own default (off)
 
 
 def test_an_engine_cache_limit_that_is_not_a_number_is_refused(rig):

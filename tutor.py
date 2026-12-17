@@ -2114,8 +2114,9 @@ def main():
     ap.add_argument("--log-dir", default=str(HERE / "logs"), help="the llama-server logs (llama-<model id>.log) go here")
     ap.add_argument("--no-draft", action="store_true", help="never load a draft model")
     ap.add_argument("--engine-cache-mib", default=None, metavar="N",
-                    help="the llama-server's own prompt cache limit in MiB, passed as its --cache-ram (0 turns it off); "
-                         "omitted: nothing is passed and llama-server's default applies (8192 MiB)")
+                    help="the llama-server's own prompt cache limit in MiB, passed as its --cache-ram: N sets a limit, "
+                         "'default' passes nothing so llama-server's default applies (8192 MiB); omitted: 0, which turns it "
+                         "off (the saved paper states do its work, and the server stays far smaller)")
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--context-dir", default=str(CFG["context_dir"]))
     ap.add_argument("--data-dir", default=str(CFG["data_dir"]))
@@ -2140,12 +2141,12 @@ def main():
     if a.engine and a.model:
         ap.error("--model cannot be used with --engine: an engine that is already running is used as it is, so no "
                  "model would be loaded. Drop one of the two.")
-    if a.engine_cache_mib is not None:
-        try:
-            a.engine_cache_mib = engine.check_cache_mib(a.engine_cache_mib)
-        except ValueError as e:
-            ap.error(f"--engine-cache-mib {e}")
-    if a.engine_cache_mib is not None and a.engine:
+    cache_given = a.engine_cache_mib is not None
+    try:
+        a.engine_cache_mib = engine.check_cache_mib(a.engine_cache_mib if cache_given else 0)
+    except ValueError as e:
+        ap.error(f"--engine-cache-mib {e}")
+    if cache_given and a.engine:
         ap.error("--engine-cache-mib cannot be used with --engine: the app starts no llama-server then, so it has no "
                  "option to pass")
     a.model = a.model or next(m["id"] for m in engine.REGISTRY if m.get("default"))

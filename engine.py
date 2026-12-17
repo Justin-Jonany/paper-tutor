@@ -170,8 +170,11 @@ MAX_CACHE_MIB = 131072   # 128 GiB: far above any Mac this runs on, so a typo in
 
 
 def check_cache_mib(v):
-    """The value of --engine-cache-mib as an int: whole MiB, 0 to MAX_CACHE_MIB (llama-server's -1, "no limit", is
-    refused: it is the opposite of what the option is for). Raises ValueError with the reason."""
+    """The value of --engine-cache-mib: an int of whole MiB, 0 to MAX_CACHE_MIB (llama-server's -1, "no limit", is
+    refused: it is the opposite of what the option is for), or None for "default" (pass nothing, so llama-server's own
+    default applies). Raises ValueError with the reason."""
+    if v is None or str(v).strip().lower() == "default":   # None: an already-checked "default"
+        return None
     try:
         n = int(str(v).strip())
     except ValueError:
@@ -186,13 +189,14 @@ class ModelManager:
 
     def __init__(self, registry, *, dirs, port, data_dir, log_dir, ctx=None, binary="llama-server", gate=None,
                  memory=physical_memory, reserve=RESERVE, use_draft=None, health_timeout=240.0, stop_timeout=10.0,
-                 poll=0.5, host="127.0.0.1", cache_mib=None):
+                 poll=0.5, host="127.0.0.1", cache_mib=0):
         """dirs maps a registry `dir` to a folder; `ctx` overrides every model's context size; `gate` is the
         lock an answer being written holds (a switch is refused while it is held); `memory` returns the physical
-        memory in bytes (injected by tests); use_draft=False turns every draft model off; cache_mib, when not None, is
-        passed as llama-server's --cache-ram (its own in-memory prompt cache; 0 turns it off), None leaves its default."""
-        if cache_mib is not None:
-            cache_mib = check_cache_mib(cache_mib)
+        memory in bytes (injected by tests); use_draft=False turns every draft model off; cache_mib is
+        passed as llama-server's --cache-ram (its own in-memory prompt cache): 0 (the default) turns it off, N limits it
+        to N MiB, "default" or None passes nothing. Off because the saved paper states (papercache.py) already do its
+        work, and with it on the server grew to about 11 GB instead of 3."""
+        cache_mib = check_cache_mib(cache_mib)
         self.registry = {m["id"]: m for m in registry}
         self.dirs, self.port, self.host = {k: Path(v) for k, v in dirs.items()}, port, host
         self.slot_dir = Path(data_dir) / "slots"   # llama-server's --slot-save-path: the saved processed prompts (papercache.py)

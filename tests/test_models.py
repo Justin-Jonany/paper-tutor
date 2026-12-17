@@ -216,17 +216,17 @@ def test_no_draft_turns_the_draft_model_off_for_every_model(rig, make):
     assert "-md" not in rig.args(F27) and entry(m, "27b")["features"]["draft"] == {"on": False, "note": ""}
 
 
-def test_the_engine_cache_limit_is_passed_to_llama_server_only_when_set(rig, make):
+def test_the_engine_cache_is_off_by_default_and_the_limit_is_passed_when_set(rig, make):
     m = make()
     m.select("9b")
     wait_loaded(m, "9b")
-    assert "--cache-ram" not in rig.args(F9)   # not set: llama-server's own default applies, as before
+    a = rig.args(F9)
+    assert a[a.index("--cache-ram") + 1] == "0"   # the default: the saved paper states do its work
     ident = m.state_identity()
-    m2 = make(cache_mib=0)
+    m2 = make(cache_mib="default")
     m2.select("9b")
     wait_loaded(m2, "9b")
-    a = rig.args(F9)
-    assert a[a.index("--cache-ram") + 1] == "0"   # 0 is a value, not "unset"
+    assert "--cache-ram" not in rig.args(F9)   # "default" passes nothing: llama-server's own default applies
     assert m2.state_identity() == ident   # the saved paper states stay valid when the option changes
     m3 = make(cache_mib=2048)
     m3.select("27b")
@@ -235,14 +235,14 @@ def test_the_engine_cache_limit_is_passed_to_llama_server_only_when_set(rig, mak
     assert a[a.index("--cache-ram") + 1] == "2048"
 
 
-@pytest.mark.parametrize("bad", [-1, "lots", "1.5", "", 131073])
+@pytest.mark.parametrize("bad", [-1, "lots", "1.5", "", 131073, "defaults"])
 def test_a_bad_engine_cache_limit_is_refused(make, bad):
     with pytest.raises(ValueError):
         make(cache_mib=bad)
 
 
 def test_tutor_refuses_a_bad_engine_cache_limit_before_starting_anything():
-    for bad in ("-1", "lots", "131073"):
+    for bad in ("-1", "lots", "131073", "defaults"):
         r = subprocess.run([sys.executable, str(ROOT / "tutor.py"), "--engine-cache-mib", bad],
                            capture_output=True, text=True, timeout=30)
         assert r.returncode == 2 and "--engine-cache-mib needs" in r.stderr, (bad, r.stderr)
@@ -751,6 +751,15 @@ def test_when_the_app_exits_it_stops_its_own_child_and_leaves_other_llama_server
     t.proc.wait(timeout=30)
     assert wait_for(lambda: not alive(mine), 10), "the app left its llama-server running"
     assert alive(other), "the app stopped a llama-server it did not start"
+
+
+@pytest.mark.parametrize("extra, want", [((), "0"), (("--engine-cache-mib", "1024"), "1024"),
+                                          (("--engine-cache-mib", "default"), None)])
+def test_the_app_passes_its_engine_cache_choice_to_the_llama_server_it_starts(app_proc, rig, extra, want):
+    t, _ = app_proc("9b", *extra)
+    wait_app_loaded(t, "9b")
+    a = rig.args(F9)
+    assert (a[a.index("--cache-ram") + 1] if "--cache-ram" in a else None) == want
 
 
 def test_after_a_switch_in_the_app_the_old_child_is_gone_and_the_other_server_is_untouched(app_proc, rig):
