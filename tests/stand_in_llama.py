@@ -16,7 +16,8 @@ so a test decides when an answer ends instead of racing a clock.
 A request with a picture is a table reading (see fake_engine.TableReply): <model>.table.json, read at each request, is
 {"text": ..., "finish": "stop"|"length", "status": 200, "hold": false}; with "hold" the answer waits for
 <model>.table_release (or for the client to go away); <model>.tables.log gets one line per request: start, done, cut
-or error.
+or error. <model>.chats.jsonl gets one JSON line per question: its roles, the image sizes, the last message's text
+and a hash of the system message (see fake_engine.py).
 """
 import json
 import os
@@ -54,6 +55,7 @@ if "--slot-save-path" in args:
         if fail_file.exists() and action in fail_file.read_text().split() else None
 e.build_info = os.environ.get("STAND_IN_BUILD")
 e.table_log_file = str(ctl / f"{model}.tables.log")
+e.chat_log_file = str(ctl / f"{model}.chats.jsonl")
 
 
 class _TableRelease:

@@ -2,11 +2,17 @@
 GET /health, GET /props, GET /v1/models, POST /tokenize, POST /detokenize and a streaming
 POST /v1/chat/completions. Tests queue Turns; each chat request consumes one.
 
-A chat request that carries an image is a table reading (tableread.py): it is answered, not streamed, from `tables`
+A chat request that carries an image and no system message is a table reading (tableread.py): it is answered, not streamed, from `tables`
 (a queue of TableReply, or callables taking the request body) or else `table_default`. A reply with a `gate` is held
 until the test sets it, and a client that goes away meanwhile is noticed (as llama-server does, which then stops
 computing); `table_log` has one ("start" | "done" | "cut" | "error") entry per request, and `table_log_file` gets
 the same words, a line each.
+
+A question (a request with a system message) may carry image parts in its user messages (a region's picture): they are
+decoded, counted as tokens (`image_tokens`, one per 32 x 32 pixels, coarser than the app's own bound, so a bound that
+holds against this engine holds with a real one) and kept in the slot's prompt as one token per image; `images(body)`
+lists them and `chat_log_file` gets one JSON line per question (the roles, the image sizes, a hash of the system
+message), so a test can see what was sent.
 
 The tokenizer is one token per word or punctuation mark and round-trips
 exactly, so token budgets can be reasoned about without a real model.
@@ -16,7 +22,10 @@ prompt's leading tokens it already held as `timings.cache_n`, and with `slot_dir
 `--slot-save-path`) saves that memory to a file and restores it (POST /slots/0?action=save|restore). Without
 `slot_dir` the slot calls answer 501, as llama-server does without the flag.
 """
+import base64
+import hashlib
 import json
+import math
 import re
 import select
 import socket
@@ -57,6 +66,32 @@ class TableReply:
     endless: str = None              # a streamed reading goes on with this line until the client goes away (logged "cut")
     reached: threading.Event = None  # set once a streamed reading has sent its text ...
     hold: threading.Event = None     # ... and held there until this is set (or the client goes away)
+
+
+def image_parts(body):
+    """[(message index, role, width, height, png bytes)] of the images in a request, in prompt order."""
+    out = []
+    for i, m in enumerate(body.get("messages", [])):
+        if not isinstance(m.get("content"), list):
+            continue
+        for part in m["content"]:
+            if part.get("type") == "image_url":
+                png = base64.b64decode(part["image_url"]["url"].split(",", 1)[1])
+                w, h = int.from_bytes(png[16:20], "big"), int.from_bytes(png[20:24], "big")
+                out.append((i, m["role"], w, h, png))
+    return out
+
+
+def image_tokens(png):
+    return math.ceil(int.from_bytes(png[16:20], "big") / 32) * math.ceil(int.from_bytes(png[20:24], "big") / 32)
+
+
+def message_text(m):
+    """The text of a message: its content, or the text parts of a content list."""
+    c = m.get("content")
+    if isinstance(c, list):
+        return "".join(p.get("text", "") for p in c if p.get("type") == "text")
+    return c or ""
 
 
 def say(text, **kw):
@@ -103,6 +138,7 @@ class FakeEngine:
             self.tables = []                              # TableReply (or callables of the request body) for the next table readings
             self.table_default = TableReply(text="| Item | Value |\n| --- | --- |\n| Item A | 1 |")
             self.table_log, self.table_log_file = [], None
+            self.chat_log_file = None                     # a file that gets one JSON line per question
 
     def script(self, *turns):
         with self._lock:
@@ -159,7 +195,8 @@ class FakeEngine:
         """What a real engine would count for the request, with a little template overhead per message."""
         n = self.count(json.dumps(body["tools"])) if body.get("tools") else 0   # llama-server renders tools into the prompt
         for m in body.get("messages", []):
-            n += self.count(m.get("content") or "") + 8
+            n += self.count(message_text(m)) + 8
+            n += sum(image_tokens(png) for *_, png in image_parts({"messages": [m]}))
             for tc in m.get("tool_calls") or []:
                 n += self.count(tc["function"]["name"] + tc["function"]["arguments"])
         return n
@@ -170,7 +207,9 @@ class FakeEngine:
         process's vocabulary ids, so a state saved by one process restores in another (a real vocabulary is fixed)."""
         toks = PIECE.findall(json.dumps(body["tools"])) if body.get("tools") else []
         for m in body.get("messages", []):
-            toks += PIECE.findall(f"<{m.get('role')}>" + (m.get("content") or ""))
+            for *_, png in image_parts({"messages": [m]}):
+                toks += [f"<image:{hashlib.sha1(png).hexdigest()[:12]}>"] * image_tokens(png)
+            toks += PIECE.findall(f"<{m.get('role')}>" + message_text(m))
             for tc in m.get("tool_calls") or []:
                 toks += PIECE.findall(tc["function"]["name"] + tc["function"]["arguments"])
         return toks
@@ -322,9 +361,15 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _chat(self, body):
         e = self.engine
-        if any(isinstance(m.get("content"), list) and any(p.get("type") == "image_url" for p in m["content"])
-               for m in body.get("messages", [])):
+        msgs = body.get("messages", [])
+        if image_parts(body) and not any(m.get("role") == "system" for m in msgs):
             return self._table(body)
+        if e.chat_log_file:
+            with open(e.chat_log_file, "a") as f:
+                f.write(json.dumps({"roles": [m.get("role") for m in msgs],
+                                    "images": [[i, w, h] for i, _, w, h, _ in image_parts(body)],
+                                    "system": hashlib.sha1(message_text(msgs[0]).encode()).hexdigest() if msgs else "",
+                                    "last": message_text(msgs[-1]) if msgs else ""}) + "\n")
         with e._lock:
             turn = e.queue.pop(0) if e.queue else Turn(text=e.default_text, delay=e.default_delay,
                                          pause_after=e.default_pause_after, gate=e.default_gate)
