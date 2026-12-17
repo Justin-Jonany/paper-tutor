@@ -27,7 +27,7 @@ from pathlib import Path
 
 import pymupdf
 
-from pdfparse import table_text   # the reading is written in the parser's own row shape
+from pdfparse import ROW, cell_text, table_text   # the reading is written in the parser's own row shape
 
 DB_NAME = "tables.db"
 RULES_VERSION = 6          # bump when the box rules, the number check or decide's thresholds change
@@ -326,9 +326,15 @@ def reading_text(reply):
     return text if isinstance(text, str) else ""
 
 
+class Rows(list):
+    """The rows of a reading. `head` is how many of them sit above the separator line (`|---|---|`): the model's own
+    word for what the header is. None when it wrote no usable separator."""
+    head = None
+
+
 def parse_reading(reply):
-    """-> (rows, None) with rows a list of cell lists (header first, separator line dropped), or
-    (None, reason) with reason one of REJECTIONS.
+    """-> (rows, None) with rows a list of cell lists (header first, separator line dropped; a `Rows`, which
+    remembers how many rows were above the separator), or (None, reason) with reason one of REJECTIONS.
     ragged: the rows must all have the modal cell count, except that at most one row in ten may be one
     cell off (a model that drops a trailing empty cell); the trial's readings that were right were all
     rectangular, and a shifted row ties its numbers to the wrong column names."""
@@ -341,10 +347,14 @@ def parse_reading(reply):
     text = reading_text(reply)
     if not text.strip():
         return None, "empty"
-    rows = []
+    rows, head = [], None
     for line in text.split("\n"):
         line = line.strip()
-        if not line.startswith("|") or _SEP.match(line):
+        if not line.startswith("|"):
+            continue
+        if _SEP.match(line):
+            if head is None:
+                head = len(rows)
             continue
         cells = [re.sub(r"\s+", " ", TAGS.sub("", c.replace("**", "").replace("<br>", " "))).strip() for c in line.strip("|").split("|")]
         rows.append(cells)
@@ -354,7 +364,9 @@ def parse_reading(reply):
     off = [r for r in rows if len(r) != modal]
     if any(abs(len(r) - modal) > 1 for r in off) or len(off) * 10 > len(rows):
         return None, "ragged"
-    return [r + [""] * (modal - len(r)) for r in rows], None
+    out = Rows(r + [""] * (modal - len(r)) for r in rows)
+    out.head = head if head and head < len(rows) else None   # a separator first, or last, says nothing
+    return out, None
 
 
 # ---- the number check --------------------------------------------------------
@@ -737,10 +749,45 @@ def check_columns(rows, words, spans, work=None):
 
 
 # ---- the decision ------------------------------------------------------------
+def _written(head_rows, data_rows):
+    """The parser's table text (pdfparse.table_text) for a table whose header rows are known: the rows above the
+    separator are the header, the rest is data. table_text has to guess where the header ends, which a reading does not
+    need (it took data rows of an all-text table for column names, and a second header row for data), so its second
+    half is written out here with the header given; the row shape is the same, a lone value is a '[group]' of the rows
+    below it. None when either part is empty (the caller then lets table_text decide)."""
+    head = [r for r in ([cell_text(c) for c in row] for row in head_rows) if any(r)]
+    data = [r for r in ([cell_text(c) for c in row] for row in data_rows) if any(r)]
+    if not head or not data:
+        return None
+    width = max(len(r) for r in head + data)
+    head = [r + [""] * (width - len(r)) for r in head]
+    data = [r + [""] * (width - len(r)) for r in data]
+    for row in head[:-1]:                          # a group header spans the columns to its right
+        for c in range(2, width):
+            if not row[c] and row[c - 1]:
+                row[c] = row[c - 1]
+    names = [" / ".join(dict.fromkeys(row[c] for row in head if row[c])) for c in range(width)]
+    lines, group = [], ""
+    for row in data:
+        filled = [(h, v) for h, v in zip(names, row) if v]
+        if len({v for _, v in filled}) == 1:       # a lone value is a group label such as "Trained"
+            group = filled[0][1]
+            continue
+        pairs = "; ".join(f"{h} = {v}" if h else v for h, v in filled)
+        lines.append(f"{ROW}[{group}] {pairs}" if group else f"{ROW}{pairs}")
+    return "\n".join(lines)
+
+
 def to_block_text(rows):
     """The reading as the parser writes a table block: '- Col = value; Col = value' lines, a lone value
-    row as the '[group]' of the rows after it. The parser's own function does it, header rows found
-    the same way, so nothing downstream sees a difference."""
+    row as the '[group]' of the rows after it. A reading that has its separator line has its header rows
+    (those above it) and is written by `_written`; one without it goes through the parser's own function,
+    which finds the header rows itself. Either way nothing downstream sees a difference in shape."""
+    head = getattr(rows, "head", None)
+    if head:
+        text = _written(rows[:head], rows[head:])
+        if text is not None:
+            return text
     return table_text([list(r) for r in rows])
 
 

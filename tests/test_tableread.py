@@ -9,7 +9,7 @@ import pytest
 
 import library
 import tableread as T
-from pdfparse import parse_pdf
+from pdfparse import parse_pdf, table_text
 
 W, H = 612, 792
 PROSE = ("Entries were sorted into sets before any measurement was taken and the sorting was repeated "
@@ -710,6 +710,52 @@ def test_to_block_text_matches_what_the_parser_writes_and_the_app_reads(tmp_path
     many = T.to_block_text([HEAD] + [[f"Item {i}", f"{i}.5", f"{i}.25"] for i in range(1, 9)])
     pieces = library.split_table("Table 1: cap\n" + many, limit=12)
     assert len(pieces) >= 2 and all(p.startswith("Table 1: cap\n- ") for p in pieces)
+
+
+def text_of(markdown):
+    return T.to_block_text(T.parse_reading(reply(markdown))[0])
+
+
+def test_the_rows_above_the_separator_are_the_header_whatever_the_cells_hold():
+    # a first column that repeats a merged cell and no numbers: the parser's guess takes two data rows for header rows
+    md = "| Model | Type | Size |\n|---|---|---|\n| | big | large |\n| | tiny | small |\n| | mid | medium |"
+    rows = T.parse_reading(reply(md))[0]
+    assert rows.head == 1
+    assert "Type = big" not in table_text([list(r) for r in rows])   # the parser's guess makes column names of data rows
+    assert text_of(md).split("\n") == ["- Type = big; Size = large", "- Type = tiny; Size = small", "- Type = mid; Size = medium"]
+
+
+def test_a_second_header_row_is_header_when_it_is_above_the_separator():
+    md = "| Model | Results | |\n| | 2020 | 2021 |\n|---|---|---|\n| m1 | 1.5 | 2.5 |\n| m2 | 3.5 | 4.5 |"
+    rows = T.parse_reading(reply(md))[0]
+    assert rows.head == 2
+    assert text_of(md).split("\n") == ["- Model = m1; Results / 2020 = 1.5; Results / 2021 = 2.5",
+                                      "- Model = m2; Results / 2020 = 3.5; Results / 2021 = 4.5"]
+
+
+def test_everything_below_the_separator_is_data_even_when_it_looks_like_a_header():
+    md = "| Model | Score |\n|---|---|\n| Dev | |\n| m1 | 1.5 |"
+    assert text_of(md) == "- [Dev] Model = m1; Score = 1.5"
+
+
+def test_a_reading_without_a_usable_separator_is_written_as_the_parser_would():
+    for md in ("| Item | A | B |\n| x | 1.5 | 2.5 |\n| y | 3.5 | 4.5 |",
+               "|---|---|---|\n| Item | A | B |\n| x | 1.5 | 2.5 |\n| y | 3.5 | 4.5 |",
+               "| Item | A | B |\n| x | 1.5 | 2.5 |\n| y | 3.5 | 4.5 |\n|---|---|---|"):
+        rows = T.parse_reading(reply(md))[0]
+        assert rows.head is None
+        assert T.to_block_text(rows) == table_text([list(r) for r in rows])
+    assert T.to_block_text([["Item", "A"], ["x", "1.5"]]) == "- Item = x; A = 1.5"   # plain lists too
+
+
+def test_a_reading_with_its_separator_reads_as_the_parser_writes_an_ordinary_table():
+    for rows in ([HEAD] + ROWS,
+                 [["Item", "Count"], ["Item A", "4"], ["Trained", ""], ["Item B", "5"]],
+                 [["Name", "Set", "", ""], ["r1", "1.5", "2.5", "3.5"], ["r2", "", "", "4.5"]]):
+        md = T.parse_reading(reply("\n".join(["| " + " | ".join(r) + " |" for r in rows[:1]] + ["|" + "---|" * len(rows[0])]
+                                             + ["| " + " | ".join(r) + " |" for r in rows[1:]])))[0]
+        assert md.head == 1
+        assert T.to_block_text(md) == table_text([list(r) for r in rows])
 
 
 def test_with_the_real_parser_the_whole_chain_agrees(tmp_path):
