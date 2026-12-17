@@ -217,6 +217,14 @@ class TableQueue:
                 self._cond.wait(max(0.01, end - time.monotonic()))
             return not self._holding
 
+    def yield_if_reading(self, timeout=YIELD_WAIT):
+        """`yield_now` for a caller that is not a question (the warm-up): cuts a table in flight, but when none is,
+        starts no quiet time, so the tables are not held back for nothing."""
+        with self._cond:
+            if not self._holding:
+                return True
+        return self.yield_now(timeout)
+
     # ---- what the page shows -----------------------------------------------------------
     def paper_state(self, pid):
         """The `tables` object of a ready paper (None for a paper that is not ready or unknown): counts and a

@@ -411,7 +411,7 @@ def warm_paper(pid, stop, reading):
 
 
 def make_warmup(idle=warmup.IDLE):
-    return warmup.WarmUp(gate=busy, run=warm_paper, cut_tables=lambda: TABLEQ is not None and TABLEQ.yield_now(), idle=idle)
+    return warmup.WarmUp(gate=busy, run=warm_paper, cut_tables=lambda: TABLEQ is not None and TABLEQ.yield_if_reading(), idle=idle)
 
 
 def warm_info():
@@ -1751,9 +1751,9 @@ class Handler(BaseHTTPRequestHandler):
         if not library.valid_id(pid):
             return self._send(400, {"error": 'expected {"paper": "<paper id>"}'})
         meta = lib().get(pid)
-        if not meta or meta.get("state") != "ready":
-            return self._send(404, {"error": "unknown paper"})
-        if WARM is not None:
+        # A paper that is gone or not ready is not an error the page can act on (it asks again when the paper is ready),
+        # and a 404 would only be logged in its console: nothing is asked for.
+        if WARM is not None and meta and meta.get("state") == "ready":
             WARM.request(pid)
         self._send(200, warm_info())
 

@@ -468,14 +468,14 @@ def test_post_warm_rejects_bad_requests_and_foreign_origins(api, warm, monkeypat
     for body in ({}, {"paper": 7}, {"paper": ""}, {"paper": "../x"}, {"paper": None}, [1], None):
         assert req(api, "POST", "/api/warm", body)[0] == 400, body
     assert req(api, "POST", "/api/warm", raw=b"{not json")[0] == 400
-    assert req(api, "POST", "/api/warm", {"paper": "nope"})[0] == 404
+    assert req(api, "POST", "/api/warm", {"paper": "nope"})[1]["state"] == "none"   # not an error: nothing is asked for
     add_paper(api, "parsing-paper", "Not ready yet")
     meta = json.loads((api.dir / "library" / "parsing-paper" / "meta.json").read_text())
     (api.dir / "library" / "parsing-paper" / "meta.json").write_text(json.dumps({**meta, "state": "parsing"}))
-    assert req(api, "POST", "/api/warm", {"paper": "parsing-paper"})[0] == 404
+    assert req(api, "POST", "/api/warm", {"paper": "parsing-paper"})[0] == 200
     assert req(api, "POST", "/api/warm", {"paper": PAPER_ID}, headers={"Origin": "http://evil.example"})[0] == 403
     assert req(api, "POST", "/api/warm", {"paper": PAPER_ID}, headers={"Host": "evil.example"})[0] in (403, 404)
-    assert w._open is None   # none of it asked for anything
+    assert w._open is None and not w.blocking()   # none of it asked for anything
     assert req(api, "GET", "/api/warm", headers={"Host": "evil.example"})[0] == 403
 
 
