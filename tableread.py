@@ -30,7 +30,7 @@ import pymupdf
 from pdfparse import table_text   # the reading is written in the parser's own row shape
 
 DB_NAME = "tables.db"
-RULES_VERSION = 5          # bump when the box rules, the number check or decide's thresholds change
+RULES_VERSION = 6          # bump when the box rules, the number check or decide's thresholds change
 MARGIN = 4.0               # pt added around the parser's table box (the trial's v1)
 # Trial: every crop was sent at 300 dpi; the largest table crop it read well was 3.9 Mpx (2.7k tokens of
 # context at most for one table), so a bigger crop is rendered at a lower dpi.
@@ -294,7 +294,8 @@ def fits(words):
 def request_body(png, words=None):
     """Chat-completions request for one crop. words (the crop's text-layer words) size max_tokens. It is streamed
     so that a runaway reading can be cut off (degenerate) instead of waited for until the ceiling."""
-    cap = MAX_TOKENS if words is None else min(MAX_TOKENS, round(CAP_HEADROOM * estimate_tokens(words)))
+    # no words at all (a scanned table) says nothing about its size: the estimate would be the bare overhead
+    cap = MAX_TOKENS if not words else min(MAX_TOKENS, round(CAP_HEADROOM * estimate_tokens(words)))
     url = "data:image/png;base64," + base64.b64encode(png).decode()
     return {"messages": [{"role": "user", "content": [
                 {"type": "image_url", "image_url": {"url": url}},
@@ -365,16 +366,23 @@ def parse_reading(reply):
 #     look-alikes (U+2212, hyphens, dashes) become '-', '\,' or '{,}' between digits becomes ',', and LaTeX markup
 #     ('$', braces, '_', '\command') becomes a boundary mark that separates numbers and is looked through when a sign
 #     is attached to its number ('$-$26.4', '-\frac{1}{2}'); '^' becomes a mark that makes a following sign a real one.
+#     '$' and '{}' between two digits with no space are dropped ('$1$$2$' and '1{}2' display 12). '\frac{a}{b}' is written
+#     a/b first, and a slash glued between two numbers makes one key ('1/2'; '2/1' is another), so the order of a
+#     fraction counts when the layer prints it as one word.
 #   _items: a number is a digit run with an optional decimal point (and an exponent 'e-4'), wherever it sits: a letter,
 #     a relation or a bracket next to it neither hides it nor merges two ('D1', 't=27', '>.99', '[50,100)', '1′′').
-#     A '+' or '-' is part of the number only when no letter or digit precedes it ('10-13', 'Alpha-5.4', '2+18' are
-#     separate unsigned numbers; '-3', '(-3)', 'x=-3', '10^{-13}' carry their sign). A leading dot is a zero ('.5'),
-#     unless a letter or digit precedes it ('Fig.5' is a 5). '%' is not part of a number. Thousands separators merge
-#     ('1,234' is 1234).
+#     A '+' or '-' is part of the number unless a digit, '.', ')' or ']' precedes it ('10-13', '1.2-0.5', '2+18' are
+#     separate unsigned numbers, a range; '-3', '(-3)', 'x=-3', 'a-0.5', '10^{-13}' carry their sign: a sign glued to a
+#     letter is one, so a reading that drops it is refused). A leading dot is a zero ('.5'), unless a letter or digit
+#     precedes it ('Fig.5' is a 5). '%' is not part of a number. Thousands separators merge ('1,234' is 1234).
 # The few forms that cannot be told apart by looking at one side are settled by `_settle`, on counts, and only when
-# the plain reading would leave both sides with a number the other lacks: a comma list written without spaces
-# ('[50,100)', '(3,4)', '1,234' read as two numbers), and an exponent the PDF flattened ('10^{22}' against the
-# word '1022', '10^{-13}' against '10-13'; the pairs come from the reading's own '^').
+# the plain reading would leave both sides with a number the other lacks: a comma list inside brackets written without
+# spaces ('[50,100)', '(3,4)'; a comma between decimals outside brackets, '12.2,32.3', is no list: two cells glued
+# together), a thousands group the reading writes with a space or LaTeX gap inside one cell ('1 234' against the layer's
+# '1,234'; two cells '1' and '234' are not that, and a reading's '1,234' is never split to fit separate words, since
+# the check cannot see that the words are neighbours), a fraction written with spaces ('1 / 2' against '1/2'), and an
+# exponent the PDF flattened ('10^{22}' against the word '1022', '10^{-13}' against '10-13'; the pairs come from the
+# reading's own '^'). The column check takes the numbers of a cell and of a word from the same settled view.
 # One count rule is relaxed, for numbers glued to letters in the reading ('K@5', 'Model3', '$M=10$': a label, not a
 # value): a column header the PDF prints once over several columns is written over each of them, so a word with a
 # number in it ('K@5') may be written more often than the layer prints that very word, as often as it is written
@@ -385,31 +393,33 @@ _SUPER_RUN = re.compile("([⁺⁻]?)([⁰¹²³⁴⁵⁶⁷⁸⁹]+)")
 _SUB_RUN = re.compile("([₊₋]?)([₀₁₂₃₄₅₆₇₈₉]+)")
 _MINUS = str.maketrans({c: "-" for c in "−‐‑‒–⁃﹣－"})
 _THIN = re.compile(r"(?<=\d)(?:\\[,;:]|\\ |\{,\})(?=\d)")     # LaTeX spacing between digit groups
-_MARK = re.compile(r"\\[a-zA-Z]+|\\.|[${}_]")
-_NUM = re.compile(r"(?:([-+])\x00*)?(\.\d+|\d+(?:[.,]\d+)*)([eE][-+]?\d+)?")
+_MARK = re.compile(r"\\[a-zA-Z]+|\\[^\w]|[${}_\\]")      # a backslash never takes a digit or letter with it
+_FRAC = re.compile(r"\\[dt]?frac\s*\{([^{}]*)\}\s*\{([^{}]*)\}")
+_GLUE = re.compile(r"(?<=\d)(?:\$|\{\})+(?=\d)")                 # markup that sits between two digits shows nothing
+_NUM = re.compile(r"(?:([-+])\x00*)?(\.\d+|\d+(?:[.,]\d+)*)([eE][-+]?\d+)?(?:/(\d+(?:\.\d+)?))?")
 _EXPONENT = re.compile(r"(\d+(?:\.\d+)?)\s*\x01\x00*\s*([-+]?)\x00*\s*(\d+)")
 MARKUP = re.compile(r"\\[a-zA-Z]+|[${}^_]")
 THOUSANDS = re.compile(r"^(\d{1,3})((?:,\d{3})+)(\.\d+)?$")
 
 
 def _normalise(text):
-    t = text.replace("\\%", "%")
+    t = _FRAC.sub(lambda m: m.group(1).strip() + "/" + m.group(2).strip(), text.replace("\\%", "%"))
     t = _SUPER_RUN.sub(lambda m: "^{" + {"⁺": "+", "⁻": "-"}.get(m.group(1), "") + "".join(_SUPER[c] for c in m.group(2)) + "}", t)
     t = _SUB_RUN.sub(lambda m: "_{" + {"₊": "+", "₋": "-"}.get(m.group(1), "") + "".join(_SUB[c] for c in m.group(2)) + "}", t)
     t = _THIN.sub(",", t.translate(_MINUS))
-    return _MARK.sub("\x00", t).replace("^", "\x01")
+    return _MARK.sub("\x00", _GLUE.sub("", t)).replace("^", "\x01")
 
 
 def _tokens(t):
-    """[(key, alt, start, end, label)] of a normalised string. alt is the other way to count a comma list (None
-    otherwise); label is (the word the number sits in, whether it is the word's first number) when the word has a
-    letter, None for a plain value."""
+    """[(key, alt, start, end, label)] of a normalised string. alt is the other way to count a comma list inside
+    brackets or a fraction glued between two numbers (None otherwise); label is (the word the number sits in,
+    whether it is the word's first number) when the word has a letter, None for a plain value."""
     out, last = [], None
     for m in _NUM.finditer(t):
-        sign, num, exp = m.group(1) or "", m.group(2), m.group(3) or ""
+        sign, num, exp, den = m.group(1) or "", m.group(2), m.group(3) or "", m.group(4)
         before = t[:m.start()].rstrip("\x00")
-        if sign and before and before[-1] != "\x01" and (before[-1].isalnum() or before[-1] in ".)]"):
-            sign = ""                                     # a hyphen or a range dash between two things, not a sign
+        if sign and before and before[-1] != "\x01" and (before[-1].isdigit() or before[-1] in ".)]"):
+            sign = ""                                     # a range dash between two numbers, not a sign
         if num[0] == ".":
             if not m.group(1) and m.start() and t[m.start() - 1].isalnum():
                 num = num[1:]                              # 'Fig.5': the dot is a stop
@@ -417,19 +427,35 @@ def _tokens(t):
                 num = "0" + num
         parts, alt = num.split(","), None
         if len(parts) > 1:
-            alt = [sign + parts[0]] + parts[1:]
+            if t[m.end():].lstrip("\x00")[:1] in (")", "]") and before[-1:] in ("(", "["):
+                alt = [sign + parts[0]] + parts[1:]
             th = THOUSANDS.match(num)
             if th:
                 num = th.group(1) + th.group(2).replace(",", "") + (th.group(3) or "")
+        key = sign + num + exp
+        if den:
+            alt, key = [key, den], key + "/" + den
         a, b = m.start(), m.end()
         while a and not t[a - 1].isspace():
             a -= 1
         while b < len(t) and not t[b].isspace():
             b += 1
         label = (t[a:b].replace("\x00", "").replace("\x01", ""), a != last) if any(c.isalpha() for c in t[a:b]) else None
-        out.append((sign + num + exp, None if exp else alt, m.start(), m.end(), label))
+        out.append((key, None if exp and not den else alt, m.start(), m.end(), label))
         last = a
     return out
+
+
+def _spaced_group(t, toks, i):
+    """How many numbers from toks[i] on form one thousands-grouped number written with single spaces ('1 234',
+    '12 345 678'): 0 for none. Only inside one string, so two cells '1' and '234' are never one number."""
+    if not re.fullmatch(r"[-+]?\d{1,3}", toks[i][0]) or toks[i][1] or toks[i][4]:
+        return 0
+    n = 1
+    while (i + n < len(toks) and re.fullmatch(r"\d{3}", toks[i + n][0]) and not toks[i + n][4]
+           and t[toks[i + n - 1][3]:toks[i + n][2]] == " "):
+        n += 1
+    return n if n > 1 else 0
 
 
 def _items(text, exponents=()):
@@ -442,6 +468,12 @@ def _items(text, exponents=()):
     items, i = [], 0
     while i < len(toks):
         key, alt, _, end, label = toks[i]
+        run = _spaced_group(t, toks, i)
+        if run:   # '1 234' in one string: the PDF may print it '1,234'
+            keys = [toks[k][0] for k in range(i, i + run)]
+            items.append((keys, ["".join(keys)], None))
+            i += run
+            continue
         for base, sign, exp in exponents:
             if not sign and key == base + exp and not alt:
                 items.append(([key], [base, exp], None))
@@ -475,13 +507,15 @@ def _within(a, b):
 
 
 def _settle(read_items, layer_items):
-    """The two Counters of numbers once each ambiguous item is counted the way that fits the other side: an item is
-    switched to its alternative only when its plain numbers are ones the other side lacks and the alternative's are
+    """(read, layer, read_use, layer_use): the two Counters of numbers once each ambiguous item is counted the way
+    that fits the other side, and the numbers each item stands for in that view (parallel to the item lists). An item
+    is switched to its alternative only when its plain numbers are ones the other side lacks and the alternative's are
     ones that side has and this one lacks, so a switch only ever pairs off leftovers, one for one."""
     read = Counter(n for nums, _, _ in read_items for n in nums)
     layer = Counter(n for nums, _, _ in layer_items for n in nums)
-    for items, mine, other in ((layer_items, layer, read), (read_items, read, layer)):
-        for nums, alt, _ in items:
+    read_use, layer_use = [nums for nums, _, _ in read_items], [nums for nums, _, _ in layer_items]
+    for items, use, mine, other in ((layer_items, layer_use, layer, read), (read_items, read_use, read, layer)):
+        for k, (nums, alt, _) in enumerate(items):
             if alt is None:
                 continue
             lose, gain = Counter(nums) - Counter(alt), Counter(alt) - Counter(nums)
@@ -489,7 +523,25 @@ def _settle(read_items, layer_items):
                 mine.subtract(lose)
                 mine.update(gain)
                 mine += Counter()
-    return read, layer
+                use[k] = alt
+    return read, layer, read_use, layer_use
+
+
+def _all_items(rows, words):
+    """(read_at, read_items, layer_at, layer_items): the items of every cell of the reading and of every word of the
+    layer, with the (row, column) and the word index each came from. The one place both checks take their numbers from."""
+    exponents = [e for r in rows for c in r for e in _exponents(c)]
+    read_at, read_items, layer_at, layer_items = [], [], [], []
+    for ri, row in enumerate(rows):
+        for ci, cell in enumerate(row):
+            for item in _items(cell):
+                read_at.append((ri, ci))
+                read_items.append(item)
+    for wi, word in enumerate(words):
+        for item in _items(word, exponents):
+            layer_at.append(wi)
+            layer_items.append(item)
+    return read_at, read_items, layer_at, layer_items
 
 
 def check_numbers(rows, words):
@@ -499,10 +551,8 @@ def check_numbers(rows, words):
      "missing": numbers of the layer (as often as printed) the reading does not have, "layer": count}."""
     if not words:
         return {"checked": False, "unverified": [], "missing": [], "layer": 0}
-    exponents = [e for r in rows for c in r for e in _exponents(c)]
-    read_items = [i for r in rows for c in r for i in _items(c)]
-    layer_items = [i for w in words for i in _items(w, exponents)]
-    read, layer = _settle(read_items, layer_items)
+    _, read_items, _, layer_items = _all_items(rows, words)
+    read, layer, _, _ = _settle(read_items, layer_items)
     written, printed, inside = Counter(), Counter(), {}
     for items, count in ((read_items, written), (layer_items, printed)):
         for nums, _, label in items:
@@ -533,12 +583,20 @@ MIN_SHIFTED = 2     # cells out of place before the reading is rejected: one can
 MIN_COLUMN = 3      # cells a reading column needs to count as a reference for where its numbers sit
 MAX_ALIGN = 4_000_000   # reading numbers times layer numbers; a bigger table is not checked (no evidence, not a rejection)
 MAX_TWINS = 6           # equal words a cell's number may have and still be tried against the other places
+MAX_CELL_WORK = 1000    # steps of the twin search one cell may take: every candidate looked at counts, taken or not
+MAX_WORK = 50_000       # steps of all the twin searches of one reading; the rest of check_columns is bounded by MAX_ALIGN
 _LETTER = re.compile(r"[^\W\d_]")
 
 
-def _layer_numbers(words, spans):
+class _Work:
+    """The steps the twin search may still take (`left`) and has taken (`spent`) in one check_columns call."""
+    def __init__(self, left):
+        self.left, self.spent = left, 0
+
+
+def _layer_numbers(words, spans, nums):
     """[(number, span, line)] for every number of the layer in reading order: the lines top to bottom (words whose
-    centres are within half a text height share a line), each line left to right."""
+    centres are within half a text height share a line), each line left to right. nums[i] is the numbers of word i."""
     heights = sorted(s[3] - s[1] for s in spans)
     half = heights[len(heights) // 2] / 2
     lines = []
@@ -548,7 +606,7 @@ def _layer_numbers(words, spans):
             lines[-1][1].append(i)
         else:
             lines.append((y, [i]))
-    return [(n, spans[i], k) for k, (_, line) in enumerate(lines) for i in sorted(line, key=lambda i: spans[i][0]) for n in numbers(words[i])]
+    return [(n, spans[i], k) for k, (_, line) in enumerate(lines) for i in sorted(line, key=lambda i: spans[i][0]) for n in nums[i]]
 
 
 def _align(read, layer):
@@ -589,12 +647,12 @@ def _out_of_place(sp, ci, typical):
     return len(sp) > 1 and any(min(s[2], t[1]) - max(s[0], t[0]) > 0.5 * (s[2] - s[0]) for s in sp for t in others.values())
 
 
-def _could_be_in_place(idx, ri, ci, al, read, where, layer, typical, trusted):
+def _could_be_in_place(idx, ri, ci, al, read, where, layer, typical, trusted, work):
     """Whether the cell's numbers (reading indexes idx) have an equal twin in the layer that would put the cell in place.
     The twins looked at are only those the reading's order allows (between the matches of the numbers before and after
     the cell, leaving out the numbers of cells that are themselves out of place: they may be twin-matched too) and,
     when the other numbers of the cell's row sit on known lines, on those lines. A cell that two equal words could be
-    matched to is not evidence of a shift. Too many twins to try: not excused."""
+    matched to is not evidence of a shift. Too many twins to try, or more steps than `work` allows: not excused."""
     matched = sorted(i for i in al if i in trusted)
     lo = max([al[i] for i in matched if i < idx[0]], default=-1)
     hi = min([al[i] for i in matched if i > idx[-1]], default=len(layer))
@@ -604,19 +662,37 @@ def _could_be_in_place(idx, ri, ci, al, read, where, layer, typical, trusted):
         options.append([j for j in range(lo + 1, hi) if layer[j][0] == read[i] and (not lines or layer[j][2] in lines)])
         if not options[-1] or len(options[-1]) > MAX_TWINS:
             return False
-    tried = 0
-    for pick in itertools.product(*options):
-        if any(a >= b for a, b in zip(pick, pick[1:])):
-            continue
-        tried += 1
-        if tried > MAX_TWINS ** 2:
-            return False
-        if not _out_of_place([layer[j][1] for j in pick], ci, typical):
-            return True
-    return False
+    # Depth-first over the picks that increase (the reading's order); every candidate looked at is a step, so the
+    # search ends after `limit` steps whatever the cell holds (the product of the options is never built).
+    limit = min(work.left, MAX_CELL_WORK)
+    steps, pick, walk = 0, [], [iter(options[0])]
+    found = False
+    while walk and not found:
+        for j in walk[-1]:
+            steps += 1
+            if steps > limit:
+                walk = []
+                break
+            if pick and j <= pick[-1]:
+                continue
+            pick.append(j)
+            if len(pick) < len(options):
+                walk.append(iter(options[len(pick)]))
+                break
+            found = not _out_of_place([layer[k][1] for k in pick], ci, typical)
+            if found:
+                break
+            pick.pop()
+        else:
+            walk.pop()
+            if pick:
+                pick.pop()
+    work.left -= min(steps, limit)
+    work.spent += min(steps, limit)
+    return found
 
 
-def check_columns(rows, words, spans):
+def check_columns(rows, words, spans, work=None):
     """The cells (row, column) of the reading whose numbers sit where the PDF keeps another column's numbers.
     Only cells of plain values count (no letters in them: a header's words say nothing about where its numbers are).
     Each column of the reading gets a typical place, the median of its cells' left and right edges; then
@@ -627,18 +703,25 @@ def check_columns(rows, words, spans):
       sits in its own column's place in every row);
     - a cell is never out of place when an equal number of the layer, in the order the reading allows and on the
       row's own lines, would put it in place: with many repeated small numbers the match to a word is a guess.
-    The numbers are the normalised ones of `numbers`, the same as in the number check. The gap between columns is the
-    tolerance, nothing is set per table. [] when the layer has no positions."""
+    The numbers are the ones the number check settles on (`_settle`: a cell the check counts as two numbers is two
+    here), so the two cannot disagree about what a cell holds. The gap between columns is the tolerance, nothing is
+    set per table. [] when the layer has no positions. The work is bounded: the alignment by MAX_ALIGN, the twin
+    searches by MAX_CELL_WORK each and MAX_WORK together (`work`, a _Work, lets a test read the count)."""
     if not words or len(spans) != len(words):
         return []
-    layer = _layer_numbers(words, spans)
+    work = work or _Work(MAX_WORK)
+    read_at, read_items, layer_at, layer_items = _all_items(rows, words)
+    _, _, read_use, layer_use = _settle(read_items, layer_items)
+    in_word = [[] for _ in words]
+    for wi, nums in zip(layer_at, layer_use):
+        in_word[wi].extend(nums)
+    layer = _layer_numbers(words, spans, in_word)
+    plain = {}
     read, where = [], []
-    for ri, row in enumerate(rows):
-        for ci, cell in enumerate(row):
-            if not _LETTER.search(MARKUP.sub(" ", cell)):
-                for num in numbers(cell):
-                    read.append(num)
-                    where.append((ri, ci))
+    for (ri, ci), nums in zip(read_at, read_use):
+        if plain.setdefault((ri, ci), not _LETTER.search(MARKUP.sub(" ", rows[ri][ci]))):
+            read.extend(nums)
+            where.extend([(ri, ci)] * len(nums))
     al = _align(read, [n for n, _, _ in layer])
     cells = {}
     for i in sorted(al):
@@ -650,7 +733,7 @@ def check_columns(rows, words, spans):
     typical = {ci: (_median(a for a, _ in v), _median(b for _, b in v)) for ci, v in column.items() if len(v) >= MIN_COLUMN}
     off = [(ri, ci) for (ri, ci), idx in cells.items() if ci in typical and _out_of_place([layer[al[i]][1] for i in idx], ci, typical)]
     trusted = {i for cell, idx in cells.items() if cell not in off for i in idx}
-    return sorted(c for c in off if not _could_be_in_place(cells[c], *c, al, read, where, layer, typical, trusted))
+    return sorted(c for c in off if not _could_be_in_place(cells[c], *c, al, read, where, layer, typical, trusted, work))
 
 
 # ---- the decision ------------------------------------------------------------

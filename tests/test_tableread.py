@@ -418,7 +418,7 @@ def test_underlined_and_emphasised_cells_keep_their_numbers():
     table = "| Item | v |\n|---|---|\n| a | <u>12.5</u> |\n| b | <b>7.25</b> <i>x</i>|\n| c | <sup>2</sup>9 |"
     rows, _ = T.parse_reading(reply(table))
     assert rows == [["Item", "v"], ["a", "12.5"], ["b", "7.25 x"], ["c", "29"]]
-    assert T.RULES_VERSION == 5
+    assert T.RULES_VERSION == 6
 
 
 # ---- the same number in another written form -------------------------------------------
@@ -436,8 +436,8 @@ def same_numbers(cells, layer):
 SAME_NUMBER = {
     "relation glued to the number": ([">.99", "≥2", "∼13", "t=27", "p=5", "2+18"],
                                      ["$> .99$", "$\\geq 2$", "$\\sim 13$", "t = 27", "p = 5", "2 + 18"]),
-    "unicode super- and subscripts": (["10⁻¹⁴", "10¹⁴", "¹⁴C", "0.52¹", "x²", "H₂O"],
-                                      ["$10^{-14}$", "$10^{14}$", "$^{14}$C", "0.52$^{1}$", "$x^{2}$", "H$_{2}$O"]),
+    "unicode super- and subscripts": (["10⁻¹⁴", "10¹⁴", "¹⁴X", "0.52¹", "x²", "A₂B"],
+                                      ["$10^{-14}$", "$10^{14}$", "$^{14}$X", "0.52$^{1}$", "$x^{2}$", "A$_{2}$B"]),
     "letter glued to a digit": (["D1", "ε1", "2Jx", "ℓ2"], ["$D_1$", "$\\epsilon_1$", "$2J_x$", "$\\ell_2$"]),
     "exponent minus flattened with the minus sign": (["10−13", "2.5×10−4"], ["$10^{-13}$", "$2.5 \\times 10^{-4}$"]),
     "exponent flattened without its sign": (["1022"], ["$10^{22}$"]),
@@ -447,6 +447,13 @@ SAME_NUMBER = {
     "minus split from its number by markup": (["−26.4", "−1/2", "–7", "‐8"], ["$-$26.4", "$-\\frac{1}{2}$", "-7", "$-$8"]),
     "LaTeX around plain numbers": (["3.5×10", "±0.3", "12.5", "88%"], ["$3.5 \\times 10$", "$\\pm 0.3$", "$\\mathrm{12.5}$", "88\\%"]),
     "hyphen inside a name": (["Alpha-5.4", "Beta3-4B"], ["$Alpha\\text{-}5.4$", "Beta3 - 4B"]),
+    "minus glued to a letter": (["a−0.5", "b‐3", "c+2"], ["a −0.5", "b-3", "c+2"]),
+    "range between two numbers": (["1.2−0.5", "10–13"], ["1.2-0.5", "10 - 13"]),
+    "fraction as one word, as LaTeX, with spaces": (["1/2", "−3/4", "5", "6"], ["$\\frac{1}{2}$", "$-\\dfrac{3}{4}$", "5 / 6"]),
+    "fraction in words, written as one": (["1", "/", "2"], ["1/2"]),
+    "thousands gap in a cell": (["1,234", "52,188"], ["1 234", "52 188"]),
+    "markup between digits that shows nothing": (["12", "34"], ["1{}2", "$3$$4$"]),
+    "backslash before a number": (["12", "3"], ["12", "\\3"]),
 }
 
 
@@ -465,7 +472,7 @@ WRONG_NUMBER = {
     "exponent digit dropped, superscript": (["10⁻¹⁴"], ["$10^{-1}$"]),
     "exponent sign dropped, superscript": (["10⁻¹⁴"], ["$10^{14}$"]),
     "exponent sign added, superscript": (["10¹⁴"], ["$10^{-14}$"]),
-    "isotope-style digit": (["¹⁴C"], ["$^{15}$C"]),
+    "raised number before a letter": (["¹⁴X"], ["$^{15}$X"]),
     "digit after a letter": (["D1"], ["$D_2$"]),
     "digit in a subscript": (["ε1"], ["$\\epsilon_{12}$"]),
     "exponent digit, flattened with its minus": (["10−13"], ["$10^{-12}$"]),
@@ -494,6 +501,21 @@ WRONG_NUMBER = {
     "sign flipped the other way": (["3.1"], ["-3.1"]),
     "zero added to a decimal": (["0.5"], ["0.50"]),
     "number duplicated": (["12.5", "7"], ["12.5", "12.5"]),
+    "minus glued to a letter dropped": (["a−0.5"], ["0.5"]),
+    "minus glued to a letter dropped, spaced": (["a−0.5"], ["a 0.5"]),
+    "minus glued to a letter added": (["a", "0.5"], ["a−0.5"]),
+    "minus of a range turned into a sign": (["1.2−0.5"], ["1.2 -0.5"]),
+    "fraction swapped": (["1/2"], ["$\\frac{2}{1}$"]),
+    "fraction swapped, signed": (["−1/2"], ["$-\\frac{2}{1}$"]),
+    "fraction swapped, written plainly": (["1/2"], ["2/1"]),
+    "fraction read as one number": (["1/2"], ["12"]),
+    "two cells glued with a comma": (["12.2", "32.3"], ["12.2,32.3"]),
+    "two cells glued with a comma, integers": (["12", "34"], ["12,34"]),
+    "two cells glued into a thousands group": (["1", "234"], ["1,234"]),
+    "backslash that hides a digit": (["12"], ["12\\3"]),
+    "backslash that hides a decimal": (["1", ".2"], ["1\\5.2"]),
+    "two numbers glued by markup that shows nothing": (["1", "2"], ["1{}2"]),
+    "two numbers glued by dollar signs": (["1", "2"], ["$1$$2$"]),
 }
 
 
@@ -505,11 +527,11 @@ def test_a_wrong_number_is_refused_in_every_written_form(form):
 
 
 def test_the_normalisation_names_what_it_reads():
-    assert T.numbers("$-$26.4") == ["-26.4"] and T.numbers("-\\frac{1}{2}") == ["-1", "2"]
-    assert T.numbers("10⁻¹⁴ 10^{-14} ¹⁴C 0.52¹") == ["10", "-14", "10", "-14", "14", "0.52", "1"]
+    assert T.numbers("$-$26.4") == ["-26.4"] and T.numbers("-\\frac{1}{2}") == ["-1/2"] == T.numbers("−1/2")
+    assert T.numbers("10⁻¹⁴ 10^{-14} ¹⁴X 0.52¹") == ["10", "-14", "10", "-14", "14", "0.52", "1"]
     assert T.numbers("D1 ε1 2Jx ℓ2 1′′") == ["1", "1", "2", "2", "1"]
     assert T.numbers(">.99 ≥2 ∼13 t=27 p=5") == ["0.99", "2", "13", "27", "5"]
-    assert T.numbers("2+18 10-13 Alpha-5.4 Fig.5") == ["2", "18", "10", "13", "5.4", "5"]      # no sign after a letter or digit
+    assert T.numbers("2+18 10-13 1.2−0.5 Alpha-5.4 a−0.5 Fig.5") == ["2", "18", "10", "13", "1.2", "0.5", "-5.4", "-0.5", "5"]
     assert T.numbers("(-3) x=-3 5,-3 +4") == ["-3", "-3", "5", "-3", "+4"]
     assert T.numbers("−5 ‐5 –5 ‒5 －5 ﹣5") == ["-5"] * 6
     assert T.numbers("1\\,234 1{,}234") == ["1234", "1234"]
@@ -522,6 +544,27 @@ def test_the_sign_of_a_number_is_kept_only_where_nothing_precedes_it():
     assert same_numbers(["(-3)"], ["-3"]) and same_numbers(["1-3"], ["1–3"])
 
 
+def test_a_sign_glued_to_a_letter_is_a_sign_and_a_range_dash_between_numbers_is_not():
+    # the rule: '+' or '-' (any minus look-alike) belongs to the number unless a digit, '.', ')' or ']' precedes it
+    assert T.numbers("a−0.5 x+2 Alpha-5.4 1.2−0.5 (3)-4 [1]-2 10-13") == ["-0.5", "+2", "-5.4", "1.2", "0.5", "3", "4", "1", "2", "10", "13"]
+    assert not same_numbers(["0.5"], ["a−0.5"]) and not same_numbers(["a−0.5"], ["a 0.5"]) and not same_numbers(["a 0.5"], ["a−0.5"])
+    assert same_numbers(["a −0.5"], ["a−0.5"]) and same_numbers(["a-0.5"], ["a−0.5"]) and same_numbers(["1.2-0.5"], ["1.2−0.5"])
+
+
+def test_the_order_inside_a_fraction_is_kept_when_the_layer_prints_it_as_one_word():
+    assert T.numbers("1/2 \\frac{1}{2} \\dfrac{ 1 }{ 2 }") == ["1/2"] * 3
+    assert leftovers(["$\\frac{2}{1}$"], ["1/2"]) == (["2/1"], ["1/2"])
+    assert leftovers(["$\\frac{1}{2}$"], ["1/2"]) == ([], [])
+    assert leftovers(["1 / 2"], ["1/2"]) == ([], [])
+    assert T.numbers("\\binom{5}{2} 3/4/5") == ["5", "2", "3/4", "5"]               # only a fraction is joined
+
+
+def test_a_backslash_never_takes_a_digit_with_it_and_markup_between_digits_shows_nothing():
+    assert T.numbers("12\\3 1\\5.2 a\\\\b 1_2") == ["12", "3", "1", "5.2", "1", "2"]
+    assert T.numbers("1{}2 $1$$2$ $1$ $2$ 1^{2}") == ["12", "12", "1", "2", "1", "2"]
+    assert T.numbers("$10^{2}$2 \\mathrm{5}{2}") == ["10", "2", "2", "5", "2"]       # a closing brace is not nothing
+
+
 def test_a_flattened_exponent_is_matched_only_when_the_parts_are_not_found():
     assert leftovers(["$10^{22}$"], ["1022", "10", "22"]) == ([], ["1022"])      # the plain parts are taken first
     assert leftovers(["$10^{22}$", "$10^{22}$"], ["1022"]) == (["10", "22"], [])  # one word, one exponent
@@ -532,8 +575,26 @@ def test_a_flattened_exponent_is_matched_only_when_the_parts_are_not_found():
 def test_a_comma_list_is_matched_only_when_the_numbers_are_not_found_otherwise():
     assert leftovers(["3", "4"], ["(3,4)"]) == ([], [])
     assert leftovers(["3"], ["(3,4)"]) == (["3"], ["3,4"])                        # a lost number, not a match
-    assert leftovers(["1,234"], ["1", "234"]) == ([], [])
+    assert leftovers(["[50, 100)"], ["[50,100)"]) == ([], [])
     assert leftovers(["1,5"], ["1.5"]) == (["1,5"], ["1.5"])
+
+
+def test_two_cells_glued_into_one_with_a_comma_are_not_a_match():
+    # outside brackets a comma between numbers is no list: a reading that writes two cells as one is refused
+    assert leftovers(["12.2,32.3"], ["12.2", "32.3"]) == (["12.2,32.3"], ["12.2", "32.3"])
+    assert leftovers(["32.3,12.2"], ["12.2", "32.3"]) == (["32.3,12.2"], ["12.2", "32.3"])
+    assert leftovers(["12,34"], ["12", "34"]) == (["12,34"], ["12", "34"])
+    assert leftovers(["1,234"], ["1", "234"]) == (["1234"], ["1", "234"])         # separate words are not known to be neighbours
+    assert leftovers(["12.2", "32.3"], ["12.2,32.3"]) == (["12.2", "32.3"], ["12.2,32.3"])
+
+
+def test_a_thousands_group_is_matched_only_inside_one_cell():
+    assert leftovers(["1 234"], ["1,234"]) == ([], [])
+    assert leftovers(["12 345 678"], ["12,345,678"]) == ([], [])
+    assert leftovers(["$1\\,234$"], ["1,234"]) == ([], [])
+    assert leftovers(["1", "234"], ["1,234"]) == (["1", "234"], ["1234"])         # two cells, not one number
+    assert leftovers(["1 235"], ["1,234"]) == (["1", "235"], ["1234"])
+    assert leftovers(["1 23"], ["1,23"]) == (["1", "23"], ["1,23"])               # not a thousands group
 
 
 def test_a_label_may_be_written_over_each_column_it_spans_but_a_value_may_not():
@@ -852,6 +913,96 @@ def test_a_page_set_sideways_is_checked_along_the_rows_of_the_table(tmp_path):
     assert xs == sorted(xs) and xs[0] < xs[1] < xs[2]
 
 
+def twin_trap(k, cells=1):
+    """A reading and layer in which a cell of k numbers has up to six equal twins for each of them (blocks of copies in
+    reverse order over the value column, then the real line): the number of ways to pick one twin per number is 6**k."""
+    words, spans, rows, y = [], [], [["Name", "Score"]], 0
+
+    def line(items):
+        nonlocal y
+        for x, w in items:
+            words.append(w)
+            spans.append([x, y, x + 10, y + 8])
+        y += 20
+    line([(0, "Name"), (100, "Score")])
+    for r in range(12):
+        line([(0, str(1000 + r)), (100, str(2000 + r))])
+        rows.append([str(1000 + r), str(2000 + r)])
+    for c in range(cells):
+        values = list(range(10 * (c + 1), 10 * (c + 1) + k))      # distinct per cell, so no number has more than six twins
+        for v in reversed(values):
+            line([(100 + 2 * i, str(v)) for i in range(5)])
+        line([(95 + 3 * i, str(v)) for i, v in enumerate(values)])
+        rows.append([" ".join(map(str, values)), ""])
+    return rows, words, spans
+
+
+def test_the_twin_search_ends_after_a_bounded_number_of_steps_whatever_the_cell_holds():
+    # 6**30 picks: the search could not end if it walked them; no clock, the step counter is the proof
+    rows, words, spans = twin_trap(30)
+    work = T._Work(T.MAX_WORK)
+    assert T.check_columns(rows, words, spans, work) == [(13, 0)]        # not excused: the search gave up
+    assert 0 < work.spent <= T.MAX_CELL_WORK and work.left == T.MAX_WORK - work.spent
+    assert T.check_columns(rows, words, spans) == [(13, 0)]
+
+
+def test_the_twin_searches_of_one_reading_share_a_bound():
+    rows, words, spans = twin_trap(20, cells=4)
+    work = T._Work(2 * T.MAX_CELL_WORK + 1)
+    assert T.check_columns(rows, words, spans, work) == [(13, 0), (14, 0), (15, 0), (16, 0)]
+    assert work.spent <= 2 * T.MAX_CELL_WORK + 1 and work.left >= 0
+    work = T._Work(0)
+    assert T.check_columns(rows, words, spans, work)[0] == (13, 0) and work.spent == 0
+
+
+def test_a_cell_with_few_twins_is_still_excused_by_one_that_puts_it_in_place():
+    # the search is unchanged where it ends: the line prints 5.2 twice, once between columns and once over its own
+    placed = [plain(r) for r in range(4)] + [[("1.1", COLS[0]), ("5.2", 150), ("5.2", COLS[1]), ("5.3", COLS[2])]]
+    table = [values(r) for r in range(4)] + [["1.1", "5.2", "5.3"]]
+    words, spans = grid(placed)
+    work = T._Work(T.MAX_WORK)
+    assert T.check_columns(reading(table), words, spans, work) == [] and work.spent > 0
+
+
+def test_the_column_check_takes_its_numbers_from_the_same_view_as_the_number_check():
+    # the layer prints a bracketed pair as one word over the first column; the reading splits it over two columns.
+    # The number check counts the pair as two numbers, so the column check must see both sit over the first column
+    placed = [plain(r) for r in range(4)] + [[("(5.1,5.2)", COLS[0])], [("(6.1,6.2)", COLS[0])]]
+    table = [values(r) for r in range(4)] + [["5.1", "5.2", ""], ["6.1", "6.2", ""]]
+    words, spans = grid(placed)
+    assert T.check_numbers(reading(table), words)["unverified"] == []
+    assert T.check_columns(reading(table), words, spans) == [(4, 2), (5, 2)]
+    # and a thousands group written with a space in one cell is one number there, at its word
+    placed = [[(f"{r + 1},234", COLS[0]), (f"{r + 1}.2", COLS[1]), (f"{r + 1}.3", COLS[2])] for r in range(6)]
+    table = [[f"{r + 1} 234", f"{r + 1}.2", f"{r + 1}.3"] for r in range(6)]
+    words, spans = grid(placed)
+    assert T.check_numbers(reading(table), words)["unverified"] == []
+    assert T.check_columns(reading(table), words, spans) == []
+
+
+def test_a_reading_that_glues_two_cells_into_one_is_refused_by_the_number_check():
+    head = ["Name", "A", "B"]
+    layer_rows = [head] + [[f"m{r}", f"{10 + r}.{r}", f"{30 + r}.{r + 1}"] for r in range(5)]
+    words, spans = [], []
+    for y, row in enumerate(layer_rows):
+        for x, w in zip((0, 100, 200), row):
+            words.append(w)
+            spans.append([x, y * 20, x + 20, y * 20 + 8])
+    for glued in ("12.2,32.3", "32.3,12.2"):
+        rows = [r[:] for r in layer_rows]
+        rows[3][1], rows[3][2] = glued, ""
+        check = T.check_numbers(rows, words)
+        check["shifted"] = T.check_columns(rows, words, spans)
+        d = T.decide({"text": "old"}, rows, check)
+        assert (d["status"], d["reason"], d["text"]) == ("kept", "unverified_numbers", "old"), glued
+    # the same two layer cells as ordinary layer words, written into the right cells, pass
+    check = T.check_numbers(layer_rows, words)
+    assert T.decide({"text": "old"}, layer_rows, {**check, "shifted": T.check_columns(layer_rows, words, spans)})["status"] == "replaced"
+    # layer cells '12' and '34' written '12,34'
+    rows = [head, ["x", "12,34", ""]]
+    assert T.check_numbers(rows, ["Name", "A", "B", "x", "12", "34"])["unverified"] == ["12,34"]
+
+
 # ---- read_one -------------------------------------------------------------------
 JOB = {"block": "b3", "page": 1, "box": [0, 0, 1, 1], "words": LAYER, "text": "- old", "fallback": True}
 
@@ -866,6 +1017,11 @@ def test_read_one_builds_the_request_and_returns_the_record():
     assert seen[0]["max_tokens"] == round(T.CAP_HEADROOM * T.estimate_tokens(LAYER)) and seen[0]["temperature"] == 0
     assert rec["status"] == "replaced" and rec["text"] == GOOD_TEXT and rec["fallback"] is True
     assert rec["raw"] == GOOD and rec["seconds"] >= 0 and rec["block"] == "b3"
+
+
+def test_a_table_with_no_text_layer_gets_the_full_ceiling():
+    assert T.request_body(b"png", [])["max_tokens"] == T.MAX_TOKENS == T.request_body(b"png")["max_tokens"]
+    assert T.request_body(b"png", ["a", "1"])["max_tokens"] < T.MAX_TOKENS
 
 
 def test_read_one_rejection_is_a_kept_record():
