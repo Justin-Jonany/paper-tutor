@@ -1,0 +1,524 @@
+"""Tables read from pictures: the pure pieces of the table reader (no server, no threads).
+
+A queue (later) cuts every table of a paper out of the PDF as a picture (`table_jobs`, `render`), has a
+small local vision model transcribe it (`request_body`, `parse_reading`), checks every number of the
+reading against the PDF's own text layer under the crop (`check_numbers`), decides what text the table
+keeps (`decide`) and caches the outcome in SQLite (`Store`). `read_one` glues the steps for one table; the
+model call itself is injected, so nothing here needs a model.
+
+The box rules and the prompt come from a scratch trial on development papers; the numbers behind each
+threshold are in the comments next to it. Boxes are in the page's displayed frame, in PDF points, as
+blocks.json holds them (a page set sideways is already mapped back to that frame).
+"""
+import base64
+import hashlib
+import json
+import math
+import os
+import re
+import sqlite3
+import threading
+import time
+from collections import Counter
+from datetime import datetime, timezone
+from pathlib import Path
+
+import pymupdf
+
+from pdfparse import table_text   # the reading is written in the parser's own row shape
+
+DB_NAME = "tables.db"
+RULES_VERSION = 1          # bump when the box rules, the number check or decide's thresholds change
+MARGIN = 4.0               # pt added around the parser's table box (the trial's v1)
+# Trial: every crop was sent at 300 dpi; the largest table crop it read well was 3.9 Mpx (2.7k tokens of
+# context at most for one table), so a bigger crop is rendered at a lower dpi.
+DPI = 300
+MAX_PIXELS = 4_000_000
+MAX_SIDE = 4000
+# Trial: max_tokens = 300 + 12 per word of the crop's text layer, at most 6500, in 8192-token slots. One
+# table needed at most ~2.7k tokens in all, so the ceiling is 4096: a runaway stops early.
+MAX_TOKENS = 4096
+# Trial, 14 tables read: no number of a right reading was absent from the text layer. So not even one is
+# allowed. The share of the layer's numbers a reading may lose is set in decide (MAX_LOST).
+MAX_LOST = 0.10
+MAX_RAW = 20_000           # characters of a reading kept in the cache (a runaway can be 6k tokens)
+
+PROMPT = ("Transcribe the table in this image to a markdown pipe table. Output only the table. "
+          "Copy every number exactly as printed.")
+
+ID_RX = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")    # as library.ID_RX
+BLOCK_RX = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$")  # as chats.BLOCK_RX
+VERSION_RX = re.compile(r"^[0-9a-f]{16}$")
+STATUSES = ("same", "replaced", "kept", "unchecked")
+REJECTIONS = ("length", "empty", "not_a_table", "ragged")
+
+
+# ---- boxes -------------------------------------------------------------------
+def _area(r):
+    return max(0, r[2] - r[0]) * max(0, r[3] - r[1])
+
+
+def _inter(a, b):
+    return (max(a[0], b[0]), max(a[1], b[1]), min(a[2], b[2]), min(a[3], b[3]))
+
+
+def page_words(page):
+    """(x0, y0, x1, y1, text) of the text layer in the displayed frame (get_text gives the unrotated one)."""
+    out = []
+    for w in page.get_text("words"):
+        q = (pymupdf.Rect(w[:4]) * page.rotation_matrix).normalize()
+        out.append((q.x0, q.y0, q.x1, q.y1, w[4]))
+    return out
+
+
+def _snap(words, box):
+    """Grow the box to the whole words it cuts (a table box a few points narrower than its text cuts
+    letters): a word at least half inside is taken whole, then a word touching the left or right edge on
+    a line inside the box is taken whole whatever its share (trial: a right edge cut '402(i)' to '402')."""
+    x0, y0, x1, y1 = box
+    for _ in range(3):
+        grew = False
+        for w in words:
+            wa = _area(w[:4])
+            if wa > 0 and 0.5 <= _area(_inter(w[:4], (x0, y0, x1, y1))) / wa < 1.0:
+                n = (min(x0, w[0] - 1), min(y0, w[1] - 1), max(x1, w[2] + 1), max(y1, w[3] + 1))
+                if n != (x0, y0, x1, y1):
+                    x0, y0, x1, y1, grew = *n, True
+        if not grew:
+            break
+    for _ in range(3):
+        grew = False
+        for w in words:
+            h = w[3] - w[1]
+            if h <= 0:
+                continue
+            on_line = min(y1, w[3]) - max(y0, w[1]) >= 0.5 * h
+            if on_line and w[0] < x1 and w[2] > x0 and (w[0] < x0 or w[2] > x1):
+                n = (min(x0, w[0] - 1), y0, max(x1, w[2] + 1), y1)
+                if n != (x0, y0, x1, y1):
+                    x0, y0, x1, y1, grew = *n, True
+        if not grew:
+            break
+    return [x0, y0, x1, y1]
+
+
+def cut_words(words, box):
+    """The words a box cuts through (part of the word inside); the final boxes must have none."""
+    return [w[4] for w in words if _area(w[:4]) > 0 and 0.02 < _area(_inter(w[:4], box)) / _area(w[:4]) < 0.98]
+
+
+def _table_box(tb, cap):
+    """The parser's table box plus a margin, never reaching into its caption block."""
+    r = tb["bbox"]
+    out = [r[0] - MARGIN, r[1] - MARGIN, r[2] + MARGIN, r[3] + MARGIN]
+    if cap:
+        c = cap["bbox"]
+        if c[3] <= r[1] + 2:
+            out[1] = max(out[1], c[3] + 0.5)
+        elif c[1] >= r[3] - 2:
+            out[3] = min(out[3], c[1] - 0.5)
+    return out
+
+
+def _convention(blocks, by_id):
+    """+1 when the tables the parser found have their captions above, -1 below."""
+    v = 0
+    for b in blocks:
+        cap = by_id.get(b.get("caption")) if b["type"] == "table" and b.get("text") else None
+        if cap:
+            c, t = cap["bbox"], b["bbox"]
+            v += 1 if c[3] <= t[1] + 2 else -1 if c[1] >= t[3] - 2 else 0
+    return 1 if v >= 0 else -1
+
+
+def _ordinary(b):
+    return b["type"] in ("heading", "footnote", "list", "equation") or (
+        b["type"] == "paragraph" and len((b.get("text") or "").split()) >= 12)
+
+
+def _stops(b, cap):
+    """What ends the area under or over a caption: ordinary text, another caption, a figure, another table."""
+    if _ordinary(b) or b["type"] in ("caption", "figure"):
+        return True
+    return b["type"] == "table" and b.get("caption") != cap["id"] and (b.get("text") or "") != ""
+
+
+def _caption_box(blocks, cap, above, page_h):
+    """Area between a caption that has no table block and the next ordinary text in its column."""
+    c = cap["bbox"]
+    cols = [b for b in blocks if b["page"] == cap["page"] and b is not cap and _stops(b, cap)
+            and min(b["bbox"][2], c[2]) - max(b["bbox"][0], c[0]) > 0.5 * min(b["bbox"][2] - b["bbox"][0], c[2] - c[0])]
+    if above:
+        nxt = min([b["bbox"][1] for b in cols if b["bbox"][1] >= c[3] - 1] + [page_h - 40])
+        return [c[0] - MARGIN, c[3] + 0.5, c[2] + MARGIN, nxt - 1]
+    prv = max([b["bbox"][3] for b in cols if b["bbox"][3] <= c[1] + 1] + [40])
+    return [c[0] - MARGIN, prv + 1, c[2] + MARGIN, c[1] - 0.5]
+
+
+def table_jobs(pdf_path, blocks):
+    """One job per table block, plus a fallback job for each "Table N" caption the parser left without a
+    table block. `blocks` is blocks.json's dict (or just its block list). A job:
+    {block, page, box, words (text-layer words inside the box), text (the parser's rows), fallback}."""
+    blocks = blocks["blocks"] if isinstance(blocks, dict) else blocks
+    by_id = {b["id"]: b for b in blocks}
+    taken, capof = set(), {}
+    for i, b in enumerate(blocks):
+        if b["type"] != "table":
+            continue
+        cap = b.get("caption")
+        if cap not in by_id:   # unlinked: a neighbouring caption with the same label (as library.paper_from_blocks)
+            cap = next((blocks[k]["id"] for k in (i - 1, i + 1) if 0 <= k < len(blocks)
+                        and blocks[k]["type"] == "caption" and b.get("label")
+                        and blocks[k].get("label") == b["label"]), None)
+        if cap:
+            taken.add(cap)
+            capof[b["id"]] = by_id[cap]
+    above = _convention(blocks, by_id) > 0
+    jobs, cache = [], {}
+    with pymupdf.open(str(pdf_path)) as doc:
+        for b in blocks:
+            fallback = False
+            if b["type"] == "table":
+                if _area(b["bbox"]) <= 0:
+                    continue
+                box = _table_box(b, capof.get(b["id"]))
+            elif (b["type"] == "caption" and b["id"] not in taken
+                  and re.match(r"table\b", str(b.get("label") or ""), re.I)):
+                if not 1 <= b["page"] <= len(doc):
+                    continue
+                fallback = True
+                box = _caption_box(blocks, b, above, doc[b["page"] - 1].rect.height)
+                if box[3] - box[1] < 15 or box[2] - box[0] < 50:
+                    continue
+            else:
+                continue
+            if not 1 <= b["page"] <= len(doc):
+                continue
+            page = doc[b["page"] - 1]
+            if b["page"] not in cache:
+                cache[b["page"]] = page_words(page)
+            words = cache[b["page"]]
+            box = _snap(words, box)
+            box = [max(box[0], page.rect.x0), max(box[1], page.rect.y0), min(box[2], page.rect.x1), min(box[3], page.rect.y1)]
+            if box[2] <= box[0] or box[3] <= box[1]:
+                continue
+            inside = [w[4] for w in words if box[0] <= (w[0] + w[2]) / 2 <= box[2] and box[1] <= (w[1] + w[3]) / 2 <= box[3]]
+            jobs.append({"block": b["id"], "page": b["page"], "box": [round(v, 2) for v in box], "words": inside,
+                         "text": "" if fallback else b.get("text") or "", "fallback": fallback})
+    return jobs
+
+
+# ---- the picture -------------------------------------------------------------
+def _text_dir(page, rect):
+    """Dominant direction (dx, dy) of the text lines in rect, in the displayed frame; (1, 0) is upright."""
+    r = (pymupdf.Rect(*rect) * page.derotation_matrix).normalize()
+    count = {}
+    for blk in page.get_text("dict", clip=r)["blocks"]:
+        for line in blk.get("lines", []):
+            n = sum(len(s["text"]) for s in line["spans"])
+            m = page.rotation_matrix
+            v = pymupdf.Point(*line["dir"]) * m - pymupdf.Point(0, 0) * m
+            k = (round(v.x), round(v.y))
+            count[k] = count.get(k, 0) + n
+    return max(count, key=count.get) if count else (1, 0)
+
+
+def render(pdf_path, job, dpi=DPI):
+    """PNG bytes of the job's box, turned so its text runs left to right, at most MAX_PIXELS pixels."""
+    with pymupdf.open(str(pdf_path)) as doc:
+        page = doc[job["page"] - 1]
+        r = pymupdf.Rect(*job["box"]) & page.rect
+        dx, dy = _text_dir(page, r)
+        scale = dpi / 72
+        scale = min(scale, 0.99 * math.sqrt(MAX_PIXELS / max(r.width * r.height, 1)), MAX_SIDE / max(r.width, r.height, 1))
+        # text running up needs a clockwise quarter turn, down a counter-clockwise one, upside down a half
+        turn = {(0, -1): 90, (0, 1): 270, (-1, 0): 180}.get((dx, dy), 0)
+        m = pymupdf.Matrix(scale, scale).prerotate(turn)
+        return page.get_pixmap(matrix=m, clip=r, alpha=False).tobytes("png")
+
+
+# ---- the model call ----------------------------------------------------------
+def request_body(png, n_words=None):
+    """Chat-completions request for one crop. n_words (the crop's text-layer words) sizes max_tokens."""
+    cap = MAX_TOKENS if n_words is None else min(MAX_TOKENS, 300 + 12 * n_words)
+    url = "data:image/png;base64," + base64.b64encode(png).decode()
+    return {"messages": [{"role": "user", "content": [
+                {"type": "image_url", "image_url": {"url": url}},
+                {"type": "text", "text": PROMPT}]}],
+            "temperature": 0, "max_tokens": cap, "stream": False}
+
+
+_SEP = re.compile(r"^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$")
+
+
+def reading_text(reply):
+    try:
+        text = reply["choices"][0]["message"]["content"]
+    except (KeyError, IndexError, TypeError):
+        return ""
+    return text if isinstance(text, str) else ""
+
+
+def parse_reading(reply):
+    """-> (rows, None) with rows a list of cell lists (header first, separator line dropped), or
+    (None, reason) with reason one of REJECTIONS.
+    ragged: the rows must all have the modal cell count, except that at most one row in ten may be one
+    cell off (a model that drops a trailing empty cell); the trial's readings that were right were all
+    rectangular, and a shifted row ties its numbers to the wrong column names."""
+    try:
+        choice = reply["choices"][0]
+    except (KeyError, IndexError, TypeError):
+        return None, "empty"
+    if choice.get("finish_reason") == "length":
+        return None, "length"
+    text = reading_text(reply)
+    if not text.strip():
+        return None, "empty"
+    rows = []
+    for line in text.split("\n"):
+        line = line.strip()
+        if not line.startswith("|") or _SEP.match(line):
+            continue
+        cells = [re.sub(r"\s+", " ", c.replace("**", "").replace("<br>", " ")).strip() for c in line.strip("|").split("|")]
+        rows.append(cells)
+    if len(rows) < 2 or max(len(r) for r in rows) < 2:
+        return None, "not_a_table"
+    modal = Counter(len(r) for r in rows).most_common(1)[0][0]
+    off = [r for r in rows if len(r) != modal]
+    if any(abs(len(r) - modal) > 1 for r in off) or len(off) * 10 > len(rows):
+        return None, "ragged"
+    return [r + [""] * (modal - len(r)) for r in rows], None
+
+
+# ---- the number check --------------------------------------------------------
+NUMBER = re.compile(r"^[+\-]?\d+(?:[.,]\d+)*%?$")
+MARKUP = re.compile(r"\\[a-zA-Z]+|[${}^_]")
+THOUSANDS = re.compile(r"^([+\-]?\d{1,3})((?:,\d{3})+)(\.\d+)?$")
+
+
+def numbers(text):
+    """The numbers a string prints, one key each. Tolerated, because they are not different numbers:
+    a unicode minus or en dash for a hyphen, a percent sign, thousands separators, brackets and
+    parentheses around a number, footnote marks and the plus-minus sign, a range written 'a-b' (both
+    ends are numbers). Anything else, a digit more or less, is a different number."""
+    t = MARKUP.sub(" ", text.replace("\\%", "%")).translate(str.maketrans({"−": "-", "–": "-"}))
+    t = re.sub(r"[\[\]();†‡*∗⋆§¶±↑↓→←]", " ", t)
+    t = re.sub(r"(?<=\d)-(?=\d)", " ", t)       # "10.1-14.8" is two numbers
+    t = re.sub(r",(?=[+\-])", " ", t)
+    out = []
+    for w in t.split():
+        w = w.strip(",:")
+        if NUMBER.match(w):
+            w = w.rstrip("%")
+            m = THOUSANDS.match(w)
+            out.append(m.group(1) + m.group(2).replace(",", "") + (m.group(3) or "") if m else w)
+    return out
+
+
+def check_numbers(rows, words):
+    """Compare the reading's numbers with the crop's text layer.
+    {"checked": False} when the crop has no text layer (a table that is a picture); else
+    {"checked": True, "unverified": numbers of the reading found nowhere in the layer,
+     "missing": numbers of the layer (as often as printed) the reading does not have, "layer": count}."""
+    if not words:
+        return {"checked": False, "unverified": [], "missing": [], "layer": 0}
+    layer = Counter(numbers(" ".join(words)))
+    read = Counter(n for r in rows for c in r for n in numbers(c))
+    return {"checked": True,
+            "unverified": sorted(n for n in read if n not in layer),
+            "missing": sorted((layer - read).elements()),
+            "layer": sum(layer.values())}
+
+
+# ---- the decision ------------------------------------------------------------
+def to_block_text(rows):
+    """The reading as the parser writes a table block: '- Col = value; Col = value' lines, a lone value
+    row as the '[group]' of the rows after it. The parser's own function does it, header rows found
+    the same way, so nothing downstream sees a difference."""
+    return table_text([list(r) for r in rows])
+
+
+def _norm(text):
+    return [" ".join(l.split()) for l in (text or "").split("\n") if l.strip()]
+
+
+def decide(parser_block, rows, check, rejected=None):
+    """-> {"status", "text", "reason", "unverified", "missing"}; the text is what the table block keeps.
+    rows/check are None when the reading was rejected (`rejected` = its reason).
+    kept: parser text stays. replaced: reading used, every number in it is in the text layer and it loses
+    at most MAX_LOST of the layer's numbers (trial: right readings lost none; a cut crop lost its last
+    row's numbers, which this catches). same: they agree line for line. unchecked: no text layer, reading
+    used and flagged."""
+    old = (parser_block or {}).get("text") or ""
+    out = {"status": "kept", "text": old, "reason": rejected, "unverified": [], "missing": []}
+    if rows is None:
+        out["reason"] = rejected or "empty"
+        return out
+    new = to_block_text(rows)
+    if not new:
+        out["reason"] = "empty"
+        return out
+    out["unverified"], out["missing"] = check["unverified"], check["missing"]
+    if not check["checked"]:
+        same = _norm(new) == _norm(old)
+        return {**out, "status": "same" if same else "unchecked", "text": old if same else new, "reason": None if same else "no_text_layer"}
+    if check["unverified"]:
+        out["reason"] = "unverified_numbers"
+        return out
+    if check["layer"] and len(check["missing"]) / check["layer"] > MAX_LOST:
+        out["reason"] = "lost_numbers"
+        return out
+    if _norm(new) == _norm(old):
+        return {**out, "status": "same", "reason": None}
+    return {**out, "status": "replaced", "text": new, "reason": None}
+
+
+def read_one(job, png, post):
+    """One table: ask, parse, check, decide. post(body) -> reply json; its exceptions propagate (the queue
+    decides about retries) and nothing is recorded. Returns the record the Store keeps."""
+    t = time.monotonic()
+    reply = post(request_body(png, len(job["words"])))
+    seconds = round(time.monotonic() - t, 1)
+    rows, rejected = parse_reading(reply)
+    check = check_numbers(rows, job["words"]) if rows else None
+    d = decide({"text": job["text"]}, rows, check, rejected)
+    return {**d, "block": job["block"], "raw": reading_text(reply)[:MAX_RAW], "fallback": job["fallback"], "seconds": seconds}
+
+
+# ---- the cache ---------------------------------------------------------------
+def reader_version(model_identity):
+    """Short id of everything a stored reading depends on: prompt, rules, and the model."""
+    h = hashlib.sha256()
+    for part in (PROMPT, str(RULES_VERSION), str(model_identity)):
+        h.update(part.encode() + b"\0")
+    return h.hexdigest()[:16]
+
+
+def _v1(db):
+    db.execute("""CREATE TABLE readings (
+        paper TEXT NOT NULL,
+        block TEXT NOT NULL,
+        version TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('same', 'replaced', 'kept', 'unchecked')),
+        text TEXT NOT NULL,
+        raw TEXT NOT NULL,
+        reason TEXT,
+        unverified TEXT NOT NULL DEFAULT '[]',
+        missing TEXT NOT NULL DEFAULT '[]',
+        fallback INTEGER NOT NULL DEFAULT 0,
+        seconds REAL NOT NULL DEFAULT 0,
+        created TEXT NOT NULL,
+        PRIMARY KEY (paper, block, version)
+    )""")
+
+
+MIGRATIONS = [_v1]
+
+
+def _ids(pid, blocks=(), version=None):
+    if not isinstance(pid, str) or not ID_RX.fullmatch(pid) or ".." in pid:
+        raise ValueError("bad paper id")
+    if any(not isinstance(b, str) or not BLOCK_RX.fullmatch(b) for b in blocks):
+        raise ValueError("bad block id")
+    if version is not None and not (isinstance(version, str) and VERSION_RX.fullmatch(version)):
+        raise ValueError("bad reader version")
+
+
+class Store:
+    """Readings of tables, one row per (paper, block, reader version). Only a cache: a file that cannot be
+    read, or was written by a newer version, is moved aside (tables.db.corrupt) and started again."""
+
+    def __init__(self, path):
+        self.path = Path(path)
+        self.recovered = None
+        self._lock = threading.RLock()
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            self.db = self._open()
+        except sqlite3.DatabaseError as e:
+            if not self.path.exists():
+                raise
+            self.recovered = str(e)
+            self._move_aside()
+            self.db = self._open()
+
+    def _open(self):
+        fd = os.open(self.path, os.O_RDWR | os.O_CREAT, 0o600)   # never readable by others, not even briefly
+        os.close(fd)
+        os.chmod(self.path, 0o600)
+        db = sqlite3.connect(str(self.path), isolation_level=None, check_same_thread=False, timeout=10)
+        try:
+            db.row_factory = sqlite3.Row
+            have = db.execute("PRAGMA user_version").fetchone()[0]
+            if have > len(MIGRATIONS):
+                raise sqlite3.DatabaseError("file written by a newer version")
+            if db.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+                raise sqlite3.DatabaseError("the database failed its integrity check")
+            db.execute("PRAGMA journal_mode = WAL")
+            for step in range(have, len(MIGRATIONS)):
+                db.execute("BEGIN IMMEDIATE")
+                try:
+                    MIGRATIONS[step](db)
+                    db.execute(f"PRAGMA user_version = {step + 1}")
+                except BaseException:
+                    db.execute("ROLLBACK")
+                    raise
+                db.execute("COMMIT")
+        except BaseException:
+            db.close()
+            raise
+        return db
+
+    def _move_aside(self):
+        os.replace(self.path, self.path.with_name(self.path.name + ".corrupt"))   # one copy; a cache is rebuilt
+        for suffix in ("-wal", "-shm"):
+            side = self.path.with_name(self.path.name + suffix)
+            if side.exists():
+                side.unlink()
+
+    def close(self):
+        with self._lock:
+            self.db.close()
+
+    def put(self, pid, version, record):
+        """Store the record read_one returned (replaces the same paper, block and version)."""
+        _ids(pid, [record["block"]], version)
+        with self._lock:
+            self.db.execute(
+                "INSERT OR REPLACE INTO readings (paper, block, version, status, text, raw, reason, unverified, missing,"
+                " fallback, seconds, created) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (pid, record["block"], version, record["status"], record["text"], record.get("raw") or "",
+                 record.get("reason"), json.dumps(record.get("unverified") or []), json.dumps(record.get("missing") or []),
+                 1 if record.get("fallback") else 0, float(record.get("seconds") or 0),
+                 datetime.now(timezone.utc).isoformat(timespec="seconds")))
+
+    def get(self, pid, version):
+        """{block id: record} for a paper."""
+        _ids(pid, (), version)
+        with self._lock:
+            rows = self.db.execute("SELECT * FROM readings WHERE paper = ? AND version = ?", (pid, version)).fetchall()
+        return {r["block"]: {"block": r["block"], "status": r["status"], "text": r["text"], "raw": r["raw"],
+                             "reason": r["reason"], "unverified": json.loads(r["unverified"]),
+                             "missing": json.loads(r["missing"]), "fallback": bool(r["fallback"]),
+                             "seconds": r["seconds"], "created": r["created"]} for r in rows}
+
+    def pending(self, pid, block_ids, version):
+        """The block ids (in order) that have no reading yet for this reader version."""
+        block_ids = list(block_ids)
+        _ids(pid, block_ids, version)
+        with self._lock:
+            done = {r[0] for r in self.db.execute("SELECT block FROM readings WHERE paper = ? AND version = ?", (pid, version))}
+        return [b for b in block_ids if b not in done]
+
+    def delete_paper(self, pid):
+        _ids(pid)
+        with self._lock:
+            self.db.execute("DELETE FROM readings WHERE paper = ?", (pid,))
+
+    def counts(self, pid, version):
+        """{status: number of tables}, every status present."""
+        _ids(pid, (), version)
+        with self._lock:
+            got = dict(self.db.execute("SELECT status, count(*) FROM readings WHERE paper = ? AND version = ? GROUP BY status",
+                                       (pid, version)).fetchall())
+        return {s: got.get(s, 0) for s in STATUSES}
