@@ -13,6 +13,10 @@ With `--slot-save-path DIR` it serves the slot save and restore calls, writing o
 holding "save" and/or "restore" makes those calls fail, and $STAND_IN_BUILD is the build it reports in /props.
 $STAND_IN_ANSWER_HOLD=N makes every answer stop after N words and wait (at most 60 s) until <model>.release exists,
 so a test decides when an answer ends instead of racing a clock.
+A request with a picture is a table reading (see fake_engine.TableReply): <model>.table.json, read at each request, is
+{"text": ..., "finish": "stop"|"length", "status": 200, "hold": false}; with "hold" the answer waits for
+<model>.table_release (or for the client to go away); <model>.tables.log gets one line per request: start, done, cut
+or error.
 """
 import json
 import os
@@ -23,7 +27,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from fake_engine import FakeEngine  # noqa: E402
+from fake_engine import FakeEngine, TableReply  # noqa: E402
 
 args = sys.argv[1:]
 port = int(args[args.index("--port") + 1])
@@ -49,6 +53,28 @@ if "--slot-save-path" in args:
     e.slot_fault = lambda action: f"{action} failed (simulated: no space left on device)" \
         if fail_file.exists() and action in fail_file.read_text().split() else None
 e.build_info = os.environ.get("STAND_IN_BUILD")
+e.table_log_file = str(ctl / f"{model}.tables.log")
+
+
+class _TableRelease:
+    def wait(self, timeout):
+        if (ctl / f"{model}.table_release").exists():
+            return True
+        time.sleep(timeout)
+        return False
+
+
+DEFAULT_TABLE = e.table_default.text
+
+
+def scripted_table(body):
+    f = ctl / f"{model}.table.json"
+    spec = json.loads(f.read_text()) if f.exists() else {}
+    return TableReply(text=spec.get("text", DEFAULT_TABLE), finish=spec.get("finish", "stop"),
+                      status=spec.get("status", 200), gate=_TableRelease() if spec.get("hold") else None)
+
+
+e.table_default = scripted_table
 e.default_text = f"Answer from {model}. " + "More words follow in this answer. " * 12
 e.default_delay = float(os.environ.get("STAND_IN_ANSWER_DELAY") or 0)
 hold = os.environ.get("STAND_IN_ANSWER_HOLD")

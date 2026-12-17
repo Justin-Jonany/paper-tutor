@@ -511,6 +511,14 @@ class Store:
             done = {r[0] for r in self.db.execute("SELECT block FROM readings WHERE paper = ? AND version = ?", (pid, version))}
         return [b for b in block_ids if b not in done]
 
+    def kept_reasons(self, pid, version):
+        """{reason: number of tables} of the readings whose table kept the parser's text."""
+        _ids(pid, (), version)
+        with self._lock:
+            rows = self.db.execute("SELECT reason, count(*) FROM readings WHERE paper = ? AND version = ? AND status = 'kept' "
+                                   "GROUP BY reason", (pid, version)).fetchall()
+        return {r[0] or "unknown": r[1] for r in rows}
+
     def delete_paper(self, pid):
         _ids(pid)
         with self._lock:

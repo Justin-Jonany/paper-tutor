@@ -758,3 +758,21 @@ def test_a_port_taken_by_another_program_at_app_start_fails_the_model_and_kills_
     t.proc.send_signal(signal.SIGTERM)
     t.proc.wait(timeout=30)
     assert alive(other)
+
+
+# ---- files_identity: what a table reading depends on, whichever model is loaded -------------------
+def test_files_identity_names_the_models_files_and_nothing_that_changes_per_launch(make, rig):
+    m = make()
+    first = m.files_identity("9b")
+    assert [f[0].rsplit("/", 1)[1] for f in first["files"]] == [F9, V9] and first["model"] == "9b"
+    m.select("9b")
+    wait_loaded(m, "9b")
+    assert m.files_identity("9b") == first          # loading it changes nothing
+    m.select("27b")
+    wait_loaded(m, "27b")
+    assert m.files_identity("9b") == first          # nor does another model being the loaded one
+    assert m.files_identity("nope") is None
+    (rig.cache / V9).write_bytes((rig.cache / V9).read_bytes() + b"\0")
+    assert m.files_identity("9b") != first          # a changed vision file is another reader
+    (rig.cache / F9).unlink()
+    assert m.files_identity("9b") is None

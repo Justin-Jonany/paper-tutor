@@ -558,3 +558,12 @@ def test_a_file_from_a_newer_version_is_moved_aside(tmp_path):
 def test_a_status_the_table_does_not_know_is_refused(store):
     with pytest.raises(sqlite3.IntegrityError):
         store.put(PID, T.reader_version("m"), record("b3", "great"))
+
+
+def test_kept_reasons_counts_only_the_kept_tables(store):
+    store.put(PID, "0123456789abcdef", record("b1", "kept", reason="length"))
+    store.put(PID, "0123456789abcdef", record("b2", "kept", reason="length"))
+    store.put(PID, "0123456789abcdef", record("b3", "kept", reason=None))
+    store.put(PID, "0123456789abcdef", record("b4", "replaced"))
+    assert store.kept_reasons(PID, "0123456789abcdef") == {"length": 2, "unknown": 1}
+    assert store.kept_reasons(PID, "fedcba9876543210") == {}

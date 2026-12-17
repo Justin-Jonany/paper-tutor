@@ -1,0 +1,335 @@
+"""The table-reading queue: every table of every ready paper is read from a picture by the small model, in the
+background, and only while nobody is using the model.
+
+One worker thread. Each table is one request to the engine, made while holding the app's question lock (`gate`):
+the engine has one slot, and a table request replaces what it holds, so a table and an answer can never overlap.
+The lock is taken without waiting, and only when no question has come for `idle` seconds, the model loaded is the
+reading model with pictures on, and no switch is under way. A question or a model switch calls `yield_now()` before
+it takes the lock: the queue then closes its connection to the engine (llama-server stops computing for a client
+that went away), stores nothing for that table, lets go of the lock and puts the table back in line. Chat always wins,
+and a table of 15 to 150 s on the real model is never waited for.
+
+Readings are cached by `tableread.Store`. The paper's text changes once, when its last table has a record: the queue
+then tells the library (`mark_tables`), which applies the readings from then on. Until that, the model sees the
+parser's text for every table, because each change of the text costs the model a full re-read of the paper.
+
+Nothing here loads, switches or stops a model. Standard library only (tableread brings PyMuPDF).
+"""
+import http.client
+import json
+import socket
+import sys
+import threading
+import time
+from urllib.parse import urlparse
+
+import tableread
+
+IDLE = 10.0           # seconds without a question before a table may be read
+RETRY_PAUSE = 15.0    # seconds before a table whose reading failed (engine down, error answer) is tried again
+MAX_FAILURES = 3      # real failures of one table before it keeps the parser's text, so the paper can finish
+POLL = 0.5            # seconds between looks when there is nothing to do
+YIELD_WAIT = 10.0     # the longest a question waits for the queue to let go of the lock
+HTTP_TIMEOUT = 600    # seconds the engine may stay silent: a table took up to 150 s on the 9B
+
+# What a kept table's reason says, in words a reader of the context panel understands.
+KEPT_WHY = {"unverified_numbers": "a number did not match the PDF", "lost_numbers": "numbers were missing from the reading",
+            "length": "the reading ran too long", "empty": "the reading was empty", "not_a_table": "the reading was not a table",
+            "ragged": "the reading was not a clean table", "reader_failed": "the reader failed",
+            "render_failed": "the picture could not be made", "unknown": "no reason was kept"}
+
+
+class Aborted(Exception):
+    """The request was cut off on purpose (a question, a switch or the app stopping): not an error."""
+
+
+class ReadError(Exception):
+    """The engine answered, but not with a reading."""
+
+
+def post_chat(url, body, stop, timeout=HTTP_TIMEOUT):
+    """POST the request to the engine's chat endpoint and return its JSON answer. The call runs in a helper thread
+    while this one looks at `stop()` every 0.1 s: when it turns true the socket is shut down, which ends the
+    request at once (the engine sees the client go away) and raises Aborted."""
+    u = urlparse(url)
+    conn = http.client.HTTPConnection(u.hostname, u.port or 80, timeout=timeout)
+    box, done = {}, threading.Event()
+
+    def work():
+        try:
+            conn.request("POST", "/v1/chat/completions", json.dumps(body), {"Content-Type": "application/json"})
+            r = conn.getresponse()
+            box["status"], box["data"] = r.status, r.read()
+        except BaseException as e:   # reported to the caller below, whatever it is
+            box["error"] = e
+        finally:
+            done.set()
+
+    threading.Thread(target=work, daemon=True, name="table-post").start()
+    try:
+        while not done.wait(0.1):
+            if stop():
+                end = time.monotonic() + 5
+                while not done.is_set() and time.monotonic() < end:   # the socket may not exist yet: keep trying
+                    try:
+                        if conn.sock is not None:
+                            conn.sock.shutdown(socket.SHUT_RDWR)
+                    except OSError:
+                        pass
+                    done.wait(0.05)
+                raise Aborted()
+    finally:
+        conn.close()
+    if "error" in box:
+        raise box["error"]
+    if box["status"] != 200:
+        raise ReadError(f"HTTP {box['status']}: {box['data'][:200].decode('utf-8', 'replace')}")
+    try:
+        return json.loads(box["data"])
+    except ValueError as e:
+        raise ReadError(f"the engine's answer was not JSON: {e}") from None
+
+
+def one_line(e):
+    return " ".join(f"{type(e).__name__}: {e}".split())[:200]
+
+
+class TableQueue:
+    def __init__(self, *, library, store, gate, engine_url, engine_state, identity, forget=None, idle=IDLE,
+                 retry_pause=RETRY_PAUSE, post=None):
+        """`library`: library.Library (ready papers, their files, mark_tables). `store`: tableread.Store. `gate`:
+        the question lock. `engine_url()`: where the engine is. `engine_state()` -> (ok, why): whether the reading
+        model is loaded with pictures on and no switch is under way, and if not, why in plain words. `identity()`:
+        what the READING model's files are (see tableread.reader_version), None when they cannot be read; it
+        names no launch, so it is known while another model is loaded. `forget()`: called under the lock before a
+        table is sent, to say the slot no longer holds the paper (papercache.PaperCache.forget). `post(body, stop)`
+        replaces the engine call (tests)."""
+        self.lib, self.store, self.gate = library, store, gate
+        self._url, self._engine_state, self._identity, self._forget = engine_url, engine_state, identity, forget
+        self.idle, self.retry_pause = idle, retry_pause
+        self._post = post or (lambda body, stop: post_chat(self._url(), body, stop))
+        self._cond = threading.Condition()
+        self._last_activity = float("-inf")   # when a question or a switch last asked the queue to give way
+        self._holding = False                 # the worker holds the question lock for a table
+        self._stop = threading.Event()
+        self._wake = threading.Event()
+        self._thread = None
+        self._mutex = threading.Lock()        # a record is stored, or a paper's rows deleted, never both at once
+        self._plans = {}                      # paper id -> {"key": (sha, blocks mtime), "jobs": [...]}
+        self._failures = {}                   # (paper, block) -> real failures so far
+        self._version = None
+        self._why = ""                        # why the worker is not reading right now ("" while it is busy)
+        self._working = None                  # the paper whose tables are being read, between tables too
+        self._pause_until = 0.0
+        self._problem = ""
+
+    # ---- lifecycle ---------------------------------------------------------------
+    def start(self):
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._run, name="table-queue", daemon=True)
+        self._thread.start()
+
+    def stop(self):
+        """End the worker: a request in flight is cut off (it comes back as an abort), so this returns quickly."""
+        self._stop.set()
+        self._wake.set()
+        t, self._thread = self._thread, None
+        if t is not None:
+            t.join(30)
+
+    # ---- giving way ----------------------------------------------------------------
+    def yield_now(self, timeout=YIELD_WAIT):
+        """Called before taking the question lock (a question, a switch, a delete): the queue cuts off a table in
+        flight and holds nothing back for `idle` seconds. Returns once the queue no longer holds the lock (False
+        if it still does after `timeout`)."""
+        end = time.monotonic() + timeout
+        with self._cond:
+            self._last_activity = time.monotonic()
+            while self._holding and time.monotonic() < end:
+                self._cond.wait(max(0.01, end - time.monotonic()))
+            return not self._holding
+
+    # ---- what the page shows -----------------------------------------------------------
+    def paper_state(self, pid):
+        """The `tables` object of a ready paper (None for a paper that is not ready or unknown): counts and a
+        plain-words reason, never table text."""
+        plan = self._plans.get(pid)
+        version = self._version
+        empty = {"done": 0, "total": 0, "replaced": 0, "same": 0, "kept": 0, "unchecked": 0, "kept_why": []}
+        if plan is None:
+            m = self.lib.get(pid)
+            if not m or m.get("state") != "ready":
+                return None
+            return {**empty, "state": "waiting", "total": None, "why": "counting the tables"}
+        ids = [j["block"] for j in plan["jobs"]]
+        if not ids:
+            return {**empty, "state": "none", "why": ""}
+        if version is None:
+            return {**empty, "state": "off", "total": len(ids), "why": "the reading model's files cannot be read"}
+        try:
+            pending = len(self.store.pending(pid, ids, version))
+            counts = self.store.counts(pid, version)
+            reasons = self.store.kept_reasons(pid, version)
+        except Exception as e:   # a cache that cannot be read must not break the library list
+            return {**empty, "state": "off", "total": len(ids), "why": f"the table cache cannot be read ({one_line(e)})"}
+        out = {**empty, **{k: counts[k] for k in tableread.STATUSES}, "done": len(ids) - pending, "total": len(ids),
+               "kept_why": sorted({KEPT_WHY.get(r, KEPT_WHY["unknown"]) for r in reasons})}
+        if not pending:
+            return {**out, "state": "done", "why": ""}
+        if self._working == pid and not self._why:
+            return {**out, "state": "reading", "why": ""}
+        why = self._why or (f"waiting for the tables of an earlier paper" if self._working else "waiting to start")
+        return {**out, "state": "waiting", "why": why}
+
+    # ---- the worker ---------------------------------------------------------------------
+    def _run(self):
+        while not self._stop.is_set():
+            worked = False
+            try:
+                worked = self._step()
+            except Exception as e:   # whatever happens, the queue keeps going and no question is ever failed by it
+                self._why = f"the table reader hit an error ({one_line(e)}); trying again"
+                print(f"[tables] {one_line(e)}", file=sys.stderr, flush=True)
+            if not worked:
+                self._working = None
+                self._wake.wait(POLL)
+                self._wake.clear()
+
+    def _papers(self):
+        return [m for m in self.lib.list_papers() if m.get("state") == "ready"]
+
+    def _jobs(self, m):
+        """The paper's table jobs, planned once per (PDF, blocks.json). A PDF that cannot be planned has none."""
+        pid = m["id"]
+        bp, pdf = self.lib.blocks_path(pid), self.lib.pdf_path(pid)
+        if bp is None or pdf is None:
+            return []
+        try:
+            key = (m.get("sha256"), bp.stat().st_mtime_ns)
+        except OSError:
+            return []
+        plan = self._plans.get(pid)
+        if plan is None or plan["key"] != key:
+            try:
+                jobs = [j for j in tableread.table_jobs(pdf, json.loads(bp.read_text(encoding="utf-8")))
+                        if tableread.BLOCK_RX.fullmatch(j["block"])]
+            except Exception as e:
+                print(f"[tables] {pid}: could not plan its tables: {one_line(e)}", file=sys.stderr, flush=True)
+                jobs = []
+            plan = self._plans[pid] = {"key": key, "jobs": jobs}
+        return plan["jobs"]
+
+    def _step(self):
+        """One look at the whole library; reads at most one table. True when it did something (look again at once)."""
+        ident = self._identity()
+        version = tableread.reader_version(ident) if ident is not None else None
+        self._version = version
+        papers = self._papers()
+        for gone in set(self._plans) - {m["id"] for m in papers}:
+            self._plans.pop(gone, None)
+        todo = None
+        for m in papers:
+            jobs = self._jobs(m)
+            if not jobs or version is None:
+                continue
+            pending = set(self.store.pending(m["id"], [j["block"] for j in jobs], version))
+            if not pending:
+                if m.get("tables_version") != version:   # a stop between the last record and the mark, or a new reader
+                    self.lib.mark_tables(m["id"], version)
+                continue
+            if todo is None:
+                todo = (m, next(j for j in jobs if j["block"] in pending))
+        if todo is None:
+            self._why = ""
+            return False
+        ok, why = self._engine_state()
+        if not ok:
+            self._why = why
+            return False
+        now = time.monotonic()
+        if now < self._pause_until:
+            self._why = self._problem or "waiting before trying again"
+            return False
+        if now - self._last_activity < self.idle:
+            self._why = "waiting until questions have paused"
+            return False
+        return self._read(*todo, version, now)
+
+    def _read(self, m, job, version, decided):
+        pid = m["id"]
+        self._working = pid
+        try:
+            png = tableread.render(self.lib.pdf_path(pid), job)
+        except Exception as e:
+            print(f"[tables] {pid}/{job['block']}: could not make the picture: {one_line(e)}", file=sys.stderr, flush=True)
+            self._keep(m, job, version, "render_failed")
+            self._why = ""
+            return True
+        if not self.gate.acquire(blocking=False):
+            self._why = "an answer is being written"
+            return False
+        with self._cond:
+            if self._last_activity >= decided:   # a question came while the picture was made
+                self.gate.release()
+                self._why = "waiting until questions have paused"
+                return False
+            self._holding = True
+        try:
+            self._why = ""
+            if self._forget:
+                self._forget()   # the slot is about to hold a picture, not the paper
+            stop = lambda: self._stop.is_set() or self._last_activity >= decided   # noqa: E731
+            try:
+                rec = tableread.read_one(job, png, lambda body: self._post(body, stop))
+            except Aborted:
+                return True   # not a failure and not counted: the table stays first in line
+            except Exception as e:
+                self._failed(m, job, version, e)
+                return True
+            self._store(m, job, version, rec)
+            self._problem = ""
+            return True
+        finally:
+            self.gate.release()   # before the waiter is told, or its non-blocking take would still find it held
+            with self._cond:
+                self._holding = False
+                self._cond.notify_all()
+
+    def _failed(self, m, job, version, error):
+        key = (m["id"], job["block"])
+        self._failures[key] = n = self._failures.get(key, 0) + 1
+        print(f"[tables] {m['id']}/{job['block']}: reading failed ({n} of {MAX_FAILURES}): {one_line(error)}",
+              file=sys.stderr, flush=True)
+        if n >= MAX_FAILURES:
+            self._problem = ""
+            self._keep(m, job, version, "reader_failed")
+        else:
+            self._problem = f"the picture reader failed ({one_line(error)}); trying again"
+            self._pause_until = time.monotonic() + self.retry_pause
+
+    def _keep(self, m, job, version, reason):
+        """The parser's text stays for this table, and the paper can finish."""
+        self._store(m, job, version, {"block": job["block"], "status": "kept", "text": job["text"], "raw": "", "reason": reason,
+                                      "unverified": [], "missing": [], "fallback": job["fallback"], "seconds": 0})
+
+    def _store(self, m, job, version, rec):
+        """Keep a record, unless the paper was deleted (or replaced) while its table was being read. When this was
+        the paper's last table, tell the library to apply the readings."""
+        pid = m["id"]
+        with self._mutex:
+            cur = self.lib.get(pid)
+            if cur is None or cur.get("sha256") != m.get("sha256") or cur.get("state") != "ready":
+                return
+            self.store.put(pid, version, rec)
+            self._failures.pop((pid, job["block"]), None)
+            plan = self._plans.get(pid)
+            if plan and not self.store.pending(pid, [j["block"] for j in plan["jobs"]], version):
+                self.lib.mark_tables(pid, version)
+
+    def discard(self, pid):
+        """The paper was deleted: its readings go, and one that comes back late from the engine is dropped."""
+        with self._mutex:
+            self.store.delete_paper(pid)
+            self._plans.pop(pid, None)
+            for k in [k for k in self._failures if k[0] == pid]:
+                del self._failures[k]

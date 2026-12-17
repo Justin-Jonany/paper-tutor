@@ -2,6 +2,12 @@
 GET /health, GET /props, GET /v1/models, POST /tokenize, POST /detokenize and a streaming
 POST /v1/chat/completions. Tests queue Turns; each chat request consumes one.
 
+A chat request that carries an image is a table reading (tableread.py): it is answered, not streamed, from `tables`
+(a queue of TableReply, or callables taking the request body) or else `table_default`. A reply with a `gate` is held
+until the test sets it, and a client that goes away meanwhile is noticed (as llama-server does, which then stops
+computing); `table_log` has one ("start" | "done" | "cut" | "error") entry per request, and `table_log_file` gets
+the same words, a line each.
+
 The tokenizer is one token per word or punctuation mark and round-trips
 exactly, so token budgets can be reasoned about without a real model.
 
@@ -12,6 +18,8 @@ prompt's leading tokens it already held as `timings.cache_n`, and with `slot_dir
 """
 import json
 import re
+import select
+import socket
 import threading
 import time
 import urllib.parse
@@ -38,6 +46,14 @@ class Turn:
     raw: bytes = None                                # send these bytes as the whole stream instead
     pause_after: int = None                          # hold the stream after this many deltas ...
     gate: threading.Event = None                     # ... until the test sets this
+
+
+@dataclass
+class TableReply:
+    text: str = ""                   # the model's markdown
+    finish: str = "stop"             # "length": a runaway the engine cut at max_tokens
+    status: int = 200                # anything else is an error body
+    gate: threading.Event = None     # hold the answer until this is set (or the client goes away)
 
 
 def say(text, **kw):
@@ -81,6 +97,9 @@ class FakeEngine:
             self.slot_log = None                          # a file that gets one JSON line per slot call
             self.active_chats = 0                         # chat requests being answered right now
             self.build_info = None                        # what /props reports as the program's build, if anything
+            self.tables = []                              # TableReply (or callables of the request body) for the next table readings
+            self.table_default = TableReply(text="| Item | Value |\n| --- | --- |\n| Item A | 1 |")
+            self.table_log, self.table_log_file = [], None
 
     def script(self, *turns):
         with self._lock:
@@ -229,8 +248,48 @@ class _Handler(BaseHTTPRequestHandler):
         return self._json(200, {"id_slot": 0, "filename": name, "n_restored": len(tokens),
                                 "n_read": path.stat().st_size, "timings": {"restore_ms": 1.0}})
 
+    def _gone(self):
+        """True when the client has closed its end. The request body is already read, so anything readable on the
+        socket is the end of the stream."""
+        try:
+            if not select.select([self.connection], [], [], 0)[0]:
+                return False
+            return self.connection.recv(1, socket.MSG_PEEK) == b""
+        except OSError:
+            return True
+
+    def _table(self, body):
+        e = self.engine
+
+        def log(what):
+            e.table_log.append(what)
+            if e.table_log_file:
+                with open(e.table_log_file, "a") as f:
+                    f.write(what + "\n")
+        with e._lock:
+            reply = e.tables.pop(0) if e.tables else e.table_default
+        if callable(reply):
+            reply = reply(body)
+        log("start")
+        e.slot_tokens = ["<table>"]   # the picture replaced what the one slot held
+        if reply.gate is not None:
+            end = time.monotonic() + 60
+            while time.monotonic() < end and not reply.gate.wait(0.02):
+                if self._gone():
+                    return log("cut")
+        if reply.status != 200:
+            log("error")
+            return self._json(reply.status, {"error": reply.text or "scripted failure"})
+        log("done")
+        self._json(200, {"object": "chat.completion", "choices": [
+            {"index": 0, "message": {"role": "assistant", "content": reply.text}, "finish_reason": reply.finish}],
+            "usage": {"prompt_tokens": 300, "completion_tokens": e.count(reply.text)}})
+
     def _chat(self, body):
         e = self.engine
+        if any(isinstance(m.get("content"), list) and any(p.get("type") == "image_url" for p in m["content"])
+               for m in body.get("messages", [])):
+            return self._table(body)
         with e._lock:
             turn = e.queue.pop(0) if e.queue else Turn(text=e.default_text, delay=e.default_delay,
                                          pause_after=e.default_pause_after, gate=e.default_gate)

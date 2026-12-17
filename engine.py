@@ -317,6 +317,27 @@ class ModelManager:
         with self._lock:
             return {**self._ident, "start": self._starts} if self._loaded and self._ident else None
 
+    def files_identity(self, mid):
+        """What a reading made by model `mid` depends on, loaded or not: its main file and its vision file as
+        [path, size, mtime], and nothing that changes per launch (flags, build, launch count). None for an unknown
+        model or a main file that cannot be read."""
+        m = self.registry.get(mid)
+        if m is None:
+            return None
+        out = []
+        for key in ("file", "vision"):
+            if not m.get(key):
+                continue
+            p = self._path(m, key)
+            try:
+                st = p.stat()
+                out.append([str(p), st.st_size, st.st_mtime_ns])
+            except OSError:
+                if key == "file":
+                    return None
+                out.append([str(p), None, None])
+        return {"model": mid, "files": out}
+
     def check_ready(self):
         """Raise NoModel, with what to do about it, unless a model is loaded and running."""
         self._reap()
