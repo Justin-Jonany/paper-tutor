@@ -514,6 +514,27 @@ def test_a_reading_made_for_another_parse_is_read_again_and_the_paper_is_applied
     assert engine.table_log[:2] == ["start", "done"] and rig.records("p")[tables[0]]["jobhash"] == rig.hash("p", tables[0])
 
 
+def test_a_paper_whose_readings_go_stale_tells_the_applied_hook_so_the_open_paper_is_read_again(rig, engine):
+    data, tables = rig.paper("p", 1)
+    engine.tables = [right(0)]
+    told = []
+    rig.start(applied=told.append)
+    assert wait_for(lambda: rig.marked("p") and told == ["p"], LONG)
+    rig.queue.stop()
+    bp = rig.lib.blocks_path("p")
+    doc = json.loads(bp.read_text(encoding="utf-8"))
+    block = next(b for b in doc["blocks"] if b["id"] == tables[0])
+    block["text"] += "\n- Item = Item Z; Group 1 = 1.5"
+    bp.write_text(json.dumps(doc), encoding="utf-8")
+    held = threading.Event()
+    engine.tables = [TableReply(text=markdown(rows_of(0)), gate=held)]
+    rig.start(applied=told.append)
+    assert wait_for(lambda: rig.queue._holding, LONG)
+    assert not rig.marked("p") and told == ["p", "p"]   # the paper's text went back to the parser's: the model's read of it is stale
+    held.set()
+    assert wait_for(lambda: rig.marked("p") and told == ["p", "p", "p"], LONG)
+
+
 # ---- what the page is told never carries an exception's own words -------------------------------
 def test_a_failing_post_with_a_path_in_its_message_shows_a_fixed_phrase_and_logs_the_detail(rig, engine, capsys):
     rig.paper("p", 1)

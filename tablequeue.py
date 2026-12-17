@@ -406,7 +406,7 @@ class TableQueue:
             pending = set(self.store.pending(m["id"], [j["block"] for j in jobs], version, {j["block"]: j["hash"] for j in jobs}))
             if pending and m.get("tables_version") == version:
                 # a reading went stale (the paper was parsed again): readings apply all together or not at all
-                self.lib.mark_tables(m["id"], None)
+                self._mark(m["id"], None)
             if not pending:
                 if m.get("tables_version") != version:   # a stop between the last record and the mark, or a new reader
                     self._mark(m["id"], version)
