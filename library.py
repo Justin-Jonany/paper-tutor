@@ -31,6 +31,7 @@ import os
 import re
 import select
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -115,8 +116,11 @@ def read_json(path):
 
 
 class Library:
-    def __init__(self, root, parallel=None):
+    def __init__(self, root, parallel=None, tables=None):
+        """`tables` is a tableread.Store (anything with get(pid, version)): the readings of a paper's tables that
+        load_paper applies once the paper's meta.json says all of them are done (`tables_version`)."""
         self.root = Path(root)
+        self.tables = tables
         # Parsing is one core per child, so half the cores leaves the machine usable for the reader.
         self.parallel = max(1, int(parallel)) if parallel else min(4, max(1, (os.cpu_count() or 2) // 2))
         self._lock = threading.RLock()
@@ -161,12 +165,13 @@ class Library:
         return sorted(metas, key=lambda m: (m.get("added", ""), m.get("id", "")))
 
     def ready_signature(self):
-        """What the search index depends on: each ready paper and when its blocks.json last changed."""
+        """What the search index depends on: each ready paper, when its blocks.json last changed and which table
+        readings are applied to it (a paper whose tables have all been read is a different text)."""
         sig = []
         for m in self.list_papers():
             if m.get("state") == "ready":
                 try:
-                    sig.append((m["id"], (self.root / m["id"] / "blocks.json").stat().st_mtime))
+                    sig.append((m["id"], ((self.root / m["id"] / "blocks.json").stat().st_mtime, m.get("tables_version"))))
                 except OSError:
                     pass
         return tuple(sig)
@@ -196,18 +201,38 @@ class Library:
         path = self.blocks_path(pid)
         if path is None:
             return None
+        meta = self.get(pid)
+        version = (meta or {}).get("tables_version")
         try:
-            mtime = path.stat().st_mtime
+            key = (path.stat().st_mtime, version)
             hit = self._cache.get(pid)
-            if not hit or hit[0] != mtime:
-                hit = (mtime, paper_from_blocks(json.loads(path.read_text(encoding="utf-8")), pid))
+            if not hit or hit[0] != key:
+                hit = (key, paper_from_blocks(json.loads(path.read_text(encoding="utf-8")), pid,
+                                              self._readings(pid, version)))
                 self._cache[pid] = hit
         except (OSError, ValueError):
             return None
-        meta = self.get(pid)
         if meta and meta.get("title_custom") and meta.get("title"):   # the reader's title, not the parser's
             return {**hit[1], "title": meta["title"]}
         return hit[1]
+
+    def _readings(self, pid, version):
+        """{block id: text} of the table readings to apply: those the picture reading corrected (`replaced`) or
+        could not check (`unchecked`). `same` and `kept` leave the parser's text alone. Nothing when no reading
+        was applied to this paper or the cache cannot be read: the parser's text is always a valid paper."""
+        if not version or self.tables is None:
+            return {}
+        try:
+            recs = self.tables.get(pid, version)
+        except (ValueError, sqlite3.Error):
+            return {}
+        return {b: r["text"] for b, r in recs.items() if r["status"] in ("replaced", "unchecked") and r["text"].strip()}
+
+    def mark_tables(self, pid, version):
+        """Say that every table of this paper has a reading for this reader version, so load_paper applies them
+        (once, all together: each change of the paper's text costs the model a full re-read of it). Returns False
+        when the paper is gone."""
+        return self._update(pid, tables_version=version) is not None
 
     def rename(self, pid, title):
         """Set the title shown for a paper. The automatic one stays in `auto_title`, and a later parse never
@@ -636,8 +661,9 @@ def unique_titles(sections, parent_of):
             s["title"] = f"{s['title']} ({seen[s['title']]})"
 
 
-def paper_from_blocks(data, pid):
-    """Rules (the old ingest.py JSON is the model):
+def paper_from_blocks(data, pid, readings=None):
+    """`readings` maps a block id to the rows a picture reading gave for it (tableread.py, in the parser's own row
+    shape). Rules (the old ingest.py JSON is the model):
     - one section per heading, titled with the heading text, blocks in reading order;
       a heading with no text of its own stays, so read_section can still list and find it
     - appendix is true for blocks in the appendix zone
@@ -647,6 +673,9 @@ def paper_from_blocks(data, pid):
       caption text only (the text inside the picture is noise); equations stay as text
     - non-front blocks before any heading go in "Preamble"; front blocks after a front
       "Abstract" heading go in "Abstract"
+    - a reading replaces the text of the table block it is stored under; one stored under a "Table N" caption
+      that has no table block (the reader found the table anyway) follows that caption, so the caption and the
+      rows read as one table block, as a parsed table does
     - section titles are unique, so a tool can name one: a repeated title is qualified with its
       parent heading's ("Parent › Title"), and what is still repeated gets " (2)", " (3)"
     """
@@ -687,6 +716,11 @@ def paper_from_blocks(data, pid):
             continue
         if typ == "figure":
             continue
+        if readings and readings.get(b.get("id")):
+            if typ == "table":
+                text = readings[b["id"]].strip()
+            elif typ == "caption":   # a caption with no table block: its rows follow it
+                text = f"{text}\n{readings[b['id']].strip()}" if text else readings[b["id"]].strip()
         if typ == "table":
             cap = (blocks[caption_of[i]].get("text") or "").strip() if i in caption_of else ""
             if not cap and b.get("label"):   # no caption block: the label alone, so get_table can find it by number
