@@ -32,6 +32,8 @@ import chats
 import engine
 import library
 import papercache
+import tableread
+import tablequeue
 
 HERE = Path(__file__).parent
 
@@ -159,7 +161,7 @@ def lib():
     global _lib
     root = Path(CFG["data_dir"]) / "library"
     if _lib is None or _lib.root != root:
-        _lib = library.Library(root)
+        _lib = library.Library(root, tables=table_store)
     return _lib
 
 
@@ -196,6 +198,99 @@ def note_state(rel):
 def read_note(rel):
     st, text = note_state(rel)
     return text if st == "ok" else None
+
+
+# ---- tables read from pictures (tableread.py, tablequeue.py) ------------------
+READER = "9b"        # the registry id of the model that reads tables, for both chat models
+TABLEQ = None        # the running tablequeue.TableQueue, or None when table reading is off
+TABLE_OFF = "table reading is off"   # why, in words, when TABLEQ is None
+_tables, _tables_lock = None, threading.Lock()
+
+
+def table_store(create=False):
+    """The readings cache under the data dir, or None. Only opened when it is already there, or asked for (by the
+    app that runs the queue), so an app that reads no tables leaves no file behind."""
+    global _tables
+    path = Path(CFG["data_dir"]) / tableread.DB_NAME
+    with _tables_lock:
+        if _tables is not None and _tables.path == path:
+            return _tables
+        if not create and not path.exists():
+            return None
+        try:
+            _tables = tableread.Store(path)
+        except (OSError, sqlite3.Error) as e:
+            print(f"[tutor] the table cache could not be opened: {e}", file=sys.stderr, flush=True)
+            return None
+        if _tables.recovered:
+            print(f"[tutor] the table cache was unreadable ({_tables.recovered}); it was moved aside and starts again", file=sys.stderr, flush=True)
+        return _tables
+
+
+def table_engine_state():
+    """(ok, why): whether the reading model is loaded with pictures on and no switch is under way, else why, in plain words."""
+    if not MODELS.managed:
+        return True, ""   # only reached when the owner asked for the queue against an engine the app does not manage
+    d = MODELS.describe()
+    m = next((e for e in d["models"] if e["id"] == READER), None)
+    label = m["label"] if m else READER
+    if m is None or m["state"] == "unavailable":
+        return False, f"the {label} model's files are not available"
+    off = "picture reading is off: the vision file is missing or unreadable"
+    if not m["features"]["vision"]["on"] and m["features"]["vision"]["note"]:
+        return False, off
+    if d["loading"]:
+        return False, "waiting while a model is loading"
+    if d["loaded"] != READER:
+        return False, f"waiting for the {label} model to be loaded"
+    return (True, "") if d["vision"] else (False, off)
+
+
+def make_table_queue(mode="auto", idle=tablequeue.IDLE):
+    """The table queue (not started), or None, with `TABLE_OFF` saying why. `mode`: "on", "off", or "auto" (on when
+    the app manages the engine). Against an engine the app does not manage it is off unless asked for: the app then
+    cannot tell what model is loaded."""
+    global TABLE_OFF
+    if mode == "off" or (mode == "auto" and not MODELS.managed):
+        TABLE_OFF = ("table reading is off: it was turned off with --table-reader off" if mode == "off" else
+                     "table reading is off: the engine was started outside the app (--engine), so the app cannot tell what model it runs")
+        return None
+    store = table_store(create=True)
+    if store is None:
+        TABLE_OFF = "table reading is off: the table cache could not be opened"
+        return None
+    TABLE_OFF = ""
+    return tablequeue.TableQueue(
+        library=lib(), store=store, gate=busy, engine_url=lambda: CFG["engine"], engine_state=table_engine_state,
+        identity=lambda: MODELS.files_identity(READER) if MODELS.managed else "external",
+        forget=lambda: (c := paper_cache()) and c.forget(), idle=idle)
+
+
+def yield_tables():
+    """Before a question, a switch or a delete takes the question lock: the table queue lets go of it (at once, the
+    table in flight is cut off and read again later)."""
+    if TABLEQ is not None:
+        TABLEQ.yield_now()
+
+
+def tables_done():
+    """After one of those: the quiet time before the next table counts from here, not from when the answer began."""
+    if TABLEQ is not None:
+        TABLEQ.note_activity()
+
+
+def tables_info(pid):
+    """The `tables` object of a ready paper for /api/papers: counts and a reason, never table text."""
+    if TABLEQ is not None:
+        return TABLEQ.paper_state(pid)
+    return {"state": "off", "why": TABLE_OFF, "done": None, "total": None, "replaced": None, "same": None,
+            "kept": None, "unchecked": None, "kept_why": []}
+
+
+def tables_context(pid):
+    """What the context panel says about the open paper's tables (None when it has none, or nothing reads them)."""
+    s = TABLEQ.paper_state(pid) if TABLEQ is not None else None
+    return {k: s[k] for k in ("state", "done", "total", "replaced", "same", "kept", "unchecked", "kept_why")} if s and s.get("total") else None
 
 
 # ---- saved processed papers (papercache.py) ---------------------------------
@@ -954,6 +1049,7 @@ def saved_turn(turn, user, answer, emit):
                      {"tool_calls": st["tools"], "warnings": list(warnings), **extra, **({"model": model} if model else {}),
                       "context": {**{k: ctx[k] for k in ("fixed_tokens", "history_tokens", "kept_messages") if k in ctx},
                                   **({"paper_cache": st["paper_cache"]} if st["paper_cache"] else {}),
+                                  **({"tables": ctx["tables"]} if ctx.get("tables") else {}),
                                   # what the search added, without the passage text: the chat shows only what was said
                                   **({"auto_search": [{k: p[k] for k in ("section", "score", "tokens")}
                                                       for p in ctx["auto_search"]["passages"]]}
@@ -1174,7 +1270,7 @@ def chat_turn(payload, emit):
     emit({"type": "context", "paper": key, "items": items, "dropped": dropped, "paper_cache": dict(use.info),
           "fixed_tokens": fixed_tokens, "fixed_limit": CFG["fixed_limit"], "ctx": ctx,
           "history_tokens": hist_tokens + q_tokens, "kept_messages": len(kept) + 1,
-          "dropped_turns": dropped_turns,
+          "dropped_turns": dropped_turns, **({"tables": t} if (t := tables_context(key)) else {}),
           "auto_search": {"query": query, "tokens": auto_tokens, "passages": found}})
 
     messages = [{"role": "system", "content": fixed_text}] + \
@@ -1472,6 +1568,7 @@ class Handler(BaseHTTPRequestHandler):
         pid = urllib.parse.unquote(m[1])
         # The question lock is held from the check to the delete: an answer that began in between would otherwise be
         # refused inside delete_paper after the paper had already left the library, leaving its chats behind.
+        yield_tables()   # a table being read is not an answer: it gives way
         if not busy.acquire(blocking=False):
             return self._send(409, {"error": "an answer is being written; wait for it to end or stop it first"})
         try:
@@ -1487,6 +1584,8 @@ class Handler(BaseHTTPRequestHandler):
                 if e.status != 404 or not (summary["chats"] or summary["highlights"]):
                     raise
             n, h = chat_store().delete_paper(pid)
+            if TABLEQ is not None:
+                TABLEQ.discard(pid)   # its readings go, and one still on its way back from the engine is dropped
         except library.LibraryError as e:
             return self._send(e.status, {"error": str(e)})
         except (chats.ChatsError, sqlite3.Error) as e:
@@ -1539,6 +1638,7 @@ class Handler(BaseHTTPRequestHandler):
             mid = None
         if not isinstance(mid, str) or not mid:
             return self._send(400, {"error": 'expected {"id": "<model id>"}'})
+        yield_tables()   # a table being read must not make the switch look like an answer in progress
         try:
             started = MODELS.select(mid)
         except engine.Refused as e:
@@ -1739,6 +1839,7 @@ class Handler(BaseHTTPRequestHandler):
             turn = prepare_saved(payload)
         except (chats.ChatsError, sqlite3.Error) as e:
             return self._chats_failed(e)
+        yield_tables()
         if not busy.acquire(timeout=15):
             return self._send(409, {"error": "another question is still running"})
         try:
@@ -1766,6 +1867,7 @@ class Handler(BaseHTTPRequestHandler):
             saved_turn(turn, user, answer, emit)
         finally:
             busy.release()
+            tables_done()
 
     def do_POST(self):
         self.head_only = False
@@ -1793,6 +1895,7 @@ class Handler(BaseHTTPRequestHandler):
             if len(data) > MAX_CHATS_JSON:   # the saved form carries quotes, not a conversation: same cap as the other chat requests
                 return self._refuse(413, f"the body is larger than {MAX_CHATS_JSON // 2**10} KB")
             return self._post_saved_chat(payload)
+        yield_tables()
         if not busy.acquire(timeout=15):
             return self._send(409, {"error": "another question is still running"})
         if not self._model_ready():
@@ -1828,6 +1931,7 @@ class Handler(BaseHTTPRequestHandler):
                 pass
         finally:
             busy.release()
+            tables_done()
 
 
 def paper_entry(meta, counts=None):
@@ -1840,6 +1944,7 @@ def paper_entry(meta, counts=None):
     entry["highlights"] = mark_counts.get(meta["id"], 0) if mark_counts is not None else None
     if meta.get("duplicate"):   # set by the library on an add only, so list entries never carry it
         entry["duplicate"] = True
+    entry["tables"] = tables_info(meta["id"]) if meta.get("state") == "ready" else None
     if meta.get("state") == "ready":
         spec = NOTES.get(meta["id"], {})
         files = [{"name": f, "status": note_state(f)[0]} for f in ALWAYS]
@@ -1880,6 +1985,12 @@ def main():
     ap.add_argument("--paper-cache-gb", type=float, default=CFG["paper_cache_bytes"] / 1000 ** 3,
                     help="cap, in GB of disk, on the saved processed papers in <data>/slots (least recently used removed "
                     "first); 0 turns saving off. Off with --engine, whose save folder the app cannot know")
+    ap.add_argument("--table-reader", choices=["auto", "on", "off"], default="auto",
+                    help="read every table of every paper from a picture, in the background, with the small model while it is "
+                    "loaded. auto: on when the app manages the engine, off with --engine (the app cannot tell which model "
+                    "that runs); on: also with --engine, which then must serve a model that can read pictures")
+    ap.add_argument("--table-idle", type=float, default=tablequeue.IDLE, metavar="SECONDS",
+                    help="seconds without a question before the next table is read (default %(default)s)")
     ap.add_argument("--temperature", type=float, default=CFG["temperature"])
     ap.add_argument("--quiet", action="store_true")
     a = ap.parse_args()
@@ -1891,7 +2002,7 @@ def main():
                temperature=a.temperature, paper_cache_bytes=int(a.paper_cache_gb * 1000 ** 3))
     if a.ctx:
         CFG["ctx"] = a.ctx
-    global MODELS
+    global MODELS, TABLEQ
     if a.engine:
         CFG["engine"] = a.engine.rstrip("/")
     else:
@@ -1911,6 +2022,9 @@ def main():
             chat_store()   # opened now so a file left by a crash is repaired before the first request
         except chats.ChatsError as e:
             print(f"[tutor] {e}", file=sys.stderr, flush=True)
+        TABLEQ = make_table_queue(a.table_reader, a.table_idle)
+        if TABLEQ is not None:
+            TABLEQ.start()
         srv = ThreadingHTTPServer(("127.0.0.1", a.port), Handler)
         srv.daemon_threads = True
         print(f"tutor on http://127.0.0.1:{a.port}  engine {CFG['engine']}{'' if a.engine else ' (started by the app)'}  "
@@ -1926,6 +2040,8 @@ def main():
     finally:
         if srv is not None:
             srv.server_close()
+        if TABLEQ is not None:
+            TABLEQ.stop()   # before the engine goes: a table in flight is cut off, not left to fail
         MODELS.shutdown()   # the llama-server this app started, and only that one
         lib().stop()   # ends a parse in progress, so no child process outlives the app
         if _chats is not None:

@@ -138,6 +138,11 @@ class TableQueue:
             t.join(30)
 
     # ---- giving way ----------------------------------------------------------------
+    def note_activity(self):
+        """A question just ended: the quiet time counts from now."""
+        with self._cond:
+            self._last_activity = time.monotonic()
+
     def yield_now(self, timeout=YIELD_WAIT):
         """Called before taking the question lock (a question, a switch, a delete): the queue cuts off a table in
         flight and holds nothing back for `idle` seconds. Returns once the queue no longer holds the lock (False

@@ -20,7 +20,7 @@ class Rig:
     def __init__(self, engine, tmp_path):
         self.engine, self.tmp = engine, tmp_path
         self.store = T.Store(tmp_path / "tables.db")
-        self.lib = library.Library(tmp_path / "library", parallel=1, tables=self.store)
+        self.lib = library.Library(tmp_path / "library", parallel=1, tables=lambda: self.store)
         self.gate = threading.Lock()
         self.ok, self.why, self.ident = True, "", {"model": "9b", "files": [["a", 1, 2]]}
         self.forgets = 0

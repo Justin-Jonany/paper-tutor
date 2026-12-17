@@ -117,8 +117,9 @@ def read_json(path):
 
 class Library:
     def __init__(self, root, parallel=None, tables=None):
-        """`tables` is a tableread.Store (anything with get(pid, version)): the readings of a paper's tables that
-        load_paper applies once the paper's meta.json says all of them are done (`tables_version`)."""
+        """`tables` is a function returning the tableread.Store (or None while there is none): the readings of a
+        paper's tables that load_paper applies once the paper's meta.json says all of them are done
+        (`tables_version`). A function, so the file is only opened by an app that reads tables."""
         self.root = Path(root)
         self.tables = tables
         # Parsing is one core per child, so half the cores leaves the machine usable for the reader.
@@ -220,10 +221,11 @@ class Library:
         """{block id: text} of the table readings to apply: those the picture reading corrected (`replaced`) or
         could not check (`unchecked`). `same` and `kept` leave the parser's text alone. Nothing when no reading
         was applied to this paper or the cache cannot be read: the parser's text is always a valid paper."""
-        if not version or self.tables is None:
+        store = self.tables() if self.tables else None
+        if not version or store is None:
             return {}
         try:
-            recs = self.tables.get(pid, version)
+            recs = store.get(pid, version)
         except (ValueError, sqlite3.Error):
             return {}
         return {b: r["text"] for b, r in recs.items() if r["status"] in ("replaced", "unchecked") and r["text"].strip()}

@@ -220,6 +220,8 @@ def start_tutor(engine, data_dir, context_dir):
     def start(*extra, engine_url=None, port_tries=3, data=None, env=None, managed=False):
         """`managed`: no --engine, so the app launches the llama-server on PATH itself (pass --llama-port and
         --models-dir in `extra`, and an `env` whose PATH and HOME hold the stand-in)."""
+        if managed and "--table-reader" not in extra:   # a background reader would put its pictures between the questions these tests count
+            extra = (*extra, "--table-reader", "off")
         for attempt in range(port_tries):
             port = free_port()
             proc = subprocess.Popen(
