@@ -15,7 +15,7 @@ from conftest import FIX, PAPER_ID, make_package
 from standin import alive, wait_for
 from tablequeue import Aborted
 from tablepaper import make_table_paper, markdown, rows_of
-from test_chats_api import of, ok, req, srv  # noqa: F401  (srv is a fixture)
+from test_chats_api import ask_saved, new_chat, of, ok, req, srv  # noqa: F401  (srv is a fixture)
 from test_models import F9, F27, api, app_proc, idle, make, models_of, rig, wait_app_loaded, wait_loaded  # noqa: F401  (fixtures and helpers)
 from test_paper_cache import add_paper, ask_paper, load, pc, slot_calls, slot_files
 from test_tables_app import TP, marked, reading, tapi, tlog  # noqa: F401  (tapi is a fixture)
@@ -125,6 +125,56 @@ def test_a_cut_warm_up_waits_for_quiet_and_is_then_armed_once_more():
     assert w._attempt() is True and calls == ["p", "p"]
     assert w.state() == {"paper": "p", "state": "ready"} and not w.blocking()
     assert w._attempt() is False and calls == ["p", "p"]   # and it is not tried a third time
+
+
+def test_a_warm_up_cut_again_is_armed_again_each_time_and_never_by_itself():
+    calls, began = [], threading.Event()
+
+    def run(paper, stop, reading):
+        calls.append(paper)
+        began.set()
+        while not stop():
+            time.sleep(0.005)
+        raise Aborted()
+    w, gate = make_warm(run, idle=3600)
+    w.request("p")
+    for n in (1, 2):
+        began.clear()
+        w.idle = 0.0   # the app has been quiet
+        worker = threading.Thread(target=w._attempt)
+        worker.start()
+        assert began.wait(LONG)
+        assert w.yield_now() is True
+        worker.join(LONG)
+        assert len(calls) == n and w.blocking() and w.state() == {"paper": "p", "state": "waiting"}   # armed after each cut
+        w.idle = 3600
+        assert w._attempt() is False and len(calls) == n   # and it does not start again without the quiet time
+
+
+def test_a_skipped_or_failed_run_never_leaves_an_older_ready_and_a_switch_of_model_withdraws_it(capsys):
+    outcomes, token = [True, False, True, RuntimeError("x")], ["m1"]
+
+    def run(paper, stop, reading):
+        o = outcomes.pop(0)
+        if isinstance(o, Exception):
+            raise o
+        return o
+    w, gate = make_warm(run)
+    w._token = lambda: token[0]
+    w.request("p")
+    assert w._attempt() is True and w.state() == {"paper": "p", "state": "ready"}
+    token[0] = "m2"   # another model was loaded: it holds nothing of this paper
+    assert w.state() == {"paper": "p", "state": "none"}
+    token[0] = "m1"
+    w.request("p")   # asked again for the same paper: the old answer is gone at once ...
+    assert w.state() == {"paper": "p", "state": "waiting"}
+    assert w._attempt() is True   # ... and a run with nothing to do (no model yet) leaves "none", not the old "ready"
+    assert w.state() == {"paper": "p", "state": "none"}
+    w.request("p")
+    assert w._attempt() is True and w.state()["state"] == "ready"
+    w.request("p")
+    assert w._attempt() is True and w.state() == {"paper": "p", "state": "none"}   # a failed one too
+    capsys.readouterr()
 
 
 def test_a_question_that_comes_while_the_warm_up_is_taking_the_lock_wins():
@@ -450,6 +500,64 @@ def test_when_the_table_readings_are_applied_to_the_open_paper_it_is_read_into_t
         assert "already holds this paper" in pc(events, "context")["reason"]
     finally:
         w.stop()
+
+
+@pytest.mark.parametrize("form", ["stateless", "saved"])
+def test_a_warm_up_that_takes_the_lock_just_after_the_questions_yield_is_cut_and_the_question_is_not_refused(api, warm, monkeypatch, form):
+    """The interleaving is forced: the question has yielded (nothing was running), and only then does the page ask for a
+    warm-up, whose worker takes the lock and starts its long read before the question's take of the lock."""
+    monkeypatch.setenv("STAND_IN_ANSWER_HOLD", "1")
+    load(api, "9b")
+    w = warm(idle=3600)   # a cut one is armed for much later: only the first start is in play
+    app, real, fired = api.app, api.app.yield_tables, []
+    chat = new_chat(api) if form == "saved" else None
+
+    def yield_then_warm():
+        real()
+        if not fired:
+            fired.append(1)
+            w.request(PAPER_ID)
+            assert wait_for(lambda: w.state()["state"] == "reading", LONG)   # it has the lock and is reading
+    monkeypatch.setattr(app, "yield_tables", yield_then_warm)
+    answered = []
+    ask = (lambda: ask_paper(api)) if form == "stateless" else (lambda: ask_saved(api, chat, "first"))
+    t = threading.Thread(target=lambda: answered.append(ask()))
+    t.start()
+    assert wait_for(lambda: fired and w.state()["state"] != "reading", LONG)   # the question's next turn cut the read
+    api.rig.release(F9)   # the question's own answer is held too
+    t.join(LONG)
+    assert len(answered) == 1 and of(answered[0], "done")
+    assert len(slot_files(api)) == 1   # only the question's own save: nothing was saved from the cut read
+
+
+def test_a_question_waits_for_an_answer_in_progress_and_asks_the_background_work_to_let_go_while_it_waits(api, monkeypatch):
+    app, real, turns = api.app, api.app.yield_tables, []
+    monkeypatch.setattr(app, "yield_tables", lambda: turns.append(1) or real())
+    app.busy.acquire()   # another question is being answered
+    try:
+        assert app.wait_busy(0.3) is False   # refused after the wait, as before
+        assert len(turns) >= 2               # and the background work was asked more than once
+        got = []
+        t = threading.Thread(target=lambda: got.append(app.wait_busy(LONG)))
+        t.start()
+        assert wait_for(lambda: len(turns) >= 4, LONG)
+    finally:
+        app.busy.release()
+    t.join(LONG)
+    assert got == [True]
+    app.busy.release()
+
+
+def test_ready_is_withdrawn_when_another_model_is_loaded_under_the_paper(api, warm):
+    load(api, "9b")
+    w = warm()
+    w.request(PAPER_ID)
+    ready(w)
+    assert w.state() == {"paper": PAPER_ID, "state": "ready"}
+    assert req(api, "POST", "/api/models/select", {"id": "27b"})[0] == 202
+    wait_loaded(api.models, "27b")
+    assert w.state() == {"paper": PAPER_ID, "state": "none"}   # the 27B has read nothing of it
+    api.rig.release(F27)
 
 
 # ---- the endpoints ----------------------------------------------------------------------------------------

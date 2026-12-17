@@ -11,9 +11,10 @@ asks `blocking()` and starts none while a warm-up is pending or running.
 
 Only the most recently opened paper is remembered; a newer one replaces an older pending or running warm-up. A warm-up
 that was cut is not retried until the next trigger, with one exception: after a cut by a question, a switch or a delete
-it is armed once more, to start when the app has been quiet for `idle` seconds (what the table queue waits too). A
-warm-up that finds the engine holding the paper then does nothing, so this costs nothing after a question about the same
-paper. A failure is logged and dropped: the next question simply takes the normal path.
+it is armed again, to start when the app has been quiet for `idle` seconds (what the table queue waits too). Each such
+arming needs a real cut and then the quiet time, so it cannot repeat by itself. A warm-up that finds the engine holding
+the paper then does nothing, so this costs nothing after a question about the same paper. A failure is logged and
+dropped: the next question simply takes the normal path.
 
 Nothing here loads or switches a model, and nothing it says to the page carries the engine's words. Standard library only.
 """
@@ -29,12 +30,14 @@ YIELD_WAIT = 10.0   # the longest a question waits for the warm-up to let go of 
 
 
 class WarmUp:
-    def __init__(self, *, gate, run, cut_tables=None, idle=IDLE):
+    def __init__(self, *, gate, run, cut_tables=None, idle=IDLE, token=None):
         """`gate`: the question lock. `run(paper, stop, reading)` does the work under the lock and returns True when the
         engine holds the paper afterwards, False when there was nothing to do (no model, no saved states, unknown
         paper); it raises Aborted when `stop()` turned true and calls `reading()` just before the long read. `cut_tables()`
-        makes the table queue let go of the lock (tablequeue.TableQueue.yield_now)."""
+        makes the table queue let go of the lock (tablequeue.TableQueue.yield_now). `token()` says which model state
+        is loaded (None when none): "ready" is only reported while it is the one the paper was read into."""
         self.gate, self._run_job, self._cut_tables, self.idle = gate, run, cut_tables, idle
+        self._token = token or (lambda: None)
         self._cond = threading.Condition()
         self._open = None          # the paper most recently opened (a ready paper's id)
         self._pending = None       # the paper to warm, if any
@@ -42,7 +45,7 @@ class WarmUp:
         self._after_quiet = False  # the pending warm-up was cut: it waits for `idle` seconds without a question
         self._running = None       # the paper being warmed right now (the lock is held)
         self._reading = False      # ... and it has begun the long read
-        self._result = None        # (paper, "ready") after a finished warm-up
+        self._result = None        # (paper, token of the loaded model) after a finished warm-up
         self._cut_at = float("-inf")        # when a question, a switch or a delete last asked it to give way
         self._last_activity = float("-inf")  # ... or when a question last ended: the quiet time counts from the later
         self._stop = threading.Event()
@@ -80,8 +83,7 @@ class WarmUp:
     def _ask(self, paper):
         self._gen += 1
         self._pending, self._after_quiet = paper, False
-        if self._result and self._result[0] != paper:
-            self._result = None
+        self._result = None   # whatever it said before is about an older read; a skipped one must not leave "ready"
         self._wake.set()
 
     def note_activity(self):
@@ -106,14 +108,15 @@ class WarmUp:
 
     def state(self):
         """{"paper", "state"} for the open paper: "reading" while the model reads it, "waiting" while a warm-up is
-        pending or has not begun reading, "ready" after one that finished, else "none"."""
+        pending or has not begun reading, "ready" after one that finished while the same model is still loaded, else
+        "none"."""
         with self._cond:
             paper = self._open
             if paper is not None and self._running == paper and self._reading:
                 st = "reading"
             elif paper is not None and (self._pending == paper or self._running == paper):
                 st = "waiting"
-            elif paper is not None and self._result == (paper, "ready"):
+            elif paper is not None and self._result == (paper, self._token()):
                 st = "ready"
             else:
                 st = "none"
@@ -150,7 +153,7 @@ class WarmUp:
                 return False
             self._running, self._reading = paper, False
         stop = lambda: self._stop.is_set() or self._cut_at >= decided or self._pending != paper   # noqa: E731
-        outcome = "skipped"
+        outcome, token = "skipped", self._token()
         try:
             if self._run_job(paper, stop, self._began):
                 outcome = "ready"
@@ -170,8 +173,8 @@ class WarmUp:
                         self._pending = None
                     else:
                         self._after_quiet = False   # asked again while it ran: the new request starts at once
-                if outcome == "ready" and self._open == paper:
-                    self._result = (paper, "ready")
+                if outcome == "ready" and self._open == paper and self._gen == gen:
+                    self._result = (paper, token)
                 self._cond.notify_all()
         return True
 

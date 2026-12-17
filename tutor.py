@@ -311,6 +311,24 @@ def take_busy():
     return False
 
 
+CHAT_WAIT = 15       # how long a question waits for the lock before it is told another one is running
+CHAT_SLICE = 0.25    # ... in turns of this much, each turn asking the background work to let go again
+
+
+def wait_busy(timeout=CHAT_WAIT):
+    """A question takes the question lock, waiting up to `timeout` seconds. The table queue and the warm-up are asked to
+    let go before every turn, not once: a warm-up may decide to start just after the first ask, take the lock and
+    start its long read, and nothing else would cut it for the question. Another answer in progress is simply waited for."""
+    end = time.monotonic() + timeout
+    while True:
+        yield_tables()
+        left = end - time.monotonic()
+        if busy.acquire(timeout=max(0.0, min(CHAT_SLICE, left))):
+            return True
+        if left <= CHAT_SLICE:
+            return False
+
+
 def tables_done():
     """After one of those: the quiet time before the next table counts from here, not from when the answer began."""
     if TABLEQ is not None:
@@ -411,7 +429,8 @@ def warm_paper(pid, stop, reading):
 
 
 def make_warmup(idle=warmup.IDLE):
-    return warmup.WarmUp(gate=busy, run=warm_paper, cut_tables=lambda: TABLEQ is not None and TABLEQ.yield_if_reading(), idle=idle)
+    return warmup.WarmUp(gate=busy, run=warm_paper, cut_tables=lambda: TABLEQ is not None and TABLEQ.yield_if_reading(), idle=idle,
+                         token=lambda: MODELS.state_identity())
 
 
 def warm_info():
@@ -1951,8 +1970,7 @@ class Handler(BaseHTTPRequestHandler):
             turn = prepare_saved(payload)
         except (chats.ChatsError, sqlite3.Error) as e:
             return self._chats_failed(e)
-        yield_tables()
-        if not busy.acquire(timeout=15):
+        if not wait_busy():
             return self._send(409, {"error": "another question is still running"})
         try:
             if not self._model_ready():
@@ -2009,8 +2027,7 @@ class Handler(BaseHTTPRequestHandler):
             if len(data) > MAX_CHATS_JSON:   # the saved form carries quotes, not a conversation: same cap as the other chat requests
                 return self._refuse(413, f"the body is larger than {MAX_CHATS_JSON // 2**10} KB")
             return self._post_saved_chat(payload)
-        yield_tables()
-        if not busy.acquire(timeout=15):
+        if not wait_busy():
             return self._send(409, {"error": "another question is still running"})
         if not self._model_ready():
             busy.release()
