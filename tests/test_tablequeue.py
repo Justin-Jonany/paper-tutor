@@ -1,6 +1,9 @@
 """tablequeue.py on the fake engine: which tables are read and when, giving way to chat, failures, restarts, deleting a
 paper. Synthetic papers (tests/tablepaper.py); no model. The tests wait on conditions with generous timeouts and never
 race a clock: a held read is released by the test."""
+import os
+import subprocess
+import sys
 import threading
 import time
 
@@ -13,6 +16,8 @@ from fake_engine import TableReply
 from standin import wait_for
 from tablepaper import make_table_paper, markdown, rows_of
 
+CRASH = [sys.executable, "-c", "import sys; sys.stderr.write('boom\\n'); sys.exit(3)"]
+HANG = [sys.executable, "-c", "import time; time.sleep(600)"]
 LONG = 90   # seconds a condition may take on a loaded machine; a passing check returns at once
 
 
@@ -271,9 +276,7 @@ def test_an_engine_that_is_down_never_stops_the_worker_or_raises_out_of_it(rig, 
 def test_a_crop_that_cannot_be_rendered_keeps_the_parsers_text(rig, engine, monkeypatch):
     rig.paper("p", 1)
 
-    def boom(*a, **k):
-        raise RuntimeError("cannot render")
-    monkeypatch.setattr(T, "render", boom)
+    monkeypatch.setattr(tablequeue, "render_command", lambda pdf, out, job: CRASH)   # a child that dies, as MuPDF may
     rig.start()
     assert wait_for(lambda: rig.marked("p"), LONG)
     [r] = rig.records("p").values()
@@ -340,3 +343,62 @@ def test_a_paper_whose_last_record_was_stored_but_not_marked_is_marked_without_r
     rig.start()
     assert wait_for(lambda: rig.marked("p"), LONG)
     assert engine.chat_requests() == []
+
+
+# ---- the PDF work runs in a child process with a time limit ----------------------------------
+def test_a_jobs_child_that_hangs_is_ended_by_its_limit_and_the_queue_goes_on(rig, engine, monkeypatch):
+    rig.paper("a", 1)
+    rig.paper("b", 1, base=1)
+    real = tablequeue.jobs_command
+    monkeypatch.setattr(tablequeue, "JOBS_LIMIT", 1)
+    monkeypatch.setattr(tablequeue, "jobs_command", lambda pdf, blocks: HANG + ["x"] if "/a/" in str(pdf) else real(pdf, blocks))
+    engine.tables = [right(1)]
+    rig.start()
+    assert wait_for(lambda: rig.marked("b"), LONG)        # the hung paper did not stall the next one
+    s = rig.state("a")
+    assert s["state"] == "waiting" and s["total"] is None and s["why"] == "the PDF's tables could not be listed; trying again later"
+    assert not rig.marked("a")
+
+
+def test_a_paper_whose_tables_cannot_be_listed_is_given_up_after_a_few_tries(rig, engine, monkeypatch):
+    rig.paper("a", 1)
+    monkeypatch.setattr(tablequeue, "JOBS_PAUSE", 0.0)
+    monkeypatch.setattr(tablequeue, "jobs_command", lambda pdf, blocks: CRASH)
+    rig.start()
+    assert wait_for(lambda: rig.state("a")["state"] == "none", LONG)
+    assert rig.state("a")["why"] == "the PDF's tables could not be listed" and engine.chat_requests() == []
+
+
+def test_a_render_child_that_exits_non_zero_is_a_render_failure(rig, engine, monkeypatch):
+    rig.paper("p", 1)
+    monkeypatch.setattr(tablequeue, "render_command", lambda pdf, out, job: CRASH)
+    rig.start()
+    assert wait_for(lambda: rig.marked("p"), LONG)
+    [r] = rig.records("p").values()
+    assert (r["status"], r["reason"]) == ("kept", "render_failed") and engine.chat_requests() == []
+
+
+@pytest.mark.parametrize("which", ["jobs", "render"])
+def test_stop_during_a_hanging_child_returns_and_leaves_no_child(rig, engine, monkeypatch, which):
+    rig.paper("p", 1)
+    marker = f"hang-{which}-{os.getpid()}-{time.monotonic_ns()}"
+    cmd = [sys.executable, "-c", f"import time; time.sleep(600)  # {marker}"]
+    if which == "jobs":
+        monkeypatch.setattr(tablequeue, "jobs_command", lambda pdf, blocks: cmd)
+    else:
+        monkeypatch.setattr(tablequeue, "render_command", lambda pdf, out, job: cmd)
+    rig.start()
+    assert wait_for(lambda: rig.queue._child is not None, LONG)
+    pid = rig.queue._child.pid
+    t = rig.queue._thread
+    rig.queue.stop()
+    assert not t.is_alive() and rig.queue._child is None
+    assert wait_for(lambda: not pid_alive(pid), LONG)
+
+
+def pid_alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True

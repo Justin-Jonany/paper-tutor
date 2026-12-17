@@ -17,6 +17,7 @@ import math
 import os
 import re
 import sqlite3
+import sys
 import threading
 import time
 from collections import Counter
@@ -533,3 +534,26 @@ class Store:
             got = dict(self.db.execute("SELECT status, count(*) FROM readings WHERE paper = ? AND version = ? GROUP BY status",
                                        (pid, version)).fetchall())
         return {s: got.get(s, 0) for s in STATUSES}
+
+
+# ---- the command line: how the app runs the PDF work (tablequeue.py runs it in a child with a time limit) ----
+def main(argv):
+    """`jobs <pdf> <blocks.json>`: the jobs as JSON on stdout. `render <pdf> <out.png> <page> <x0> <y0> <x1> <y1>`:
+    the picture of one box written to out.png. The paths come from the library, the numbers from table_jobs."""
+    try:
+        if argv[:1] == ["jobs"] and len(argv) == 3:
+            json.dump(table_jobs(argv[1], json.loads(Path(argv[2]).read_text(encoding="utf-8"))), sys.stdout)
+            return 0
+        if argv[:1] == ["render"] and len(argv) == 8:
+            job = {"page": int(argv[3]), "box": [float(v) for v in argv[4:8]]}
+            Path(argv[2]).write_bytes(render(argv[1], job))
+            return 0
+    except Exception as e:   # one line for the parent's log, whatever MuPDF raised
+        print(f"error: {type(e).__name__}: {e}", file=sys.stderr)
+        return 1
+    print("usage: tableread.py jobs PDF BLOCKS.JSON | render PDF OUT.PNG PAGE X0 Y0 X1 Y1", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

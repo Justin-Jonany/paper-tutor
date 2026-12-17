@@ -17,10 +17,14 @@ Nothing here loads, switches or stops a model. Standard library only (tableread 
 """
 import http.client
 import json
+import os
 import socket
+import subprocess
 import sys
+import tempfile
 import threading
 import time
+from pathlib import Path
 from urllib.parse import urlparse
 
 import tableread
@@ -30,6 +34,13 @@ RETRY_PAUSE = 15.0    # seconds before a table whose reading failed (engine down
 MAX_FAILURES = 3      # real failures of one table before it keeps the parser's text, so the paper can finish
 POLL = 0.5            # seconds between looks when there is nothing to do
 YIELD_WAIT = 10.0     # the longest a question waits for the queue to let go of the lock
+JOBS_LIMIT = 120      # seconds the child that lists a paper's tables may take
+RENDER_LIMIT = 60     # ... and the child that makes one picture
+JOBS_PAUSE = 300.0    # seconds before a paper whose tables could not be listed is tried again
+MAX_PLANS = 3         # tries at listing a paper's tables; after that the paper counts as having none
+MAX_OUT = 64 * 1024 * 1024   # bytes of a child's answer (the jobs) that are read
+MAX_PNG = 16 * 1024 * 1024   # bytes of a picture that are read
+TABLEREAD = Path(__file__).with_name("tableread.py")
 HTTP_TIMEOUT = 600    # seconds the engine may stay silent: a table took up to 150 s on the 9B
 
 # What a kept table's reason says, in words a reader of the context panel understands.
@@ -37,6 +48,18 @@ KEPT_WHY = {"unverified_numbers": "a number did not match the PDF", "lost_number
             "length": "the reading ran too long", "empty": "the reading was empty", "not_a_table": "the reading was not a table",
             "ragged": "the reading was not a clean table", "reader_failed": "the reader failed",
             "render_failed": "the picture could not be made", "unknown": "no reason was kept"}
+
+
+def jobs_command(pdf, blocks):
+    return [sys.executable, str(TABLEREAD), "jobs", str(pdf), str(blocks)]
+
+
+def render_command(pdf, out, job):
+    return [sys.executable, str(TABLEREAD), "render", str(pdf), str(out), str(job["page"]), *(repr(float(v)) for v in job["box"])]
+
+
+class ChildFailed(Exception):
+    """The child that does the PDF work failed; the message is a fixed phrase, never the child's own words."""
 
 
 class Aborted(Exception):
@@ -115,7 +138,9 @@ class TableQueue:
         self._wake = threading.Event()
         self._thread = None
         self._mutex = threading.Lock()        # a record is stored, or a paper's rows deleted, never both at once
-        self._plans = {}                      # paper id -> {"key": (sha, blocks mtime), "jobs": [...]}
+        self._plans = {}                      # paper id -> {"key", "jobs" (None until listed), "tries", "retry_at", "why"}
+        self._child = None                    # the child process doing PDF work right now, so stop() can end it
+        self._child_lock = threading.Lock()
         self._failures = {}                   # (paper, block) -> real failures so far
         self._version = None
         self._why = ""                        # why the worker is not reading right now ("" while it is busy)
@@ -133,6 +158,9 @@ class TableQueue:
         """End the worker: a request in flight is cut off (it comes back as an abort), so this returns quickly."""
         self._stop.set()
         self._wake.set()
+        with self._child_lock:
+            if self._child is not None and self._child.poll() is None:
+                self._child.terminate()   # the worker's own loop notices the stop and kills it if it does not end
         t, self._thread = self._thread, None
         if t is not None:
             t.join(30)
@@ -166,9 +194,11 @@ class TableQueue:
             if not m or m.get("state") != "ready":
                 return None
             return {**empty, "state": "waiting", "total": None, "why": "counting the tables"}
+        if plan["jobs"] is None:   # its tables could not be listed yet; tried again later
+            return {**empty, "state": "waiting", "total": None, "why": plan["why"]}
         ids = [j["block"] for j in plan["jobs"]]
         if not ids:
-            return {**empty, "state": "none", "why": ""}
+            return {**empty, "state": "none", "why": plan["why"]}
         if version is None:
             return {**empty, "state": "off", "total": len(ids), "why": "the reading model's files cannot be read"}
         try:
@@ -215,14 +245,103 @@ class TableQueue:
             return []
         plan = self._plans.get(pid)
         if plan is None or plan["key"] != key:
+            plan = self._plans[pid] = {"key": key, "jobs": None, "tries": 0, "retry_at": 0.0, "why": "counting the tables"}
+        if plan["jobs"] is None and time.monotonic() >= plan["retry_at"]:
             try:
-                jobs = [j for j in tableread.table_jobs(pdf, json.loads(bp.read_text(encoding="utf-8")))
-                        if tableread.BLOCK_RX.fullmatch(j["block"])]
-            except Exception as e:
-                print(f"[tables] {pid}: could not plan its tables: {one_line(e)}", file=sys.stderr, flush=True)
-                jobs = []
-            plan = self._plans[pid] = {"key": key, "jobs": jobs}
-        return plan["jobs"]
+                plan["jobs"] = self._list_jobs(pdf, bp)
+            except Aborted:
+                return []
+            except ChildFailed as e:
+                plan["tries"] += 1
+                print(f"[tables] {pid}: could not list its tables (try {plan['tries']} of {MAX_PLANS}): {e}",
+                      file=sys.stderr, flush=True)
+                if plan["tries"] >= MAX_PLANS:   # give up: the paper counts as having no readable tables
+                    plan["jobs"], plan["why"] = [], "the PDF's tables could not be listed"
+                else:
+                    plan["retry_at"] = time.monotonic() + JOBS_PAUSE
+                    plan["why"] = "the PDF's tables could not be listed; trying again later"
+        return plan["jobs"] or []
+
+    def _list_jobs(self, pdf, blocks):
+        out = self._child_run(jobs_command(pdf, blocks), JOBS_LIMIT, MAX_OUT)
+        try:
+            jobs = json.loads(out)
+        except ValueError:
+            raise ChildFailed("the PDF reader's answer was not JSON") from None
+        ok = (isinstance(jobs, list) and all(
+            isinstance(j, dict) and isinstance(j.get("block"), str) and isinstance(j.get("page"), int)
+            and isinstance(j.get("box"), list) and len(j["box"]) == 4 and isinstance(j.get("words"), list)
+            and isinstance(j.get("text"), str) and isinstance(j.get("fallback"), bool) for j in jobs))
+        if not ok:
+            raise ChildFailed("the PDF reader's answer had the wrong shape")
+        return [j for j in jobs if tableread.BLOCK_RX.fullmatch(j["block"])]
+
+    def _child_run(self, cmd, limit, cap):
+        """Run `cmd` (no shell, stdin closed) with a time limit and return what it wrote to stdout (at most `cap`
+        bytes). PDFs are untrusted, so MuPDF never runs in this process: a crash or a hang ends only the child. The
+        child is ended (terminate, then kill) on the limit and when the queue stops. Raises ChildFailed with a fixed
+        phrase (the child's last stderr line goes to this app's stderr only) and Aborted on a stop."""
+        why = None
+        with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+            proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=out, stderr=err)
+            with self._child_lock:
+                self._child = proc
+            end = time.monotonic() + limit
+            try:
+                while why is None:
+                    try:
+                        proc.wait(0.1)
+                        break
+                    except subprocess.TimeoutExpired:
+                        pass
+                    if self._stop.is_set():
+                        why = "stop"
+                    elif time.monotonic() > end:
+                        why = "timeout"
+            finally:
+                if proc.poll() is None:
+                    proc.terminate()
+                    try:
+                        proc.wait(5)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.wait()
+                with self._child_lock:
+                    self._child = None
+            if why == "stop":
+                raise Aborted()
+            if why == "timeout":
+                raise ChildFailed("the PDF reader took too long")
+            if proc.returncode != 0:
+                err.seek(0, os.SEEK_END)
+                err.seek(max(0, err.tell() - 4096))
+                lines = err.read().decode("utf-8", "replace").strip().splitlines()
+                print(f"[tables] the PDF reader failed: {' '.join(lines[-1].split())[:200] if lines else 'no message'}",
+                      file=sys.stderr, flush=True)
+                raise ChildFailed("the PDF reader stopped unexpectedly")
+            if os.fstat(out.fileno()).st_size > cap:
+                raise ChildFailed("the PDF reader's answer was too large")
+            out.seek(0)
+            return out.read()
+
+    def _render(self, pdf, job):
+        """PNG bytes of the job's box, made by a child process (see _child_run)."""
+        fd, path = tempfile.mkstemp(prefix="table-", suffix=".png")
+        os.close(fd)
+        try:
+            self._child_run(render_command(pdf, path, job), RENDER_LIMIT, 0)
+            if os.path.getsize(path) > MAX_PNG:
+                raise ChildFailed("the picture was too large")
+            with open(path, "rb") as f:
+                png = f.read()
+            if not png:
+                raise ChildFailed("the picture was empty")
+            return png
+        finally:
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
 
     def _step(self):
         """One look at the whole library; reads at most one table. True when it did something (look again at once)."""
@@ -264,7 +383,9 @@ class TableQueue:
         pid = m["id"]
         self._working = pid
         try:
-            png = tableread.render(self.lib.pdf_path(pid), job)
+            png = self._render(self.lib.pdf_path(pid), job)
+        except Aborted:
+            return False   # the queue is stopping
         except Exception as e:
             print(f"[tables] {pid}/{job['block']}: could not make the picture: {one_line(e)}", file=sys.stderr, flush=True)
             self._keep(m, job, version, "render_failed")
@@ -328,7 +449,7 @@ class TableQueue:
             self.store.put(pid, version, rec)
             self._failures.pop((pid, job["block"]), None)
             plan = self._plans.get(pid)
-            if plan and not self.store.pending(pid, [j["block"] for j in plan["jobs"]], version):
+            if plan and plan["jobs"] is not None and not self.store.pending(pid, [j["block"] for j in plan["jobs"]], version):
                 self.lib.mark_tables(pid, version)
 
     def discard(self, pid):
