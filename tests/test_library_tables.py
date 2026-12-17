@@ -121,3 +121,16 @@ def test_a_reading_made_for_another_text_of_its_block_is_not_applied(lib):
     assert "Count = 40" in t and "Item B" not in t
     store_of(lib).put(PID, VERSION, {**rec("b3", "replaced", "- Item = Item B; Count = 5"), "jobhash": ""})   # a row from before the hash
     assert "Item B" not in text(lib)
+
+
+def test_a_shared_picture_block_shows_its_pointer_and_not_its_own_rows_while_the_first_block_applies(lib):
+    store_of(lib).put(PID, VERSION, rec("b3", "replaced", "- Item = Item B; Count = 5"))
+    store_of(lib).put(PID, VERSION, rec("b5", "merged", T.SHARED_ROWS, reason="shared_picture"))
+    lib.mark_tables(PID, VERSION)
+    t = text(lib)
+    assert "Table 3: Items per run.\n" + T.SHARED_ROWS in t and "Item C" not in t and "Item B" in t
+    later = "fedcba9876543210"   # the first block's reading was refused in another reader version: both keep the parser's text
+    store_of(lib).put(PID, later, rec("b3", "kept", "- Item = Item A; Count = 4", reason="ragged"))
+    store_of(lib).put(PID, later, rec("b5", "kept", "- Item = Item C; Count = 6", reason="ragged"))
+    lib.mark_tables(PID, later)
+    assert "Item C" in text(lib) and "Item A" in text(lib) and T.SHARED_ROWS not in text(lib)

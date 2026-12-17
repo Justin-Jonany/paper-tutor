@@ -21,17 +21,19 @@ import sqlite3
 import sys
 import threading
 import time
+import unicodedata
 from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 
 import pymupdf
 
-from pdfparse import table_text   # the reading is written in the parser's own row shape
+from pdfparse import ROW, cell_text, is_number, table_text   # the reading is written in the parser's own row shape
 
 DB_NAME = "tables.db"
-RULES_VERSION = 6          # bump when the box rules, the number check or decide's thresholds change
+RULES_VERSION = 8          # bump when the box rules, the number check or decide's thresholds change
 MARGIN = 4.0               # pt added around the parser's table box (the trial's v1)
+SHARED_OVERLAP = 0.8       # two crops on a page that overlap by more than this share of the smaller one are one picture
 # Trial: every crop was sent at 300 dpi; the largest table crop it read well was 3.9 Mpx (2.7k tokens of
 # context at most for one table), so a bigger crop is rendered at a lower dpi.
 DPI = 300
@@ -65,7 +67,7 @@ PROMPT = ("Transcribe the table in this image to a markdown pipe table. Output o
 ID_RX = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")    # as library.ID_RX
 BLOCK_RX = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$")  # as chats.BLOCK_RX
 VERSION_RX = re.compile(r"^[0-9a-f]{16}$")
-STATUSES = ("same", "replaced", "kept", "unchecked")
+STATUSES = ("same", "replaced", "kept", "unchecked", "merged")
 REJECTIONS = ("length", "degenerate", "empty", "not_a_table", "ragged")
 
 
@@ -184,7 +186,8 @@ def table_jobs(pdf_path, blocks):
     """One job per table block, plus a fallback job for each "Table N" caption the parser left without a
     table block. `blocks` is blocks.json's dict (or just its block list). A job:
     {block, page, box, words (text-layer words inside the box), text (the parser's rows), fallback, hash
-    (block_hash of the block the job was made for)}."""
+    (block_hash of the block the job was made for), shares (the block id of the earlier job whose picture this one
+    shares, None for a job that is read; the box of that earlier job covers both)}."""
     blocks = blocks["blocks"] if isinstance(blocks, dict) else blocks
     by_id = {b["id"]: b for b in blocks}
     taken, capof = set(), {}
@@ -200,7 +203,7 @@ def table_jobs(pdf_path, blocks):
             taken.add(cap)
             capof[b["id"]] = by_id[cap]
     above = _convention(blocks, by_id) > 0
-    jobs, cache = [], {}
+    jobs, cache, planned = [], {}, []
     with pymupdf.open(str(pdf_path)) as doc:
         for b in blocks:
             fallback = False
@@ -223,17 +226,48 @@ def table_jobs(pdf_path, blocks):
             page = doc[b["page"] - 1]
             if b["page"] not in cache:
                 cache[b["page"]] = page_words(page)
-            words = cache[b["page"]]
-            box = _snap(words, box)
-            box = [max(box[0], page.rect.x0), max(box[1], page.rect.y0), min(box[2], page.rect.x1), min(box[3], page.rect.y1)]
-            if box[2] <= box[0] or box[3] <= box[1]:
-                continue
+            box = _fit(page, cache[b["page"]], box)
+            if box:
+                planned.append((b, fallback, box))
+        # The parser sometimes splits one printed table into two table blocks whose crops cover the same area: the
+        # picture is read once, for the first of them, and the others share it (their jobs say so in `shares`).
+        shares = _shared([(b["page"], box) for b, _, box in planned])
+        for k in set(shares.values()):
+            page = doc[planned[k][0]["page"] - 1]
+            both = [planned[k][2]] + [planned[i][2] for i, r in shares.items() if r == k]
+            planned[k] = (*planned[k][:2], _fit(page, cache[planned[k][0]["page"]], [min(v[0] for v in both), min(v[1] for v in both),
+                                                                                   max(v[2] for v in both), max(v[3] for v in both)]))
+        for i, (b, fallback, box) in enumerate(planned):
+            page, words = doc[b["page"] - 1], cache[b["page"]]
             ins = [w for w in words if box[0] <= (w[0] + w[2]) / 2 <= box[2] and box[1] <= (w[1] + w[3]) / 2 <= box[3]]
             turn = _text_dir(page, pymupdf.Rect(*box) & page.rect) if ins else (1, 0)
             jobs.append({"block": b["id"], "page": b["page"], "box": [round(v, 2) for v in box], "words": [w[4] for w in ins],
                          "spans": [_upright(w[:4], turn) for w in ins],
-                         "text": "" if fallback else b.get("text") or "", "fallback": fallback, "hash": block_hash(b)})
+                         "text": "" if fallback else b.get("text") or "", "fallback": fallback, "hash": block_hash(b),
+                         "shares": planned[shares[i]][0]["id"] if i in shares else None})
     return jobs
+
+
+def _fit(page, words, box):
+    """The box grown to whole words and cut to the page; None when nothing is left of it."""
+    box = _snap(words, box)
+    box = [max(box[0], page.rect.x0), max(box[1], page.rect.y0), min(box[2], page.rect.x1), min(box[3], page.rect.y1)]
+    return None if box[2] <= box[0] or box[3] <= box[1] else box
+
+
+def _shared(boxes):
+    """{index: index of the picture it shares} for [(page, box)]: a box that overlaps an earlier one that shares with no
+    other (a "first") on the same page by more than SHARED_OVERLAP of the smaller of the two is a second look at it."""
+    firsts, out = [], {}
+    for i, (page, box) in enumerate(boxes):
+        for k in firsts:
+            small = min(_area(box), _area(boxes[k][1]))
+            if boxes[k][0] == page and small > 0 and _area(_inter(box, boxes[k][1])) > SHARED_OVERLAP * small:
+                out[i] = k
+                break
+        else:
+            firsts.append(i)
+    return out
 
 
 def _upright(r, direction):
@@ -326,9 +360,15 @@ def reading_text(reply):
     return text if isinstance(text, str) else ""
 
 
+class Rows(list):
+    """The rows of a reading. `head` is how many of them sit above the separator line (`|---|---|`): the model's own
+    word for what the header is. None when it wrote no usable separator."""
+    head = None
+
+
 def parse_reading(reply):
-    """-> (rows, None) with rows a list of cell lists (header first, separator line dropped), or
-    (None, reason) with reason one of REJECTIONS.
+    """-> (rows, None) with rows a list of cell lists (header first, separator line dropped; a `Rows`, which
+    remembers how many rows were above the separator), or (None, reason) with reason one of REJECTIONS.
     ragged: the rows must all have the modal cell count, except that at most one row in ten may be one
     cell off (a model that drops a trailing empty cell); the trial's readings that were right were all
     rectangular, and a shifted row ties its numbers to the wrong column names."""
@@ -341,10 +381,14 @@ def parse_reading(reply):
     text = reading_text(reply)
     if not text.strip():
         return None, "empty"
-    rows = []
+    rows, head = [], None
     for line in text.split("\n"):
         line = line.strip()
-        if not line.startswith("|") or _SEP.match(line):
+        if not line.startswith("|"):
+            continue
+        if _SEP.match(line):
+            if head is None:
+                head = len(rows)
             continue
         cells = [re.sub(r"\s+", " ", TAGS.sub("", c.replace("**", "").replace("<br>", " "))).strip() for c in line.strip("|").split("|")]
         rows.append(cells)
@@ -354,7 +398,9 @@ def parse_reading(reply):
     off = [r for r in rows if len(r) != modal]
     if any(abs(len(r) - modal) > 1 for r in off) or len(off) * 10 > len(rows):
         return None, "ragged"
-    return [r + [""] * (modal - len(r)) for r in rows], None
+    out = Rows(r + [""] * (modal - len(r)) for r in rows)
+    out.head = head if head and head < len(rows) else None   # a separator first, or last, says nothing
+    return out, None
 
 
 # ---- the number check --------------------------------------------------------
@@ -692,6 +738,25 @@ def _could_be_in_place(idx, ri, ci, al, read, where, layer, typical, trusted, wo
     return found
 
 
+def _matched(rows, words, spans):
+    """(read, where, layer, al): the numbers of the reading's plain-value cells in row order (`where` the (row, column) of
+    each), the numbers of the layer with their word's box and line (`_layer_numbers`), and which layer number each reading
+    number is matched to (`_align`: {index in read: index in layer})."""
+    read_at, read_items, layer_at, layer_items = _all_items(rows, words)
+    _, _, read_use, layer_use = _settle(read_items, layer_items)
+    in_word = [[] for _ in words]
+    for wi, nums in zip(layer_at, layer_use):
+        in_word[wi].extend(nums)
+    layer = _layer_numbers(words, spans, in_word)
+    plain = {}
+    read, where = [], []
+    for (ri, ci), nums in zip(read_at, read_use):
+        if plain.setdefault((ri, ci), not _LETTER.search(MARKUP.sub(" ", rows[ri][ci]))):
+            read.extend(nums)
+            where.extend([(ri, ci)] * len(nums))
+    return read, where, layer, _align(read, [n for n, _, _ in layer])
+
+
 def check_columns(rows, words, spans, work=None):
     """The cells (row, column) of the reading whose numbers sit where the PDF keeps another column's numbers.
     Only cells of plain values count (no letters in them: a header's words say nothing about where its numbers are).
@@ -710,19 +775,7 @@ def check_columns(rows, words, spans, work=None):
     if not words or len(spans) != len(words):
         return []
     work = work or _Work(MAX_WORK)
-    read_at, read_items, layer_at, layer_items = _all_items(rows, words)
-    _, _, read_use, layer_use = _settle(read_items, layer_items)
-    in_word = [[] for _ in words]
-    for wi, nums in zip(layer_at, layer_use):
-        in_word[wi].extend(nums)
-    layer = _layer_numbers(words, spans, in_word)
-    plain = {}
-    read, where = [], []
-    for (ri, ci), nums in zip(read_at, read_use):
-        if plain.setdefault((ri, ci), not _LETTER.search(MARKUP.sub(" ", rows[ri][ci]))):
-            read.extend(nums)
-            where.extend([(ri, ci)] * len(nums))
-    al = _align(read, [n for n, _, _ in layer])
+    read, where, layer, al = _matched(rows, words, spans)
     cells = {}
     for i in sorted(al):
         cells.setdefault(where[i], []).append(i)
@@ -736,12 +789,187 @@ def check_columns(rows, words, spans, work=None):
     return sorted(c for c in off if not _could_be_in_place(cells[c], *c, al, read, where, layer, typical, trusted, work))
 
 
+# ---- the header check --------------------------------------------------------
+# A reading can have every number right and still drop the words above them: two column groups with the same
+# sub-column names come out with two columns of one name when the group names are left out, where the parser kept
+# the group in the name. The text layer has the words of the header area (above the first row the reading's first
+# data row is matched to, by the numbers: `_matched`); a word of three letters or more of that area that the
+# reading's rows above that row do not have is a lost header word. Both sides are written in one plain form: NFKC (a
+# ligature is its letters), lower case, split at everything that is not a letter or digit, a word hyphenated at the
+# end of a line joined with its continuation. Allowed for, and no more: a word the layer garbled (more than half of
+# its letters not ASCII) and a word the reading has with a character or two different (HEADER_EDITS). Switched off by
+# CHECK_LOST_HEADER, which is off by default.
+CHECK_LOST_HEADER = False   # off: measured on unseen papers it rejected 4 bad and 10 good readings (see DECISIONS.md)
+HEADER_MIN_LETTERS = 3
+HEADER_EDITS = ((8, 2), (4, 1))    # a word of at least this many letters may differ by this many characters
+HYPHENS = "-\u2010\u2011\u00ad"
+
+
+def _pieces(text):
+    return re.findall(r"[^\W_]+", unicodedata.normalize("NFKC", text).casefold())
+
+
+def _differ(a, b, limit):
+    """Whether a and b are within `limit` single-character edits (insert, delete, change) of each other."""
+    if abs(len(a) - len(b)) > limit:
+        return False
+    row = list(range(len(b) + 1))
+    for i, x in enumerate(a, 1):
+        new = [i]
+        for j, y in enumerate(b, 1):
+            new.append(min(row[j] + 1, new[j - 1] + 1, row[j - 1] + (x != y)))
+        row = new
+    return row[-1] <= limit
+
+
+def _present(piece, tokens, stem=False):
+    if piece in tokens or (stem and any(t.startswith(piece) for t in tokens)):
+        return True
+    limit = next((n for size, n in HEADER_EDITS if len(piece) >= size), 0)
+    return bool(limit) and any(_differ(piece, t, limit) for t in tokens)
+
+
+def _header_units(words, spans, area):
+    """The words of the header area as text, a word hyphenated at the end of a line joined with the word of the next
+    line under it; [(text, stem)] where stem says no continuation was found (only its start can be looked for)."""
+    used, out = set(), []
+    for k in sorted(area, key=lambda k: (spans[k][1], spans[k][0])):
+        if k in used:
+            continue
+        text = words[k].strip()
+        if text[-1:] in HYPHENS and len(text) > 1:
+            h = spans[k][3] - spans[k][1]
+            below = [c for c in area if c not in used and c != k and 0.5 * h < (spans[c][1] + spans[c][3]) / 2 - (spans[k][1] + spans[k][3]) / 2 < 2 * h
+                     and spans[c][0] < spans[k][2] and spans[c][2] > spans[k][0]]
+            if below:
+                nxt = min(below, key=lambda c: spans[c][1])
+                used.add(nxt)
+                out.append((text[:-1] + words[nxt].strip(), False))
+            else:
+                out.append((text[:-1], True))
+        else:
+            out.append((text, False))
+    return out
+
+
+def lost_header(rows, words, spans, anywhere=False):
+    """The header-area words of the layer (see above) that the reading lacks: [] when it has them all, and when there is
+    no evidence (no positions, or no number of the reading's data rows found in the layer to say where the header ends).
+    The reading's words are those of the rows above the first matched data row, or of every row with `anywhere`."""
+    if not words or len(spans) != len(words):
+        return []
+    read, where, layer, al = _matched(rows, words, spans)
+    head = getattr(rows, "head", None) or 1
+    first = [i for i in al if where[i][0] >= head]
+    if not first:
+        return []
+    row = min(where[i][0] for i in first)
+    top = min(layer[al[i]][1][1] for i in first if where[i][0] == row)
+    area = [k for k in range(len(words)) if (spans[k][1] + spans[k][3]) / 2 < top]
+    tokens = {p for r in (rows if anywhere else rows[:row]) for c in r for p in _pieces(c)}
+    missing = []
+    for text, stem in _header_units(words, spans, area):
+        for piece in _pieces(text):
+            letters = [c for c in piece if c.isalpha()]
+            if (len(letters) >= HEADER_MIN_LETTERS and sum(c.isascii() for c in letters) * 2 >= len(letters)
+                    and not _present(piece, tokens, stem)):
+                missing.append(piece)
+    return sorted(set(missing))
+
+
 # ---- the decision ------------------------------------------------------------
+# A cell that wraps over several lines is sometimes written by the model as a row of its own under the row it belongs
+# to. Such a continuation row has no label (its first cell is empty), only a few cells (at most CONTINUATION_SHARE of
+# the others, and at least one), each of them under a cell of the row above that has text (a wrapped cell's first line
+# is never empty) and is not a plain number under a plain number (two series, not two lines of one cell). A group
+# heading (its label filled, the others empty) is never one, nor is a row under a group heading or the header.
+CONTINUATION_SHARE = 1 / 3
+_PLAIN_NUMBER = re.compile(r"[-+\u2212]?\d[\d.,]*%?$")
+
+
+def _continues(above, row):
+    cells = [c for c in range(1, len(row)) if row[c].strip()]
+    if row[0].strip() or not cells or len(cells) > max(1, int(CONTINUATION_SHARE * (len(row) - 1))):
+        return False
+    if sum(1 for c in above if c.strip()) < 2:    # the row above is a group heading (or empty), not a row of values
+        return False
+    return all(above[c].strip() and not (_PLAIN_NUMBER.match(row[c].strip()) and _PLAIN_NUMBER.match(above[c].strip()))
+               for c in cells)
+
+
+def _merge_continuations(rows, first=0):
+    """The rows with every continuation row folded into the row above it, cell by cell, joined with a space. The first
+    `first` rows are never folded (when the header is not known, the second row may be a second header row)."""
+    out = []
+    for i, row in enumerate(rows):
+        row = [c.strip() for c in row]
+        if i >= first and out and _continues(out[-1], row):
+            out[-1] = [f"{a} {b}" if b else a for a, b in zip(out[-1], row)]
+        else:
+            out.append(row)
+    return out
+
+
+MAX_HEADER_ROWS = 4    # as the parser's own guess: a header is never taller than this
+
+
+def _below_separator(head, data):
+    """How many rows at the top of `data` are really header rows. A markdown table has one header line above its
+    separator, so a table with two header rows (groups of columns over their sub-columns) is written with the second
+    below it. Those rows are the ones between the separator and the first row with a number in a column after the
+    first, and only when the reading has such a row at all: an all-text table has nothing to say where its header
+    ends, so its header is what is above the separator. A row with one value only is a group heading, data."""
+    first = next((i for i, r in enumerate(data) if any(is_number(c) for c in r[1:])), None)
+    n = 0
+    while (first is not None and n < first and len(head) + n < MAX_HEADER_ROWS and n < len(data) - 1
+           and len({c for c in data[n] if c}) > 1):
+        n += 1
+    return n
+
+
+def _written(head_rows, data_rows):
+    """The parser's table text (pdfparse.table_text) for a table whose header rows are known: the rows above the
+    separator are the header, and so are the text-only rows right below it (`_below_separator`); the rest is data.
+    table_text has to guess where the header ends, which a reading mostly does not need (it took data rows of an
+    all-text table for column names, and a second header row for data), so its second half is written out here with the
+    header given; the row shape is the same, a lone value is a '[group]' of the rows below it. None when either part
+    is empty (the caller then lets table_text decide)."""
+    head = [r for r in ([cell_text(c) for c in row] for row in head_rows) if any(r)]
+    data = [r for r in ([cell_text(c) for c in row] for row in data_rows) if any(r)]
+    if not head or not data:
+        return None
+    width = max(len(r) for r in head + data)
+    head = [r + [""] * (width - len(r)) for r in head]
+    data = _merge_continuations([r + [""] * (width - len(r)) for r in data])
+    extra = _below_separator(head, data)
+    head, data = head + data[:extra], data[extra:]
+    for row in head[:-1]:                          # a group header spans the columns to its right
+        for c in range(2, width):
+            if not row[c] and row[c - 1]:
+                row[c] = row[c - 1]
+    names = [" / ".join(dict.fromkeys(row[c] for row in head if row[c])) for c in range(width)]
+    lines, group = [], ""
+    for row in data:
+        filled = [(h, v) for h, v in zip(names, row) if v]
+        if len({v for _, v in filled}) == 1:       # a lone value is a group label such as "Trained"
+            group = filled[0][1]
+            continue
+        pairs = "; ".join(f"{h} = {v}" if h else v for h, v in filled)
+        lines.append(f"{ROW}[{group}] {pairs}" if group else f"{ROW}{pairs}")
+    return "\n".join(lines)
+
+
 def to_block_text(rows):
     """The reading as the parser writes a table block: '- Col = value; Col = value' lines, a lone value
-    row as the '[group]' of the rows after it. The parser's own function does it, header rows found
-    the same way, so nothing downstream sees a difference."""
-    return table_text([list(r) for r in rows])
+    row as the '[group]' of the rows after it, a continuation row (see `_continues`) part of the row above it. A reading that has its separator line has its header rows
+    (those above it) and is written by `_written`; one without it goes through the parser's own function,
+    which finds the header rows itself. Either way nothing downstream sees a difference in shape."""
+    head = getattr(rows, "head", None)
+    if head:
+        text = _written(rows[:head], rows[head:])
+        if text is not None:
+            return text
+    return table_text(_merge_continuations(rows, 2))
 
 
 def _norm(text):
@@ -780,7 +1008,24 @@ def decide(parser_block, rows, check, rejected=None):
     if len(check.get("shifted") or ()) >= MIN_SHIFTED:
         out["reason"] = "shifted_columns"
         return out
+    if CHECK_LOST_HEADER and check.get("lost_header"):   # words of the header area that the reading left out (lost_header)
+        out["reason"] = "lost_header"
+        return out
     return {**out, "status": "replaced", "text": new, "reason": None}
+
+
+SHARED_ROWS = "(the rows of this table are in the table above)"
+
+
+def shared_record(job, root):
+    """The record of a table block that shares its picture with an earlier one (job["shares"]), made from the record of
+    that earlier block, which holds the reading of the whole picture. When that reading is in the paper's text
+    (replaced, same or unchecked) the rows are there once and this block says so: status `merged`, a one-line pointer
+    for its text. Otherwise the reading was not accepted, and this block keeps the parser's text as the other one does."""
+    base = {"block": job["block"], "raw": "", "fallback": job["fallback"], "seconds": 0, "unverified": [], "missing": []}
+    if root["status"] in ("replaced", "same", "unchecked"):
+        return {**base, "status": "merged", "text": SHARED_ROWS, "reason": "shared_picture"}
+    return {**base, "status": "kept", "text": job["text"], "reason": root["reason"]}
 
 
 def read_one(job, png, post):
@@ -793,6 +1038,8 @@ def read_one(job, png, post):
     check = check_numbers(rows, job["words"]) if rows else None
     if check and check["checked"]:
         check["shifted"] = check_columns(rows, job["words"], job.get("spans") or [])
+        if CHECK_LOST_HEADER:
+            check["lost_header"] = lost_header(rows, job["words"], job.get("spans") or [])
     d = decide({"text": job["text"]}, rows, check, rejected)
     return {**d, "block": job["block"], "raw": reading_text(reply)[:MAX_RAW], "fallback": job["fallback"], "seconds": seconds}
 
@@ -829,7 +1076,31 @@ def _v2(db):
     db.execute("ALTER TABLE readings ADD COLUMN jobhash TEXT NOT NULL DEFAULT ''")
 
 
-MIGRATIONS = [_v1, _v2]
+def _v3(db):
+    # a new status, `merged` (a table block that shares its picture with an earlier one): the CHECK has to change, so the table is rebuilt
+    cols = "paper, block, version, status, text, raw, reason, unverified, missing, fallback, seconds, created, jobhash"
+    db.execute("""CREATE TABLE readings_new (
+        paper TEXT NOT NULL,
+        block TEXT NOT NULL,
+        version TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('same', 'replaced', 'kept', 'unchecked', 'merged')),
+        text TEXT NOT NULL,
+        raw TEXT NOT NULL,
+        reason TEXT,
+        unverified TEXT NOT NULL DEFAULT '[]',
+        missing TEXT NOT NULL DEFAULT '[]',
+        fallback INTEGER NOT NULL DEFAULT 0,
+        seconds REAL NOT NULL DEFAULT 0,
+        created TEXT NOT NULL,
+        jobhash TEXT NOT NULL DEFAULT '',
+        PRIMARY KEY (paper, block, version)
+    )""")
+    db.execute(f"INSERT INTO readings_new ({cols}) SELECT {cols} FROM readings")
+    db.execute("DROP TABLE readings")
+    db.execute("ALTER TABLE readings_new RENAME TO readings")
+
+
+MIGRATIONS = [_v1, _v2, _v3]
 
 
 def _ids(pid, blocks=(), version=None):

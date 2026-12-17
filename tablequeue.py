@@ -47,6 +47,7 @@ HTTP_TIMEOUT = 600    # seconds the engine may stay silent: a table took up to 1
 KEPT_WHY = {"unverified_numbers": "a number did not match the PDF", "lost_numbers": "numbers were missing from the reading",
             "length": "the reading ran too long", "degenerate": "the reading ran on with empty or repeated rows", "empty": "the reading was empty", "not_a_table": "the reading was not a table",
             "ragged": "the reading was not a clean table", "shifted_columns": "values sat under the wrong column names",
+            "lost_header": "words of the table's header were missing from the reading",
             "reader_failed": "the reader failed",
             "render_failed": "the picture could not be made", "too_large": "the table was too large to read",
             "unknown": "no reason was kept"}
@@ -231,7 +232,7 @@ class TableQueue:
         plain-words reason, never table text."""
         plan = self._plans.get(pid)
         version = self._version
-        empty = {"done": 0, "total": 0, "replaced": 0, "same": 0, "kept": 0, "unchecked": 0, "kept_why": []}
+        empty = {"done": 0, "total": 0, "replaced": 0, "same": 0, "kept": 0, "unchecked": 0, "merged": 0, "kept_why": []}
         if plan is None:
             m = self.lib.get(pid)
             if not m or m.get("state") != "ready":
@@ -318,10 +319,14 @@ class TableQueue:
             and isinstance(j.get("box"), list) and len(j["box"]) == 4 and isinstance(j.get("words"), list)
             and isinstance(j.get("spans"), list) and len(j["spans"]) == len(j["words"])
             and isinstance(j.get("text"), str) and isinstance(j.get("fallback"), bool) and isinstance(j.get("hash"), str)
+            and (j.get("shares") is None or isinstance(j["shares"], str))
             for j in jobs))
         if not ok:
             raise ChildFailed("the PDF reader's answer had the wrong shape")
-        return [j for j in jobs if tableread.BLOCK_RX.fullmatch(j["block"])]
+        jobs = [j for j in jobs if tableread.BLOCK_RX.fullmatch(j["block"])]
+        ids = {j["block"] for j in jobs}
+        # a job that shares a picture needs the job it shares it with, which is always an earlier one
+        return [j if j.get("shares") in ids else {**j, "shares": None} for j in jobs]
 
     def _child_run(self, cmd, limit, cap):
         """Run `cmd` (no shell, stdin closed) with a time limit and return what it wrote to stdout (at most `cap`
@@ -403,6 +408,8 @@ class TableQueue:
             jobs = self._jobs(m)
             if not jobs or version is None:
                 continue
+            if self._share(m, jobs, version):
+                return True   # records were stored; look again
             pending = set(self.store.pending(m["id"], [j["block"] for j in jobs], version, {j["block"]: j["hash"] for j in jobs}))
             if pending and m.get("tables_version") == version:
                 # a reading went stale (the paper was parsed again): readings apply all together or not at all
@@ -411,8 +418,9 @@ class TableQueue:
                 if m.get("tables_version") != version:   # a stop between the last record and the mark, or a new reader
                     self._mark(m["id"], version)
                 continue
-            if todo is None:
-                todo = (m, next(j for j in jobs if j["block"] in pending))
+            first = next((j for j in jobs if j["block"] in pending and not j.get("shares")), None)   # a shared table waits for its first
+            if todo is None and first:
+                todo = (m, first)
         if todo is None:
             self._why = ""
             return False
@@ -506,6 +514,8 @@ class TableQueue:
             self.store.put(pid, version, {**rec, "jobhash": job["hash"]})
             self._failures.pop((pid, job["block"]), None)
             plan = self._plans.get(pid)
+            if plan and plan["jobs"] is not None:
+                self._share_records(pid, plan["jobs"], version)
             if plan and plan["jobs"] is not None and not self.store.pending(
                     pid, [j["block"] for j in plan["jobs"]], version, {j["block"]: j["hash"] for j in plan["jobs"]}):
                 self._mark(pid, version)
@@ -513,6 +523,38 @@ class TableQueue:
     def _mark(self, pid, version):
         if self.lib.mark_tables(pid, version) and self._applied is not None:
             self._applied(pid)
+
+    def _share_records(self, pid, jobs, version):
+        """Store the record of every job that shares its picture with another one, made from the record of that other
+        job (tableread.shared_record), when it has one and the stored record is not that already. Returns whether
+        anything was stored. The caller holds `_mutex`. Never reads the engine: a table whose picture was read just
+        needs the pointer or the parser's text, so a restart between the two records finishes it here."""
+        sharers = [j for j in jobs if j.get("shares")]
+        if not sharers:
+            return False
+        hashes = {j["block"]: j["hash"] for j in jobs}
+        have = self.store.get(pid, version, hashes)
+        stored = False
+        for j in sharers:
+            root = have.get(j["shares"])
+            if root is None:
+                continue
+            rec = tableread.shared_record(j, root)
+            mine = have.get(j["block"])
+            if not mine or any(mine[k] != rec[k] for k in ("status", "text", "reason")):
+                self.store.put(pid, version, {**rec, "jobhash": j["hash"]})
+                stored = True
+        return stored
+
+    def _share(self, m, jobs, version):
+        pid = m["id"]
+        if not any(j.get("shares") for j in jobs):
+            return False
+        with self._mutex:
+            cur = self.lib.get(pid)
+            if cur is None or cur.get("sha256") != m.get("sha256") or cur.get("state") != "ready":
+                return False
+            return self._share_records(pid, jobs, version)
 
     def discard(self, pid):
         """The paper was deleted: its readings go, and one that comes back late from the engine is dropped."""

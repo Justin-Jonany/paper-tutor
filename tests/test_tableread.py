@@ -9,7 +9,7 @@ import pytest
 
 import library
 import tableread as T
-from pdfparse import parse_pdf
+from pdfparse import parse_pdf, table_text
 
 W, H = 612, 792
 PROSE = ("Entries were sorted into sets before any measurement was taken and the sorting was repeated "
@@ -185,6 +185,53 @@ def test_sideways_text_is_turned_upright(tmp_path, spin):
     diff = sum(abs(x - y) for x, y in zip(a.samples[:n], b.samples[:n])) / n
     assert diff < 12                                         # the same picture; a wrong turn would be near 60+
     assert sb["words"] and set(sb["words"]) >= {"Item", "12.5"}
+
+
+def test_two_table_blocks_over_one_picture_share_it(pdf):
+    blocks = paper_blocks(pdf)
+    whole = blocks[2]["bbox"]
+    low = [whole[0], whole[1] + 0.5 * (whole[3] - whole[1]), whole[2], whole[3]]   # the lower half: all of it inside the whole
+    blocks.insert(3, block(5, "table", low, "- Item = Item C; Group 1 = -3.1"))
+    jobs = {j["block"]: j for j in T.table_jobs(pdf, blocks)}
+    assert jobs["b3"]["shares"] is None and jobs["b5"]["shares"] == "b3"
+    assert set(jobs["b3"]["words"]) >= {"Group", "12.5", "40.0"}            # the first one's picture holds the whole table
+
+
+def test_the_picture_of_the_first_covers_both_crops(pdf):
+    blocks = paper_blocks(pdf)
+    whole = blocks[2]["bbox"]
+    # the second box reaches 10 points further down: it overlaps the first by 85% of the smaller one
+    blocks.insert(3, block(5, "table", [whole[0], whole[1] + 4, whole[2], whole[3] + 10], "- x"))
+    jobs = {j["block"]: j for j in T.table_jobs(pdf, blocks)}
+    assert jobs["b5"]["shares"] == "b3"
+    assert jobs["b3"]["box"][3] >= whole[3] + 10 + T.MARGIN - 1e-6 or jobs["b3"]["box"][3] >= jobs["b5"]["box"][3] - 1e-6
+
+
+def test_crops_that_overlap_less_than_the_threshold_or_lie_on_other_pages_are_two_pictures(pdf):
+    blocks = paper_blocks(pdf)
+    whole = blocks[2]["bbox"]
+    h = whole[3] - whole[1]
+    top = [whole[0], whole[1], whole[2], whole[1] + 0.55 * h]
+    bottom = [whole[0], whole[1] + 0.45 * h, whole[2], whole[3]]     # the two halves overlap by 10% of the table
+    jobs = T.table_jobs(pdf, [blocks[0], blocks[1], dict(blocks[2], bbox=top, id="b3"), block(5, "table", bottom, "- x"), blocks[3]])
+    assert [j["shares"] for j in jobs] == [None, None]
+    other_page = block(5, "table", whole, "- x", page=2)
+    with pymupdf.open() as doc:
+        doc.insert_pdf(pymupdf.open(pdf))
+        doc.insert_pdf(pymupdf.open(pdf))
+        two = pdf.with_name("two.pdf")
+        doc.save(two)
+    assert [j["shares"] for j in T.table_jobs(two, blocks + [other_page])] == [None, None]
+
+
+def test_a_shared_table_records_follow_the_reading_of_the_first():
+    job = {"block": "b5", "text": "- parser", "fallback": False}
+    for status in ("replaced", "same", "unchecked"):
+        rec = T.shared_record(job, {"status": status, "reason": None, "text": "x"})
+        assert (rec["status"], rec["text"], rec["reason"]) == ("merged", T.SHARED_ROWS, "shared_picture")
+    rec = T.shared_record(job, {"status": "kept", "reason": "lost_numbers", "text": "- other"})
+    assert (rec["status"], rec["text"], rec["reason"]) == ("kept", "- parser", "lost_numbers")
+    assert "merged" in T.STATUSES
 
 
 def test_a_caption_with_no_table_block_gets_a_fallback_job(tmp_path):
@@ -418,7 +465,7 @@ def test_underlined_and_emphasised_cells_keep_their_numbers():
     table = "| Item | v |\n|---|---|\n| a | <u>12.5</u> |\n| b | <b>7.25</b> <i>x</i>|\n| c | <sup>2</sup>9 |"
     rows, _ = T.parse_reading(reply(table))
     assert rows == [["Item", "v"], ["a", "12.5"], ["b", "7.25 x"], ["c", "29"]]
-    assert T.RULES_VERSION == 6
+    assert T.RULES_VERSION == 8
 
 
 # ---- the same number in another written form -------------------------------------------
@@ -712,6 +759,104 @@ def test_to_block_text_matches_what_the_parser_writes_and_the_app_reads(tmp_path
     assert len(pieces) >= 2 and all(p.startswith("Table 1: cap\n- ") for p in pieces)
 
 
+def text_of(markdown):
+    return T.to_block_text(T.parse_reading(reply(markdown))[0])
+
+
+def test_the_rows_above_the_separator_are_the_header_whatever_the_cells_hold():
+    # a first column that repeats a merged cell and no numbers: the parser's guess takes two data rows for header rows
+    md = "| Model | Type | Size |\n|---|---|---|\n| | big | large |\n| | tiny | small |\n| | mid | medium |"
+    rows = T.parse_reading(reply(md))[0]
+    assert rows.head == 1
+    assert "Type = big" not in table_text([list(r) for r in rows])   # the parser's guess makes column names of data rows
+    assert text_of(md).split("\n") == ["- Type = big; Size = large", "- Type = tiny; Size = small", "- Type = mid; Size = medium"]
+
+
+def test_a_second_header_row_is_header_when_it_is_above_the_separator():
+    md = "| Model | Results | |\n| | 2020 | 2021 |\n|---|---|---|\n| m1 | 1.5 | 2.5 |\n| m2 | 3.5 | 4.5 |"
+    rows = T.parse_reading(reply(md))[0]
+    assert rows.head == 2
+    assert text_of(md).split("\n") == ["- Model = m1; Results / 2020 = 1.5; Results / 2021 = 2.5",
+                                      "- Model = m2; Results / 2020 = 3.5; Results / 2021 = 4.5"]
+
+
+def test_everything_below_the_separator_is_data_even_when_it_looks_like_a_header():
+    md = "| Model | Score |\n|---|---|\n| Dev | |\n| m1 | 1.5 |"
+    assert text_of(md) == "- [Dev] Model = m1; Score = 1.5"
+
+
+def test_a_second_header_row_written_below_the_separator_is_still_header():
+    # markdown has one header line, so a model writes the sub-columns of a column group as the first row under it
+    md = ("| Model | Seen | | Unseen | |\n|---|---|---|---|---|\n| | Acc | F1 | Acc | F1 |\n"
+          "| m1 | 1.5 | 2.5 | 3.5 | 4.5 |\n| m2 | 5.5 | 6.5 | 7.5 | 8.5 |")
+    assert T.parse_reading(reply(md))[0].head == 1
+    assert text_of(md).split("\n") == ["- Model = m1; Seen / Acc = 1.5; Seen / F1 = 2.5; Unseen / Acc = 3.5; Unseen / F1 = 4.5",
+                                      "- Model = m2; Seen / Acc = 5.5; Seen / F1 = 6.5; Unseen / Acc = 7.5; Unseen / F1 = 8.5"]
+    # it ends at the first row with a number in it, and a lone value (a group heading) is data
+    md = "| Model | Score |\n|---|---|\n| Trained | |\n| m1 | 1.5 |\n| m2 | 2.5 |"
+    assert text_of(md).split("\n") == ["- [Trained] Model = m1; Score = 1.5", "- [Trained] Model = m2; Score = 2.5"]
+    md = "| Model | Acc | F1 |\n|---|---|---|\n| | a | b |\n| m1 | 1.5 | 2.5 |\n| | c | d |\n| m2 | 3.5 | 4.5 |"
+    assert text_of(md).split("\n") == ["- Model = m1; Acc / a = 1.5; F1 / b = 2.5", "- Acc / a = c; F1 / b = d",
+                                      "- Model = m2; Acc / a = 3.5; F1 / b = 4.5"]
+    # a table with no number at all has nothing to say where its header ends: it ends at the separator
+    md = "| Model | Kind | Size |\n|---|---|---|\n| a | big | large |\n| | tiny | small |\n| | mid | medium |"
+    assert text_of(md).split("\n")[0] == "- Model = a; Kind = big; Size = large"
+
+
+def test_a_reading_without_a_usable_separator_is_written_as_the_parser_would():
+    for md in ("| Item | A | B |\n| x | 1.5 | 2.5 |\n| y | 3.5 | 4.5 |",
+               "|---|---|---|\n| Item | A | B |\n| x | 1.5 | 2.5 |\n| y | 3.5 | 4.5 |",
+               "| Item | A | B |\n| x | 1.5 | 2.5 |\n| y | 3.5 | 4.5 |\n|---|---|---|"):
+        rows = T.parse_reading(reply(md))[0]
+        assert rows.head is None
+        assert T.to_block_text(rows) == table_text([list(r) for r in rows])
+    assert T.to_block_text([["Item", "A"], ["x", "1.5"]]) == "- Item = x; A = 1.5"   # plain lists too
+
+
+def test_a_continuation_row_joins_the_row_above_it_not_the_row_below():
+    md = ("| Model | Notes | Score | Rank |\n|---|---|---|---|\n| m1 | wraps over | 12.5 | 3 |\n| | | (0.3) | |\n"
+          "| m2 | short | 2.5 | 4 |")
+    assert text_of(md).split("\n") == ["- Model = m1; Notes = wraps over; Score = 12.5 (0.3); Rank = 3",
+                                      "- Model = m2; Notes = short; Score = 2.5; Rank = 4"]
+    md = "| Model | Notes | Score | Rank |\n|---|---|---|---|\n| m1 | wraps over | 1.5 | 3 |\n| | two lines | | |\n| m2 | short | 2.5 | 4 |"
+    assert text_of(md).split("\n") == ["- Model = m1; Notes = wraps over two lines; Score = 1.5; Rank = 3",
+                                      "- Model = m2; Notes = short; Score = 2.5; Rank = 4"]
+    # without a separator, from the third row on
+    rows = [["Model", "Notes", "Score", "Rank"], ["m1", "wraps over", "1.5", "3"], ["", "two lines", "", ""], ["m2", "short", "2.5", "4"]]
+    assert T.to_block_text(rows).split("\n")[0] == "- Model = m1; Notes = wraps over two lines; Score = 1.5; Rank = 3"
+
+
+def test_a_group_heading_still_heads_the_rows_below_it():
+    md = ("| Model | Notes | Score |\n|---|---|---|\n| Trained | | |\n| m1 | wraps over | 1.5 |\n| | two lines | |\n"
+          "| Frozen | | |\n| m2 | short | 2.5 |")
+    assert text_of(md).split("\n") == ["- [Trained] Model = m1; Notes = wraps over two lines; Score = 1.5",
+                                      "- [Frozen] Model = m2; Notes = short; Score = 2.5"]
+
+
+@pytest.mark.parametrize("rows", [
+    [["m1", "a", "1.5"], ["", "", "2.5"], ["m2", "b", "3.5"]],                # a number under a number: another value, not a wrapped line
+    [["Trained", "", ""], ["", "two lines", ""], ["m2", "b", "3.5"]],         # under a group heading
+    [["m1", "a", "1.5", "7"], ["", "b", "c", ""], ["m2", "d", "3.5", "8"]],     # more than a third of the cells
+    [["m1", "", "1.5"], ["", "wraps", ""], ["m2", "d", "3.5"]],               # nothing above the cell to continue
+    [["m1", "a", "1.5"], ["m1b", "wraps", ""], ["m2", "d", "3.5"]],           # it has a label of its own
+])
+def test_what_is_not_a_continuation_row_is_written_as_before(rows):
+    md = "| N | A | B |\n|---|---|---|\n" + "\n".join("| " + " | ".join(r) + " |" for r in rows)
+    md = md.replace("| N | A | B |\n|---|---|---|", "| N | A | B | C |\n|---|---|---|---|" if len(rows[0]) == 4 else "| N | A | B |\n|---|---|---|")
+    rows_read = T.parse_reading(reply(md))[0]
+    assert T._merge_continuations(rows_read[rows_read.head:]) == [[c.strip() for c in r] for r in rows_read[rows_read.head:]]
+
+
+def test_a_reading_with_its_separator_reads_as_the_parser_writes_an_ordinary_table():
+    for rows in ([HEAD] + ROWS,
+                 [["Item", "Count"], ["Item A", "4"], ["Trained", ""], ["Item B", "5"]],
+                 [["Name", "Set", "", ""], ["r1", "1.5", "2.5", "3.5"], ["r2", "", "", "4.5"]]):
+        md = T.parse_reading(reply("\n".join(["| " + " | ".join(r) + " |" for r in rows[:1]] + ["|" + "---|" * len(rows[0])]
+                                             + ["| " + " | ".join(r) + " |" for r in rows[1:]])))[0]
+        assert md.head == 1
+        assert T.to_block_text(md) == table_text([list(r) for r in rows])
+
+
 def test_with_the_real_parser_the_whole_chain_agrees(tmp_path):
     pdf = synthetic_table_paper(tmp_path / "s.pdf")
     data = parse_pdf(pdf, tmp_path / "pkg", "syn")
@@ -893,6 +1038,93 @@ def test_a_reading_is_not_rejected_for_writing_values_without_the_names_the_pars
     assert not hasattr(T, "unnamed_values")
 
 
+# ---- the header check ---------------------------------------------------------------
+def head_layer(header, nrows=4):
+    """words and spans of a layer: `header` is a list of lines of (text, centre x), then nrows rows of three numbers with
+    a label word, 12 points apart; column centres COLS, labels at 40."""
+    placed = list(header) + [[(f"r{r}", 40)] + plain(r) for r in range(nrows)]
+    return grid(placed)
+
+
+def md_head(head, nrows=4, second=None):
+    lines = ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
+    if second:
+        lines.append("| " + " | ".join(second) + " |")
+    return "\n".join(lines + ["| " + " | ".join([f"r{r}"] + values(r)) + " |" for r in range(nrows)])
+
+
+def lost(header, markdown, nrows=4, **kw):
+    words, spans = head_layer(header, nrows)
+    return T.lost_header(T.parse_reading(reply(markdown))[0], words, spans, **kw)
+
+
+GROUPED = [[("Seen", 150), ("Unseen", 250)], [("Model", 40), ("Score", 100), ("Score", 200), ("Score", 300)]]
+
+
+def test_a_reading_that_leaves_out_the_group_names_has_lost_header_words():
+    dropped = md_head(["Model", "Score", "Score", "Score"])
+    assert lost(GROUPED, dropped) == ["seen", "unseen"]
+    assert lost(GROUPED, md_head(["Model", "Score", "Seen Score", "Unseen Score"])) == []
+    assert lost(GROUPED, md_head(["", "Seen", "", "Unseen"], second=["Model", "Score", "Score", "Score"])) == []   # a header row of its own
+
+
+def test_a_dropped_group_name_makes_a_reading_kept_with_its_own_reason_(monkeypatch):
+    monkeypatch.setattr(T, "CHECK_LOST_HEADER", True)
+    words, spans = head_layer(GROUPED)
+    job = {"block": "b1", "page": 1, "box": [0, 0, 1, 1], "words": words, "spans": spans, "text": "- old", "fallback": False}
+    rec = T.read_one(job, b"png", lambda b: reply(md_head(["Model", "Score", "Score", "Score"])))
+    assert (rec["status"], rec["reason"], rec["text"]) == ("kept", "lost_header", "- old")
+    rec = T.read_one(job, b"png", lambda b: reply(md_head(["Model", "Seen Score", "Unseen Score", "Score"])))
+    assert rec["status"] == "replaced"
+    monkeypatch.setattr(T, "CHECK_LOST_HEADER", False)
+    rec = T.read_one(job, b"png", lambda b: reply(md_head(["Model", "Score", "Score", "Score"])))
+    assert (rec["status"], rec["reason"]) == ("replaced", None)
+
+
+def test_by_default_a_reading_lacking_a_header_word_is_not_rejected():
+    assert T.CHECK_LOST_HEADER is False
+    words, spans = head_layer(GROUPED)
+    job = {"block": "b1", "page": 1, "box": [0, 0, 1, 1], "words": words, "spans": spans, "text": "- old", "fallback": False}
+    rec = T.read_one(job, b"png", lambda b: reply(md_head(["Model", "Score", "Score", "Score"])))
+    assert (rec["status"], rec["reason"]) == ("replaced", None)
+
+
+def test_a_word_of_the_header_is_looked_for_in_the_rows_above_the_first_data_row_only():
+    # the group names written as the first cells of the data rows (every value then sits one column off) are not header words
+    md = "| Model | Score | Score | Score |\n|---|---|---|---|\n| Seen | r0 | 0.1 | 0.2 |"
+    assert lost(GROUPED, md_head(["Model", "Score", "Score", "Score"])) == ["seen", "unseen"]
+    stray = md_head(["Model", "Score", "Score", "Score"]).replace("| r0 |", "| Seen Unseen r0 |")
+    assert lost(GROUPED, stray) == ["seen", "unseen"] and lost(GROUPED, stray, anywhere=True) == []
+
+
+def test_what_the_check_allows_for():
+    header = [[("Model", 40), ("Performance", 150), ("ﬁnal", 250), ("Éèêë", 300), ("of", 340), ("N", 360)]]
+    ok = md_head(["Model", "Performance", "final", "x"])
+    assert lost(header, ok) == []                                                         # a ligature, words under three letters, a garbled word
+    assert lost(header, md_head(["Model", "Performanse", "final", "x"])) == []          # a character different in a word of eight letters
+    assert lost(header, md_head(["Model", "Performanxe", "final", "x"])) == []
+    assert lost(header, md_head(["Model", "Perfoxmanxe", "final", "x"])) == []          # two, in a word of eleven
+    assert lost(header, md_head(["Model", "Perfxxmanxe", "final", "x"])) == ["performance"]   # three
+    assert lost([[("Model", 40), ("Acc", 150), ("Seen", 250)]], md_head(["Model", "Ace", "Seem", "x"])) == ["acc"]   # three letters: no slack; four: one
+
+
+def test_a_word_hyphenated_at_the_end_of_a_line_is_the_joined_word():
+    header = [[("Model", 40), ("Perfor-", 150)], [("mance", 150), ("Score", 250)]]
+    assert lost(header, md_head(["Model", "Performance", "Score", "x"])) == []
+    assert lost(header, md_head(["Model", "Score", "x", "y"])) == ["performance"]
+    assert lost([[("Model", 40), ("Perfor-", 150)]], md_head(["Model", "Performance", "x", "y"])) == []   # no continuation: its start is looked for
+    assert lost([[("Model", 40), ("Perfor-", 150)]], md_head(["Model", "Score", "x", "y"])) == ["perfor"]
+
+
+def test_no_evidence_is_no_lost_header():
+    words, spans = head_layer(GROUPED)
+    rows = T.parse_reading(reply(md_head(["Model", "Score", "Score", "Score"])))[0]
+    assert T.lost_header(rows, words, []) == [] and T.lost_header(rows, [], []) == []
+    other = T.parse_reading(reply("| Model | A | B | C |\n|---|---|---|---|\n| r | 91.5 | 92.5 | 93.5 |\n| r | 94.5 | 95.5 | 96.5 |"))[0]   # no number of it is in the layer
+    assert T.lost_header(other, words, spans) == []
+    assert T.lost_header([["a", "b"], ["c", "d"]], ["Seen", "Unseen"], [[0, 0, 5, 5], [6, 0, 9, 5]]) == []
+
+
 def test_a_page_set_sideways_is_checked_along_the_rows_of_the_table(tmp_path):
     # the table's text runs upward: its columns are bands of y on the page, and the rows run left to right in
     # reading order, so x of the upright frame is -y
@@ -1061,7 +1293,7 @@ def test_store_put_get_pending_counts_delete(store):
     assert set(got) == {"b3", "b9"} and got["b3"]["unverified"] == ["7.26"] and got["b9"]["fallback"] is True
     assert got["b9"]["reason"] == "ragged" and got["b3"]["seconds"] == 3.5 and got["b3"]["created"]
     assert store.pending(PID, ["b3", "b4", "b9", "b5"], v) == ["b4", "b5"]
-    assert store.counts(PID, v) == {"same": 0, "replaced": 1, "kept": 1, "unchecked": 0}
+    assert store.counts(PID, v) == {"same": 0, "replaced": 1, "kept": 1, "unchecked": 0, "merged": 0}
     store.put(PID, v, record("b3", "same"))                 # the same key is replaced, not added
     assert store.counts(PID, v)["same"] == 1 and len(store.get(PID, v)) == 2
     store.delete_paper(PID)
@@ -1149,6 +1381,24 @@ def test_kept_reasons_counts_only_the_kept_tables(store):
     store.put(PID, "0123456789abcdef", record("b4", "replaced"))
     assert store.kept_reasons(PID, "0123456789abcdef") == {"length": 2, "unknown": 1}
     assert store.kept_reasons(PID, "fedcba9876543210") == {}
+
+
+def test_a_file_from_before_merged_is_migrated_with_its_rows_and_then_takes_the_new_status(tmp_path):
+    path = tmp_path / T.DB_NAME
+    old = sqlite3.connect(path)
+    T._v1(old)
+    T._v2(old)
+    old.execute("PRAGMA user_version = 2")
+    v = T.reader_version("m")
+    old.execute("INSERT INTO readings (paper, block, version, status, text, raw, created, jobhash) VALUES (?, 'b3', ?, 'kept', '- x', 'r', 'now', 'h')",
+                (PID, v))
+    old.commit()
+    old.close()
+    s = T.Store(path)
+    assert s.recovered is None and s.get(PID, v)["b3"]["raw"] == "r" and s.get(PID, v)["b3"]["jobhash"] == "h"
+    s.put(PID, v, record("b5", "merged", text=T.SHARED_ROWS))
+    assert s.counts(PID, v) == {"same": 0, "replaced": 0, "kept": 1, "unchecked": 0, "merged": 1}
+    s.close()
 
 
 # ---- readings are tied to the block they were read for -------------------------------
