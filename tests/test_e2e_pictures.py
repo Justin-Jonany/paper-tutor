@@ -66,13 +66,13 @@ def test_the_27b_is_sent_the_text_only_and_the_page_says_it_reads_only_the_text(
     open_pdf(page, t)
     expect(page.locator("#model-btn")).to_have_text(re.compile("Slower, better \\(27B\\)"))
     drag_region_chip(page)
-    expect(page.locator("#q-chips .qmark")).to_have_text("text only: this model cannot read pictures")
+    expect(page.locator("#q-chips .qmark")).to_have_text("text only: pictures are not sent to this model")
     page.fill("#q", "what is in this picture?")
     page.press("#q", "Enter")
     expect(page.locator(".msg.bot")).to_contain_text("Answer from")
-    expect(page.locator(".atts .rg figcaption")).to_have_text("Region of page 1 · text only: this model cannot read pictures")
-    note = "Pictures: this model reads only the text under a region, not its picture."
-    expect(page.locator(".mstate .note", has_text="Pictures:")).to_have_text(note)
+    expect(page.locator(".atts .rg figcaption")).to_have_text("Region of page 1 · text only: pictures are not sent to this model")
+    note = "Pictures are not sent to this model: it reads only the text under a region."
+    expect(page.locator(".mstate .note", has_text="Pictures are not sent")).to_have_text(note)
     expect(page.locator("#pictures-state")).to_have_text(note)
     (req,) = sent_to_engine(rig, F27)
     assert req["images"] == [] and "no picture of it is available to you" in req["last"] and "Alpha line one" in req["last"]

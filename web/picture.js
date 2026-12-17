@@ -3,7 +3,7 @@
 // anything is sent, uses the same words for what the loaded model will get.
 export function pictureMark(state, why = "") {
   if (state === "sent") return "picture sent";
-  if (state === "text_only") return "text only: this model cannot read pictures";
+  if (state === "text_only") return "text only: pictures are not sent to this model";
   if (state === "failed") return "text only: the picture could not be made" + (why ? ` (${why})` : "");
   return "";
 }
@@ -12,7 +12,7 @@ export function pictureMark(state, why = "") {
 // `pictures` in the context event); "" when no region was involved.
 export function picturesLine(p) {
   if (!p?.regions) return "";
-  if (!p.vision) return "Pictures: this model reads only the text under a region, not its picture.";
+  if (!p.vision) return "Pictures are not sent to this model: it reads only the text under a region.";
   const sent = `Pictures: ${p.sent} of ${p.regions} region${p.regions === 1 ? "" : "s"} sent to the model as a picture (at most ${p.tokens.toLocaleString()} tokens)`;
   const rest = p.sent < p.regions ? "; the others it read as text" : "";
   return sent + rest + (p.problems?.length ? ". " + p.problems.join("; ") : "");

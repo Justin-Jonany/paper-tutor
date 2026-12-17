@@ -9,8 +9,9 @@ computing); `table_log` has one ("start" | "done" | "cut" | "error") entry per r
 the same words, a line each.
 
 A question (a request with a system message) may carry image parts in its user messages (a region's picture): they are
-decoded, counted as tokens (`image_tokens`, one per 32 x 32 pixels, coarser than the app's own bound, so a bound that
-holds against this engine holds with a real one) and kept in the slot's prompt as one token per image; `images(body)`
+decoded, counted as tokens (`image_tokens`: the rule measured on the real 9B, one per 32 x 32 pixels plus 2 and at least 11;
+it is a model of that one measurement, not a bound: a coarser fake could never show that the app's own bound is high enough,
+so the tests check the bound against this rule over a grid of sizes) and kept in the slot's prompt as one token per image; `images(body)`
 lists them and `chat_log_file` gets one JSON line per question (the roles, the image sizes, a hash of the system
 message), so a test can see what was sent.
 
@@ -83,7 +84,7 @@ def image_parts(body):
 
 
 def image_tokens(png):
-    return math.ceil(int.from_bytes(png[16:20], "big") / 32) * math.ceil(int.from_bytes(png[20:24], "big") / 32)
+    return max(11, math.ceil(int.from_bytes(png[16:20], "big") / 32) * math.ceil(int.from_bytes(png[20:24], "big") / 32) + 2)
 
 
 def message_text(m):

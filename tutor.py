@@ -1102,13 +1102,15 @@ def region_tools(pid):
     return text, check
 
 
-def picture_plan(atts_list, pictures, vision):
+def picture_plan(atts_list, pictures, vision, make=True):
     """How the regions of these messages (oldest first, each a list of attachments) are shown to the model: for each
     message (numbers, pngs, marks). `numbers` maps a region's index in its attachments to the number of its image in
     the message, `pngs` are the images in that order, `marks` maps the index to ("sent" | "text_only" | "failed", why).
     A model without pictures gets none. The newest messages are served first, up to MAX_PER_REQUEST pictures in all
     and MAX_REGIONS in one message; a picture that cannot be made leaves its region as text. Making a picture is
-    what takes time, so the callers run this before the question lock (the pictures are kept in `pictures`)."""
+    what takes time, so the callers run this before the question lock (the pictures are kept in `pictures`) and
+    every call under the lock passes make=False: no child is started there, a picture not made earlier goes as text.
+    The limit counts tries, not successes, so a region that keeps failing cannot cost more than its place."""
     budget = regionpic.MAX_PER_REQUEST
     plans = [None] * len(atts_list)
     for n in range(len(atts_list) - 1, -1, -1):
@@ -1120,11 +1122,11 @@ def picture_plan(atts_list, pictures, vision):
             if not vision or pictures is None or budget <= 0 or seen > chats.MAX_REGIONS:
                 marks[i] = ("text_only", "")
                 continue
-            png = pictures.get(a["page"], a["box"])
+            budget -= 1
+            png = pictures.get(a["page"], a["box"], make)
             if png is None:
                 marks[i] = ("failed", pictures.why_not(a["page"], a["box"]))
                 continue
-            budget -= 1
             pngs.append(png)
             numbers[i] = len(pngs)
             marks[i] = ("sent", "")
@@ -1457,7 +1459,7 @@ def chat_turn(payload, emit, attachments=None, pictures=None):
     # What each message is as the model gets it: its text with the attachments in place, and the pictures of its
     # regions when the loaded model reads them. The question lock is held, so no switch changes that from here on.
     vision = MODELS.loaded_has_vision()
-    plans = picture_plan([a for _, a in pairs], pictures, vision)
+    plans = picture_plan([a for _, a in pairs], pictures, vision, make=False)
     shown = [(chats.prompt_text(m["content"], a, plan[0]) if a else m["content"], plan[1])
              for (m, a), plan in zip(pairs, plans)]
     cost = lambda text, pngs: count_tokens(text) + 8 + sum(regionpic.image_tokens(x) for x in pngs)   # noqa: E731
@@ -1606,7 +1608,7 @@ def chat_turn(payload, emit, attachments=None, pictures=None):
     # Saved before the page hears "done", while the question lock is still held: a save can never overlap another
     # generation on the slot. The cost is the save time (0.3 s for the 9B's 700 MB) before the answer counts as ended.
     if pc and use.key:
-        pc.after(use, first_cache_n, finish is not None)
+        pc.after(use, first_cache_n, finish is not None, images=any(isinstance(m["content"], list) for m in messages))
     bad = unverified_numbers(answer, sources)
     emit({"type": "done", "finish": finish, "paper_cache": use.info, "unverified": bad,
           "prompt_tokens": usage.get("prompt_tokens"), "completion_tokens": usage.get("completion_tokens"),
@@ -2110,13 +2112,21 @@ class Handler(BaseHTTPRequestHandler):
             if not self._model_ready():
                 return
             # What the loaded model will see of each region goes on the stored question, for the page to show.
-            for i, (state, why) in picture_plan([turn["attachments"]], turn["pictures"], MODELS.loaded_has_vision())[0][2].items():
-                turn["attachments"][i]["picture"] = state
-                if why:
-                    turn["attachments"][i]["picture_why"] = why
+            # A regenerated answer is for the question already stored, whose marks were set when it was asked: they are
+            # set again, for the model that answers now.
+            store, atts = chat_store(), turn["attachments"]
             try:
-                user, answer = chat_store().begin_turn(turn["chat"]["id"], turn["parent_id"], turn["message"],
-                                                       turn["attachments"], turn["regenerate"])
+                if turn["regenerate"]:
+                    atts = store.history(turn["chat"]["id"], turn["parent_id"])[-1][2]
+                for i, (state, why) in picture_plan([atts], turn["pictures"], MODELS.loaded_has_vision(), make=False)[0][2].items():
+                    atts[i]["picture"] = state
+                    atts[i].pop("picture_why", None)
+                    if why:
+                        atts[i]["picture_why"] = why
+                user, answer = store.begin_turn(turn["chat"]["id"], turn["parent_id"], turn["message"],
+                                                turn["attachments"], turn["regenerate"])
+                if turn["regenerate"] and atts:
+                    store.set_attachments(turn["parent_id"], atts)
             except (chats.ChatsError, sqlite3.Error) as e:
                 return self._chats_failed(e)
             self.send_response(200)

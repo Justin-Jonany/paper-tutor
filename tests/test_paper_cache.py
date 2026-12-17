@@ -16,6 +16,7 @@ from conftest import FIX, PAPER_ID, ask, make_package
 from standin import wait_for
 from test_chats_api import ask_saved, new_chat, of, ok, req, srv  # noqa: F401  (srv is a fixture)
 from test_models import F9, F27, api, idle, make, rig, wait_loaded  # noqa: F401  (fixtures and helpers)
+from test_region_pictures import make_region_paper, region
 
 HASH_FILE = re.compile(r"^[0-9a-f]{64}\.bin$")
 
@@ -63,6 +64,17 @@ def test_the_first_answer_on_a_model_and_paper_saves_its_state_under_a_hash_name
     (f,) = slot_files(api)
     assert HASH_FILE.match(f.name)
     assert [c["action"] for c in slot_calls(api)] == ["save"]
+
+
+def test_an_answer_to_a_question_with_a_picture_saves_nothing_and_the_next_one_without_saves(api):
+    make_region_paper(api.dir, "regions-1")
+    load(api, "9b")
+    status, events = api.chat({"paper": "regions-1", "messages": [{"role": "user", "content": "What is this?", "attachments": [region()]}]})
+    assert status == 200 and not of(events, "error") and of(events, "context")[0]["pictures"]["sent"] == 1
+    info = pc(events)
+    assert info["saved"] is False and "carried a picture" in info["reason"] and slot_files(api) == [] and slot_calls(api) == []
+    info = pc(ask_paper(api, "regions-1"))
+    assert info["saved"] is True and [c["action"] for c in slot_calls(api)] == ["save"] and len(slot_files(api)) == 1
 
 
 def test_the_same_model_and_paper_again_does_not_save_a_second_time(api):

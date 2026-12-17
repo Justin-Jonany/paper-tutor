@@ -175,10 +175,11 @@ class PaperCache:
             return cache_n >= REUSE_MIN * use.fixed_tokens
         return bool(cache_n)
 
-    def after(self, use, cache_n, finished):
+    def after(self, use, cache_n, finished, images=False):
         """Record how many leading tokens the engine reused from what it held (`cache_n`, None when it did not
         say) and, if the answer `finished`, save the state when this (model, prompt) has none, or has one that a
-        restore showed to be useless. Never raises."""
+        restore showed to be useless. Not while the request carried a picture (`images`): whether a slot that holds
+        image tokens restores soundly is not known, so the state is saved after an answer without one. Never raises."""
         if use.key is None:
             return
         f = self._file(use.key)
@@ -203,6 +204,9 @@ class PaperCache:
         if ident is None or ident["start"] != use.start:
             return   # the engine was restarted since the question began: the slot no longer holds the prompt
         if f.is_file() and not stale:
+            return
+        if images:
+            use.note("not saved after this answer: its question carried a picture; the next one without a picture saves it")
             return
         with self._lock:
             earlier = self._unsaveable.get(use.key)

@@ -492,6 +492,14 @@ class ChatStore:
             msgs = self._with_siblings(cid, rows)
         return (msgs[0] if q_id else None), msgs[-1]
 
+    def set_attachments(self, mid, attachments):
+        """Replace the attachments stored on a question (what a regenerated answer's model showed of its regions)."""
+        with self._tx() as db:
+            row = db.execute("SELECT meta FROM messages WHERE id = ? AND role = 'user'", (mid,)).fetchone()
+            if row is not None:
+                db.execute("UPDATE messages SET meta = ? WHERE id = ?",
+                           (json.dumps({**json.loads(row["meta"]), "attachments": attachments}), mid))
+
     def set_content(self, mid, content):
         """The text so far of an answer being written. False if the message is gone (its chat was deleted)."""
         with self._tx() as db:
