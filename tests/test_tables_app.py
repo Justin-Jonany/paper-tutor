@@ -175,6 +175,16 @@ def test_a_delete_during_a_held_read_is_not_refused_and_the_reading_that_comes_b
     assert store.get(TP, tapi.app.TABLEQ._version) == {} and store.pending(TP, ["b3"], tapi.app.TABLEQ._version) == ["b3"]
 
 
+def test_deleting_a_paper_removes_its_readings(tapi):
+    reading(tapi, rows_of(0))
+    tapi.start_queue(idle=0.0)
+    assert wait_for(lambda: marked(tapi), LONG)
+    version = tapi.app.TABLEQ._version
+    assert len(tapi.app.table_store().get(TP, version)) == 1
+    assert req(tapi, "DELETE", f"/api/papers/{TP}")[0] == 200
+    assert tapi.app.table_store().get(TP, version) == {}
+
+
 # ---- d. the saved paper state is restored after a table read ----------------------------------------
 def test_after_a_table_read_the_next_question_restores_the_saved_state(tapi):
     chat = new_chat(tapi, paper=TP)

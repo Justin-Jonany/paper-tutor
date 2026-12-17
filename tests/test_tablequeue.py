@@ -156,12 +156,12 @@ def test_a_question_cuts_a_held_read_off_gets_the_lock_and_the_table_is_read_aga
     rig.gate.release()
     assert wait_for(lambda: engine.table_log == ["start", "cut"], LONG)   # the engine saw the client go away
     assert rig.records("p") == {}
-    assert rig.state("p")["state"] == "waiting" and rig.state("p")["why"]
+    assert wait_for(lambda: rig.state("p")["state"] == "waiting" and rig.state("p")["why"], LONG)   # the worker has gone round again
+    assert rig.queue._failures == {} and rig.queue._pause_until == 0.0   # an abort is not a failure and costs no pause
     engine.tables = [right(0)]
     assert wait_for(lambda: rig.marked("p"), LONG)
     assert engine.table_log == ["start", "cut", "start", "done"] and len(rig.records("p")) == 1
     assert rig.forgets == 2
-    assert not rig.queue._failures   # an abort is not a failure
 
 
 def test_yield_now_with_nothing_in_flight_returns_at_once_and_holds_the_queue_back_for_the_idle_time(rig, engine):
@@ -297,11 +297,10 @@ def test_a_reading_that_comes_back_after_the_paper_was_deleted_is_dropped(rig, e
     engine.tables = [TableReply(text=markdown(rows_of(0)), gate=held), right(4)]
     rig.start()
     assert wait_for(lambda: rig.queue._holding, LONG)
-    rig.queue.yield_now()   # what the delete endpoint does first
-    rig.lib.remove("gone")
+    rig.lib.remove("gone")   # the delete went through while the engine was still working on this table
     rig.queue.discard("gone")
-    held.set()
-    assert wait_for(lambda: rig.marked("stays"), LONG)
+    held.set()   # ... and now the reading comes back
+    assert wait_for(lambda: rig.marked("stays") and engine.table_log[:2] == ["start", "done"], LONG)
     assert rig.store.get("gone", rig.version) == {}
     assert rig.queue.paper_state("gone") is None
 
