@@ -23,7 +23,8 @@ MAX_PER_REQUEST = 8      # pictures in one request, the question's and its repla
 MIN_SIDE = 3.0           # PDF units: a smaller box has nothing to read in it
 MAX_SIDE = 5000.0        # PDF units; a page is at most 14400
 EDGE = 1.0               # how far past the page's edge a box may reach (the page rounds its box to 0.1)
-MAX_DPI = 300            # a small region is drawn this sharply (a page has 72 units per inch); big ones are lowered to the pixel limits
+MAX_DPI = 150            # a small region is drawn this sharply (a page has 72 units per inch); big ones are lowered to the pixel limits.
+                         # 300 was measured live: reading was no better, and a small region cost about four times the tokens
 MAX_PIXELS = 802_816     # 1024 tokens of 28 x 28 pixels: about 1.1 s of prompt on the 9B, see DECISIONS.md
 MAX_SIDE_PX = 1344       # 48 x 28
 MAX_PNG = 6 * 1024 * 1024   # bytes of a picture the parent reads back

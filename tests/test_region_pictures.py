@@ -187,7 +187,7 @@ def test_a_small_region_is_drawn_at_the_highest_resolution_and_a_big_one_at_the_
     pdf = tmp_path / "library" / PID / "paper.pdf"
     w, h = regionpic.png_size(regionpic.render_in_child(pdf, 1, [100.0, 100.0, 340.0, 230.0]))
     assert abs(w - 240 * regionpic.MAX_DPI / 72) <= 2 and abs(h - 130 * regionpic.MAX_DPI / 72) <= 2 and w * h < regionpic.MAX_PIXELS
-    assert regionpic.MAX_DPI == 300
+    assert regionpic.MAX_DPI == 150
 
 
 def fake_png(w, h):
