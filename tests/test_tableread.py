@@ -244,19 +244,38 @@ def reply(text, finish="stop"):
 GOOD = "| Item | Group 1 | Group 2 |\n|---|---|---|\n| **Item A** | 12.5 | 1,234 |\n| Item B | 7.25 | 88% |\n| Item C | -3.1 | 40.0 |"
 
 
-def test_request_body_is_a_chat_completion_with_the_image():
-    body = T.request_body(b"\x89PNGxyz", n_words=10)
+def test_the_estimate_counts_a_token_per_digit_and_symbol_and_one_and_a_half_per_run_of_letters():
+    assert T.estimate_tokens([]) == T.TOKEN_OVERHEAD == 300
+    cell = T.CELL_TOKENS
+    assert T.estimate_tokens(["table"]) == 300 + cell + 1.5
+    assert T.estimate_tokens(["12.5"]) == 300 + cell + 4
+    assert T.estimate_tokens(["1,234%"]) == 300 + cell + 6
+    assert T.estimate_tokens(["a-b"]) == 300 + cell + 1 + 2 * 1.5   # two runs of letters and the hyphen
+    assert T.estimate_tokens(["nDCG@10"]) == 300 + cell + 3 + 1.5   # one run of letters, '@' and two digits
+    assert T.estimate_tokens(["τ", "x"]) == 300 + 2 * (cell + 1.5)   # letters of any script
+
+
+def test_a_table_fits_by_its_estimated_tokens_not_by_its_words():
+    assert T.MAX_TOKENS == 4096
+    text = ["alpha", "beta", "gamma", "delta"]
+    mostly_text = [text[i % 4] for i in range(600)] + ["12.5"] * 100   # 700 words, 2650 tokens
+    mostly_numbers = ["12.34"] * 650   # 650 words, 4850 tokens
+    assert len(mostly_text) == 700 and T.fits(mostly_text)
+    assert len(mostly_numbers) == 650 and not T.fits(mostly_numbers)
+    assert T.fits([]) and T.fits(["12.34"] * 500) and not T.fits(["12.34"] * 543)
+    # the line itself: a two-digit word costs 4, so 949 words (3796) plus 300 is exactly the ceiling
+    assert T.fits(["12"] * 949) and not T.fits(["12"] * 950)
+    assert T.fits(["alpha"] * 1000) and not T.fits(["alpha"] * 1100)   # a word of letters costs 3.5
+
+
+def test_the_requests_cap_is_twice_the_estimate_and_never_over_the_ceiling():
+    words = ["12.5"] * 10 + ["alpha"] * 10
+    body = T.request_body(b"\x89PNGxyz", words=words)
     parts = body["messages"][0]["content"]
     assert parts[0]["image_url"]["url"].startswith("data:image/png;base64,") and parts[1]["text"] == T.PROMPT
-    assert body["temperature"] == 0 and body["max_tokens"] == 300 + 12 * 10
-    assert T.request_body(b"x", n_words=10_000)["max_tokens"] == T.MAX_TOKENS and T.request_body(b"x")["max_tokens"] == T.MAX_TOKENS
+    assert body["temperature"] == 0 and body["max_tokens"] == round(2 * T.estimate_tokens(words)) == 2 * (300 + 10 * 6 + 10 * 3.5)
+    assert T.request_body(b"x", words=["12.34"] * 600)["max_tokens"] == T.MAX_TOKENS and T.request_body(b"x")["max_tokens"] == T.MAX_TOKENS
     json.dumps(body)
-
-
-def test_fits_is_the_seven_tokens_per_word_line_under_the_ceiling():
-    assert T.MAX_TOKENS == 4096 and T.TOKENS_PER_WORD == 7
-    assert T.fits(0) and T.fits(321) and T.fits(542)   # 300 + 7 * 542 = 4094
-    assert not T.fits(543) and not T.fits(689)
 
 
 ROW = "| Item A | 1.5 | 2.5 |\n"
@@ -665,7 +684,7 @@ def test_read_one_builds_the_request_and_returns_the_record():
         seen.append(body)
         return reply(GOOD)
     rec = T.read_one(JOB, b"png", post)
-    assert seen[0]["max_tokens"] == 300 + 12 * len(LAYER) and seen[0]["temperature"] == 0
+    assert seen[0]["max_tokens"] == round(T.CAP_HEADROOM * T.estimate_tokens(LAYER)) and seen[0]["temperature"] == 0
     assert rec["status"] == "replaced" and rec["text"] == GOOD_TEXT and rec["fallback"] is True
     assert rec["raw"] == GOOD and rec["seconds"] >= 0 and rec["block"] == "b3"
 

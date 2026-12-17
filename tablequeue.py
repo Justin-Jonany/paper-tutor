@@ -421,7 +421,7 @@ class TableQueue:
     def _read(self, m, job, version, decided):
         pid = m["id"]
         self._working = pid
-        if not tableread.fits(len(job["words"])):   # it would run into the token ceiling after minutes of the engine's time
+        if not tableread.fits(job["words"]):   # it would run into the token ceiling after minutes of the engine's time
             self._keep(m, job, version, "too_large")
             self._why = ""
             return True

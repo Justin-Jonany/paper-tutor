@@ -16,7 +16,7 @@ import tableread as T
 import tablequeue
 from fake_engine import TableReply
 from standin import wait_for
-from tablepaper import make_table_paper, markdown, rows_of
+from tablepaper import HEAD, make_table_paper, markdown, rows_of
 
 CRASH = [sys.executable, "-c", "import sys; sys.stderr.write('boom\\n'); sys.exit(3)"]
 HANG = [sys.executable, "-c", "import time; time.sleep(600)"]
@@ -289,10 +289,15 @@ def test_a_crop_that_cannot_be_rendered_keeps_the_parsers_text(rig, engine, monk
     assert (r["status"], r["reason"]) == ("kept", "render_failed") and engine.chat_requests() == []
 
 
+def cost_of_synthetic_table():
+    """Estimated tokens of table 0 of the synthetic paper (every table of it has the same shape and digit counts)."""
+    return T.estimate_tokens([w for r in [HEAD] + rows_of(0) for c in r for w in c.split()])
+
+
 def test_a_table_that_cannot_fit_the_token_ceiling_is_never_sent_and_is_kept_with_its_own_reason(rig, engine, monkeypatch):
     rig.paper("p", 2)
     engine.tables = [right(0), right(1)]
-    monkeypatch.setattr(T, "MAX_TOKENS", 300 + T.TOKENS_PER_WORD * 16)   # the 17-word tables of the synthetic paper do not fit
+    monkeypatch.setattr(T, "MAX_TOKENS", cost_of_synthetic_table() - 1)   # the synthetic paper's tables do not fit
     rig.start()
     assert wait_for(lambda: rig.marked("p"), LONG)
     recs = rig.records("p").values()
@@ -306,7 +311,7 @@ def test_a_table_that_cannot_fit_the_token_ceiling_is_never_sent_and_is_kept_wit
 def test_a_table_that_just_fits_the_token_ceiling_is_read(rig, engine, monkeypatch):
     rig.paper("p", 1)
     engine.tables = [right(0)]
-    monkeypatch.setattr(T, "MAX_TOKENS", 300 + T.TOKENS_PER_WORD * 17)
+    monkeypatch.setattr(T, "MAX_TOKENS", cost_of_synthetic_table())
     rig.start()
     assert wait_for(lambda: rig.marked("p"), LONG)
     assert engine.table_log == ["start", "done"] and {r["reason"] for r in rig.records("p").values()} == {None}
@@ -352,14 +357,15 @@ def test_a_stream_that_ends_before_the_reading_is_complete_is_a_failure_to_try_a
     assert seen and seen[0]["stream"] is True and rig.records("p") == {}
 
 
-def test_a_reading_that_puts_values_under_the_wrong_names_is_kept_and_the_state_says_so(rig, engine):
+def test_a_reading_that_puts_values_under_the_wrong_names_is_kept_and_the_state_says_so(rig, engine, monkeypatch):
     rig.paper("p", 1)
-    # the second header row is numbers only, so the table text writes the values bare under one group name
-    engine.tables = [TableReply(text=markdown([["", "1", "2"]] + rows_of(0), head=["Item", "Groups", ""]))]
+    # the column check itself is tested on real geometry in test_tableread; the synthetic table has too few rows to give it a reference
+    monkeypatch.setattr(T, "check_columns", lambda rows, words, spans: [(1, 1), (2, 1)])
+    engine.tables = [TableReply(text=markdown(rows_of(0), head=["Item", "Set 1", "Set 2"]))]   # differs from the parser's text, or it would be `same`
     rig.start()
     assert wait_for(lambda: rig.marked("p"), LONG)
     [r] = rig.records("p").values()
-    assert (r["status"], r["reason"]) == ("kept", "shifted_columns") and "Groups" not in table_text(rig, "p")
+    assert (r["status"], r["reason"]) == ("kept", "shifted_columns") and "Item A" in table_text(rig, "p")
     assert rig.state("p")["kept_why"] == ["values sat under the wrong column names"]
 
 

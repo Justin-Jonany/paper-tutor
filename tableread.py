@@ -36,15 +36,19 @@ MARGIN = 4.0               # pt added around the parser's table box (the trial's
 DPI = 300
 MAX_PIXELS = 4_000_000
 MAX_SIDE = 4000
-# Trial: max_tokens = 300 + 12 per word of the crop's text layer, at most 6500, in 8192-token slots. One
-# table needed at most ~2.7k tokens in all, so the ceiling is 4096: a runaway stops early.
+# Trial: tables needed at most ~2.7k tokens in all (in 8192-token slots), so the ceiling is 4096: a runaway stops early.
 MAX_TOKENS = 4096
-# Live run, 54 tables: the readings that finished used 6.2 tokens per layer word at most (digits cost a token
-# each); the four tables of 634 to 689 words all hit the ceiling after about two minutes. Seven per word with
-# the 300 of overhead puts the line at 542 words: nothing that was read well is above 321, nothing that fits
-# is skipped, and a table that cannot fit is not started. (The request's own cap, 300 + 12 per word, would
-# have skipped a 321-word table that read fine.)
-TOKENS_PER_WORD = 7
+# What a table costs to write out, from the text-layer words under the crop. The model's tokenizer spends about one
+# token on each digit and each punctuation or symbol character, and one to two on a run of letters (a common word
+# one, a longer or rarer one two), and every cell adds its separator and spacing. So a wide numeric table is dear
+# per word and a table of ordinary words cheap: a word count alone tells them apart badly. Live run, 54 tables:
+# the large readings that finished used 0.83 to 0.93 of their estimate; the four tables that reached the ceiling
+# after about two minutes are estimated 12 to 21% over it.
+TOKEN_OVERHEAD = 300       # the table's header and separator lines, and the markdown around the cells
+CELL_TOKENS = 2            # a cell's separator and spacing
+SYMBOL_TOKENS = 1          # per digit, punctuation or symbol character
+LETTER_RUN_TOKENS = 1.5    # per run of letters
+CAP_HEADROOM = 2.0         # the request's own cap, as a multiple of the estimate: stops a runaway, never a table read well
 # Trial, 14 tables read: no number of a right reading was absent from the text layer. So not even one is
 # allowed. The share of the layer's numbers a reading may lose is set in decide (MAX_LOST).
 MAX_LOST = 0.10
@@ -269,15 +273,27 @@ def render(pdf_path, job, dpi=DPI):
 
 
 # ---- the model call ----------------------------------------------------------
-def fits(n_words):
-    """Whether a table with this many text-layer words can be written out within MAX_TOKENS."""
-    return 300 + TOKENS_PER_WORD * n_words <= MAX_TOKENS
+_LETTERS = re.compile(r"[^\W\d_]+")
 
 
-def request_body(png, n_words=None):
-    """Chat-completions request for one crop. n_words (the crop's text-layer words) sizes max_tokens. It is streamed
+def estimate_tokens(words):
+    """Tokens the model needs to write out a table with these text-layer words (strings), by the constants above."""
+    total = TOKEN_OVERHEAD
+    for w in words:
+        runs = _LETTERS.findall(w)
+        total += CELL_TOKENS + SYMBOL_TOKENS * (len(w) - sum(map(len, runs))) + LETTER_RUN_TOKENS * len(runs)
+    return total
+
+
+def fits(words):
+    """Whether a table with these text-layer words can be written out within MAX_TOKENS."""
+    return estimate_tokens(words) <= MAX_TOKENS
+
+
+def request_body(png, words=None):
+    """Chat-completions request for one crop. words (the crop's text-layer words) size max_tokens. It is streamed
     so that a runaway reading can be cut off (degenerate) instead of waited for until the ceiling."""
-    cap = MAX_TOKENS if n_words is None else min(MAX_TOKENS, 300 + 12 * n_words)
+    cap = MAX_TOKENS if words is None else min(MAX_TOKENS, round(CAP_HEADROOM * estimate_tokens(words)))
     url = "data:image/png;base64," + base64.b64encode(png).decode()
     return {"messages": [{"role": "user", "content": [
                 {"type": "image_url", "image_url": {"url": url}},
@@ -527,7 +543,7 @@ def read_one(job, png, post):
     """One table: ask, parse, check, decide. post(body) -> reply json; its exceptions propagate (the queue
     decides about retries) and nothing is recorded. Returns the record the Store keeps."""
     t = time.monotonic()
-    reply = post(request_body(png, len(job["words"])))
+    reply = post(request_body(png, job["words"]))
     seconds = round(time.monotonic() - t, 1)
     rows, rejected = parse_reading(reply)
     check = check_numbers(rows, job["words"]) if rows else None
