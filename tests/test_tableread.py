@@ -465,7 +465,7 @@ def test_underlined_and_emphasised_cells_keep_their_numbers():
     table = "| Item | v |\n|---|---|\n| a | <u>12.5</u> |\n| b | <b>7.25</b> <i>x</i>|\n| c | <sup>2</sup>9 |"
     rows, _ = T.parse_reading(reply(table))
     assert rows == [["Item", "v"], ["a", "12.5"], ["b", "7.25 x"], ["c", "29"]]
-    assert T.RULES_VERSION == 7
+    assert T.RULES_VERSION == 8
 
 
 # ---- the same number in another written form -------------------------------------------
@@ -1068,7 +1068,8 @@ def test_a_reading_that_leaves_out_the_group_names_has_lost_header_words():
     assert lost(GROUPED, md_head(["", "Seen", "", "Unseen"], second=["Model", "Score", "Score", "Score"])) == []   # a header row of its own
 
 
-def test_a_dropped_group_name_makes_a_reading_kept_with_its_own_reason_and_the_switch_turns_it_off(monkeypatch):
+def test_a_dropped_group_name_makes_a_reading_kept_with_its_own_reason_(monkeypatch):
+    monkeypatch.setattr(T, "CHECK_LOST_HEADER", True)
     words, spans = head_layer(GROUPED)
     job = {"block": "b1", "page": 1, "box": [0, 0, 1, 1], "words": words, "spans": spans, "text": "- old", "fallback": False}
     rec = T.read_one(job, b"png", lambda b: reply(md_head(["Model", "Score", "Score", "Score"])))
@@ -1076,6 +1077,14 @@ def test_a_dropped_group_name_makes_a_reading_kept_with_its_own_reason_and_the_s
     rec = T.read_one(job, b"png", lambda b: reply(md_head(["Model", "Seen Score", "Unseen Score", "Score"])))
     assert rec["status"] == "replaced"
     monkeypatch.setattr(T, "CHECK_LOST_HEADER", False)
+    rec = T.read_one(job, b"png", lambda b: reply(md_head(["Model", "Score", "Score", "Score"])))
+    assert (rec["status"], rec["reason"]) == ("replaced", None)
+
+
+def test_by_default_a_reading_lacking_a_header_word_is_not_rejected():
+    assert T.CHECK_LOST_HEADER is False
+    words, spans = head_layer(GROUPED)
+    job = {"block": "b1", "page": 1, "box": [0, 0, 1, 1], "words": words, "spans": spans, "text": "- old", "fallback": False}
     rec = T.read_one(job, b"png", lambda b: reply(md_head(["Model", "Score", "Score", "Score"])))
     assert (rec["status"], rec["reason"]) == ("replaced", None)
 

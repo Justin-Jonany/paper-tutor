@@ -31,7 +31,7 @@ import pymupdf
 from pdfparse import ROW, cell_text, is_number, table_text   # the reading is written in the parser's own row shape
 
 DB_NAME = "tables.db"
-RULES_VERSION = 7          # bump when the box rules, the number check or decide's thresholds change
+RULES_VERSION = 8          # bump when the box rules, the number check or decide's thresholds change
 MARGIN = 4.0               # pt added around the parser's table box (the trial's v1)
 SHARED_OVERLAP = 0.8       # two crops on a page that overlap by more than this share of the smaller one are one picture
 # Trial: every crop was sent at 300 dpi; the largest table crop it read well was 3.9 Mpx (2.7k tokens of
@@ -798,8 +798,8 @@ def check_columns(rows, words, spans, work=None):
 # ligature is its letters), lower case, split at everything that is not a letter or digit, a word hyphenated at the
 # end of a line joined with its continuation. Allowed for, and no more: a word the layer garbled (more than half of
 # its letters not ASCII) and a word the reading has with a character or two different (HEADER_EDITS). Switched off by
-# CHECK_LOST_HEADER.
-CHECK_LOST_HEADER = True
+# CHECK_LOST_HEADER, which is off by default.
+CHECK_LOST_HEADER = False   # off: measured on unseen papers it rejected 4 bad and 10 good readings (see DECISIONS.md)
 HEADER_MIN_LETTERS = 3
 HEADER_EDITS = ((8, 2), (4, 1))    # a word of at least this many letters may differ by this many characters
 HYPHENS = "-\u2010\u2011\u00ad"

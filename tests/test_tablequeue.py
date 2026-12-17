@@ -372,6 +372,7 @@ def test_a_reading_that_puts_values_under_the_wrong_names_is_kept_and_the_state_
 def test_a_reading_that_lost_header_words_is_kept_and_the_state_says_so(rig, engine, monkeypatch):
     rig.paper("p", 1)
     # the header check itself is tested on real geometry in test_tableread
+    monkeypatch.setattr(T, "CHECK_LOST_HEADER", True)
     monkeypatch.setattr(T, "lost_header", lambda rows, words, spans: ["group"])
     engine.tables = [TableReply(text=markdown(rows_of(0), head=["Item", "Set 1", "Set 2"]))]
     rig.start()
