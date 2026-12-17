@@ -22,7 +22,7 @@ GOOD = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")
 
 @pytest.fixture
 def lib(tmp_path):
-    return library.Library(tmp_path / "library")
+    return library.Library(tmp_path / "library", parallel=1)   # one worker: the tests below expect a fixed order
 
 
 def wait_for(cond, timeout=20):
@@ -209,11 +209,11 @@ def test_remove_deletes_the_package_and_only_that(lib, tmp_path):
 def test_remove_is_refused_while_the_worker_parses_it(lib):
     meta = lib.add_pdf(make_pdf(), "a.pdf")
     lib._update(meta["id"], state="parsing")
-    lib._current = meta["id"]   # what the worker sets while its child runs
+    lib._current.add(meta["id"])   # what the worker sets while its child runs
     with pytest.raises(library.LibraryError, match="being parsed") as e:
         lib.remove(meta["id"])
     assert e.value.status == 409 and (lib.root / meta["id"]).is_dir()
-    lib._current = None
+    lib._current.clear()
     lib._update(meta["id"], state="failed")
     lib.remove(meta["id"])
     assert lib.list_papers() == []
@@ -476,7 +476,7 @@ def test_a_failure_while_writing_meta_does_not_kill_the_worker(lib, monkeypatch)
         assert "internal error: OSError" in lib.get(first["id"])["error"]
         second = lib.add_pdf(make_pdf(["b"]), "b.pdf")
         assert wait_for(lambda: lib.get(second["id"])["state"] == "ready")
-        assert lib._thread.is_alive()
+        assert lib._threads[0].is_alive()
     finally:
         lib.stop()
 
@@ -605,7 +605,7 @@ def test_the_worker_parses_papers_added_while_it_runs(lib):
         assert wait_for(lambda: lib.get(second["id"])["state"] == "ready")
     finally:
         lib.stop()
-    assert lib._thread.is_alive() is False
+    assert not any(t.is_alive() for t in lib._threads)
 
 
 def test_the_worker_parses_one_paper_at_a_time(lib, monkeypatch):
@@ -629,6 +629,125 @@ def test_the_worker_parses_one_paper_at_a_time(lib, monkeypatch):
     finally:
         lib.stop()
     assert peak[0] == 1
+
+
+# ---- several papers at once ---------------------------------------------------------
+# A child that stays until its folder holds a file `go`: the test decides when it ends, no timing involved.
+# It counts its own starts in `starts` and gives up after about two minutes so a failing test leaves no child.
+GATED = ("open(sys.argv[2] + '/child.pid', 'w').write(str(os.getpid()))\nopen(sys.argv[2] + '/starts', 'a').write('x')\n"
+         "print('progress', 1, 2, flush=True)\n"
+         "for _ in range(2400):\n    if os.path.exists(sys.argv[2] + '/go'):\n        break\n    time.sleep(0.05)\n"
+         + READY_BLOCKS % ("T", 2, False, []))
+SILENT_HANG = "open(sys.argv[2] + '/child.pid', 'w').write(str(os.getpid()))\ntime.sleep(600)"
+
+
+def add_papers(lib, n):
+    ids = []
+    for i in range(n):
+        ids.append(lib.add_pdf(make_pdf([f"page {i}"]), f"p{i}.pdf")["id"])
+        lib._update(ids[-1], added=f"2026-01-01T00:00:0{i}+00:00")   # a fixed order, oldest first
+    return ids
+
+
+def running(lib, ids):
+    return [i for i in ids if (lib.root / i / "child.pid").is_file() and lib.get(i)["state"] == "parsing"]
+
+
+def release_children(lib, ids):
+    for i in ids:
+        (lib.root / i / "go").write_text("")
+
+
+@pytest.mark.parametrize("cpus, expected", [(None, 1), (1, 1), (2, 1), (4, 2), (8, 4), (64, 4)])
+def test_the_default_number_of_parallel_parses_is_half_the_cores_up_to_four(tmp_path, monkeypatch, cpus, expected):
+    monkeypatch.setattr(os, "cpu_count", lambda: cpus)
+    assert library.Library(tmp_path).parallel == expected
+    assert library.Library(tmp_path, parallel=3).parallel == 3
+
+
+def test_three_papers_are_parsing_at_the_same_moment(tmp_path, monkeypatch):
+    lib = library.Library(tmp_path / "library", parallel=3)
+    fake_child(monkeypatch, GATED)
+    ids = add_papers(lib, 3)
+    lib.start()
+    try:
+        assert wait_for(lambda: len(running(lib, ids)) == 3, 60), [lib.get(i)["state"] for i in ids]
+        assert wait_for(lambda: all(lib.get(i)["progress"] == {"done": 1, "total": 2} for i in ids), 60)
+        for i in ids:   # none of them can be removed meanwhile
+            with pytest.raises(library.LibraryError, match="being parsed"):
+                lib.remove(i)
+        assert lib._current == set(ids)
+        release_children(lib, ids)
+        assert wait_for(lambda: all(lib.get(i)["state"] == "ready" for i in ids), 60)
+    finally:
+        lib.stop()
+    assert lib._current == set() and all(lib.get(i)["attempts"] == 1 for i in ids)
+
+
+def test_a_hanging_paper_fails_by_its_limit_while_the_others_keep_parsing_and_become_ready(tmp_path, monkeypatch):
+    lib = library.Library(tmp_path / "library", parallel=3)
+    slow, b, c = add_papers(lib, 3)
+    monkeypatch.setattr(library, "LIMIT_UNKNOWN", 1)   # only the hung child never says its page count
+    fake_child(monkeypatch, SILENT_HANG, only=[slow])
+    fake_child(monkeypatch, GATED, only=[b, c])
+    lib.start()
+    try:
+        assert wait_for(lambda: lib.get(slow)["state"] == "failed", 60)
+        assert lib.get(slow)["error"] == "the parser took too long"
+        assert running(lib, [b, c]) == [b, c]   # the others were never disturbed
+        release_children(lib, [b, c])
+        assert wait_for(lambda: all(lib.get(i)["state"] == "ready" for i in (b, c)), 60)
+    finally:
+        lib.stop()
+    child = int((lib.root / slow / "child.pid").read_text())
+    assert wait_for(lambda: not alive(child), 10)
+
+
+def test_stop_during_three_parses_ends_every_child_and_queues_all_three_without_an_attempt(tmp_path, monkeypatch):
+    lib = library.Library(tmp_path / "library", parallel=3)
+    fake_child(monkeypatch, GATED)
+    ids = add_papers(lib, 3)
+    lib.start()
+    assert wait_for(lambda: len(running(lib, ids)) == 3, 60)
+    children = [int((lib.root / i / "child.pid").read_text()) for i in ids]
+    lib.stop()
+    assert not any(alive(c) for c in children) and not any(t.is_alive() for t in lib._threads)
+    for i in ids:
+        got = lib.get(i)
+        assert got["state"] == "queued" and got["attempts"] == 0 and got["progress"] is None
+    assert lib._current == set()
+
+
+def test_six_queued_papers_with_three_workers_are_each_parsed_once_and_never_more_than_three_at_a_time(tmp_path, monkeypatch):
+    lib = library.Library(tmp_path / "library", parallel=3)
+    fake_child(monkeypatch, GATED)
+    ids = add_papers(lib, 6)
+    lib.start()
+    try:
+        assert wait_for(lambda: len(running(lib, ids)) == 3, 60)
+        assert running(lib, ids) == ids[:3]   # oldest first
+        assert [lib.get(i)["state"] for i in ids[3:]] == ["queued"] * 3   # the children are held: nothing else may start
+        release_children(lib, ids)
+        assert wait_for(lambda: all(lib.get(i)["state"] == "ready" for i in ids), 60)
+    finally:
+        lib.stop()
+    assert [(lib.root / i / "starts").read_text() for i in ids] == ["x"] * 6   # one child each
+    assert [lib.get(i)["attempts"] for i in ids] == [1] * 6
+
+
+def test_with_parallel_one_the_second_paper_waits_for_the_first(tmp_path, monkeypatch):
+    lib = library.Library(tmp_path / "library", parallel=1)
+    fake_child(monkeypatch, GATED)
+    first, second = add_papers(lib, 2)
+    lib.start()
+    try:
+        assert wait_for(lambda: running(lib, [first]) == [first], 60)
+        assert lib.get(second)["state"] == "queued" and not (lib.root / second / "child.pid").exists()   # its child would have started
+        release_children(lib, [first, second])
+        assert wait_for(lambda: lib.get(second)["state"] == "ready", 60)
+    finally:
+        lib.stop()
+    assert lib.get(first)["state"] == "ready"
 
 
 def test_load_paper_is_only_for_ready_papers_and_follows_the_file(lib):
