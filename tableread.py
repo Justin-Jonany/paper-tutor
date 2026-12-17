@@ -12,6 +12,7 @@ blocks.json holds them (a page set sideways is already mapped back to that frame
 """
 import base64
 import hashlib
+import itertools
 import json
 import math
 import os
@@ -29,7 +30,7 @@ import pymupdf
 from pdfparse import table_text   # the reading is written in the parser's own row shape
 
 DB_NAME = "tables.db"
-RULES_VERSION = 4          # bump when the box rules, the number check or decide's thresholds change
+RULES_VERSION = 5          # bump when the box rules, the number check or decide's thresholds change
 MARGIN = 4.0               # pt added around the parser's table box (the trial's v1)
 # Trial: every crop was sent at 300 dpi; the largest table crop it read well was 3.9 Mpx (2.7k tokens of
 # context at most for one table), so a bigger crop is rendered at a lower dpi.
@@ -356,29 +357,139 @@ def parse_reading(reply):
 
 
 # ---- the number check --------------------------------------------------------
-NUMBER = re.compile(r"^[+\-]?(?:\d+(?:[.,]\d+)*|\.\d+)(?:[eE][+\-]?\d+)?%?$")
+# One normalisation, applied to BOTH sides (the reading, with its LaTeX, and the text layer, with its flattened
+# superscripts and glued marks), then one extraction; the check compares what comes out as counts. The digits
+# themselves are never touched: a digit more, less or different, a moved decimal point, a dropped or added sign
+# (where one is clearly attached), a number copied or lost, is a different number.
+#   _normalise: unicode super- and subscript digits become '^{..}' / '_{..}' (a '⁻' inside keeps its minus), minus
+#     look-alikes (U+2212, hyphens, dashes) become '-', '\,' or '{,}' between digits becomes ',', and LaTeX markup
+#     ('$', braces, '_', '\command') becomes a boundary mark that separates numbers and is looked through when a sign
+#     is attached to its number ('$-$26.4', '-\frac{1}{2}'); '^' becomes a mark that makes a following sign a real one.
+#   _items: a number is a digit run with an optional decimal point (and an exponent 'e-4'), wherever it sits: a letter,
+#     a relation or a bracket next to it neither hides it nor merges two ('D1', 't=27', '>.99', '[50,100)', '1′′').
+#     A '+' or '-' is part of the number only when no letter or digit precedes it ('10-13', 'Alpha-5.4', '2+18' are
+#     separate unsigned numbers; '-3', '(-3)', 'x=-3', '10^{-13}' carry their sign). A leading dot is a zero ('.5'),
+#     unless a letter or digit precedes it ('Fig.5' is a 5). '%' is not part of a number. Thousands separators merge
+#     ('1,234' is 1234).
+# The few forms that cannot be told apart by looking at one side are settled by `_settle`, on counts, and only when
+# the plain reading would leave both sides with a number the other lacks: a comma list written without spaces
+# ('[50,100)', '(3,4)', '1,234' read as two numbers), and an exponent the PDF flattened ('10^{22}' against the
+# word '1022', '10^{-13}' against '10-13'; the pairs come from the reading's own '^').
+# One count rule is relaxed, for numbers glued to letters in the reading ('K@5', 'Model3', '$M=10$': a label, not a
+# value): a column header the PDF prints once over several columns is written over each of them, so a word with a
+# number in it ('K@5') may be written more often than the layer prints that very word, as often as it is written
+# beyond that and no more; a plain value, and a word the layer does not print, are counted exactly.
+_SUPER = dict(zip("⁰¹²³⁴⁵⁶⁷⁸⁹", "0123456789"))
+_SUB = dict(zip("₀₁₂₃₄₅₆₇₈₉", "0123456789"))
+_SUPER_RUN = re.compile("([⁺⁻]?)([⁰¹²³⁴⁵⁶⁷⁸⁹]+)")
+_SUB_RUN = re.compile("([₊₋]?)([₀₁₂₃₄₅₆₇₈₉]+)")
+_MINUS = str.maketrans({c: "-" for c in "−‐‑‒–⁃﹣－"})
+_THIN = re.compile(r"(?<=\d)(?:\\[,;:]|\\ |\{,\})(?=\d)")     # LaTeX spacing between digit groups
+_MARK = re.compile(r"\\[a-zA-Z]+|\\.|[${}_]")
+_NUM = re.compile(r"(?:([-+])\x00*)?(\.\d+|\d+(?:[.,]\d+)*)([eE][-+]?\d+)?")
+_EXPONENT = re.compile(r"(\d+(?:\.\d+)?)\s*\x01\x00*\s*([-+]?)\x00*\s*(\d+)")
 MARKUP = re.compile(r"\\[a-zA-Z]+|[${}^_]")
-THOUSANDS = re.compile(r"^([+\-]?\d{1,3})((?:,\d{3})+)(\.\d+)?$")
+THOUSANDS = re.compile(r"^(\d{1,3})((?:,\d{3})+)(\.\d+)?$")
+
+
+def _normalise(text):
+    t = text.replace("\\%", "%")
+    t = _SUPER_RUN.sub(lambda m: "^{" + {"⁺": "+", "⁻": "-"}.get(m.group(1), "") + "".join(_SUPER[c] for c in m.group(2)) + "}", t)
+    t = _SUB_RUN.sub(lambda m: "_{" + {"₊": "+", "₋": "-"}.get(m.group(1), "") + "".join(_SUB[c] for c in m.group(2)) + "}", t)
+    t = _THIN.sub(",", t.translate(_MINUS))
+    return _MARK.sub("\x00", t).replace("^", "\x01")
+
+
+def _tokens(t):
+    """[(key, alt, start, end, label)] of a normalised string. alt is the other way to count a comma list (None
+    otherwise); label is (the word the number sits in, whether it is the word's first number) when the word has a
+    letter, None for a plain value."""
+    out, last = [], None
+    for m in _NUM.finditer(t):
+        sign, num, exp = m.group(1) or "", m.group(2), m.group(3) or ""
+        before = t[:m.start()].rstrip("\x00")
+        if sign and before and before[-1] != "\x01" and (before[-1].isalnum() or before[-1] in ".)]"):
+            sign = ""                                     # a hyphen or a range dash between two things, not a sign
+        if num[0] == ".":
+            if not m.group(1) and m.start() and t[m.start() - 1].isalnum():
+                num = num[1:]                              # 'Fig.5': the dot is a stop
+            else:
+                num = "0" + num
+        parts, alt = num.split(","), None
+        if len(parts) > 1:
+            alt = [sign + parts[0]] + parts[1:]
+            th = THOUSANDS.match(num)
+            if th:
+                num = th.group(1) + th.group(2).replace(",", "") + (th.group(3) or "")
+        a, b = m.start(), m.end()
+        while a and not t[a - 1].isspace():
+            a -= 1
+        while b < len(t) and not t[b].isspace():
+            b += 1
+        label = (t[a:b].replace("\x00", "").replace("\x01", ""), a != last) if any(c.isalpha() for c in t[a:b]) else None
+        out.append((sign + num + exp, None if exp else alt, m.start(), m.end(), label))
+        last = a
+    return out
+
+
+def _items(text, exponents=()):
+    """[(numbers, alt, label)] of a string: the numbers it prints (normally one), the other count it may have, and
+    the word it sits in when that has a letter (a label number, see above; None for a value). With
+    `exponents` ((base, sign, exponent) of the other side's '^') a flattened exponent is such a case too: the word
+    '1022' against base 10, exponent 22; '10-13' against base 10, exponent -13."""
+    t = _normalise(text)
+    toks = _tokens(t)
+    items, i = [], 0
+    while i < len(toks):
+        key, alt, _, end, label = toks[i]
+        for base, sign, exp in exponents:
+            if not sign and key == base + exp and not alt:
+                items.append(([key], [base, exp], None))
+                break
+            if (sign == "-" and key == base and i + 1 < len(toks) and toks[i + 1][0] == exp
+                    and t[end:toks[i + 1][2] + 1] == "-"):    # the next number's own match starts at the hyphen
+                items.append(([key, exp], [base, "-" + exp], None))
+                i += 1
+                break
+        else:
+            items.append(([key], alt, label))
+        i += 1
+    return items
 
 
 def numbers(text):
-    """The numbers a string prints, one key each. Tolerated, because they are not different numbers:
-    a unicode minus or en dash for a hyphen, a percent sign, thousands separators, brackets and
-    parentheses around a number, footnote marks and the plus-minus sign, a range written 'a-b' (both
-    ends are numbers). Anything else, a digit more or less, is a different number."""
-    t = MARKUP.sub(" ", text.replace("\\%", "%")).translate(str.maketrans({"−": "-", "–": "-"}))
-    t = re.sub(r"[\[\]();†‡*∗⋆§¶±↑↓→←×·]", " ", t)
-    t = re.sub(r"(?<=\d)-(?=\d)", " ", t)       # "10.1-14.8" is two numbers
-    t = re.sub(r",(?=[+\-])", " ", t)
-    out = []
-    for w in t.split():
-        w = w.strip(",:")
-        if NUMBER.match(w):
-            w = w.rstrip("%")
-            m = THOUSANDS.match(w)
-            w = m.group(1) + m.group(2).replace(",", "") + (m.group(3) or "") if m else w
-            out.append(re.sub(r"^([+\-]?)\.", r"\g<1>0.", w))   # ".5" and "0.5" print the same number
-    return out
+    """The numbers a string prints, one key each, by the normalisation above. Tolerated, because they are not
+    different numbers: how a sign, a relation, a letter or a bracket is written around the digits, unicode and
+    LaTeX forms of a minus, an exponent, a fraction or a thousands gap, a percent sign, thousands separators, a
+    range written 'a-b' (both ends are numbers). Anything else, a digit more or less, is a different number."""
+    return [n for nums, _, _ in _items(text) for n in nums]
+
+
+def _exponents(text):
+    """(base, sign, exponent) of every 'base^exponent' the string writes."""
+    return [(b, s if s == "-" else "", e) for b, s, e in _EXPONENT.findall(_normalise(text))]
+
+
+def _within(a, b):
+    return not (a - b)
+
+
+def _settle(read_items, layer_items):
+    """The two Counters of numbers once each ambiguous item is counted the way that fits the other side: an item is
+    switched to its alternative only when its plain numbers are ones the other side lacks and the alternative's are
+    ones that side has and this one lacks, so a switch only ever pairs off leftovers, one for one."""
+    read = Counter(n for nums, _, _ in read_items for n in nums)
+    layer = Counter(n for nums, _, _ in layer_items for n in nums)
+    for items, mine, other in ((layer_items, layer, read), (read_items, read, layer)):
+        for nums, alt, _ in items:
+            if alt is None:
+                continue
+            lose, gain = Counter(nums) - Counter(alt), Counter(alt) - Counter(nums)
+            if gain and _within(lose, mine - other) and _within(gain, other - mine):
+                mine.subtract(lose)
+                mine.update(gain)
+                mine += Counter()
+    return read, layer
 
 
 def check_numbers(rows, words):
@@ -388,10 +499,27 @@ def check_numbers(rows, words):
      "missing": numbers of the layer (as often as printed) the reading does not have, "layer": count}."""
     if not words:
         return {"checked": False, "unverified": [], "missing": [], "layer": 0}
-    layer = Counter(numbers(" ".join(words)))
-    read = Counter(n for r in rows for c in r for n in numbers(c))
+    exponents = [e for r in rows for c in r for e in _exponents(c)]
+    read_items = [i for r in rows for c in r for i in _items(c)]
+    layer_items = [i for w in words for i in _items(w, exponents)]
+    read, layer = _settle(read_items, layer_items)
+    written, printed, inside = Counter(), Counter(), {}
+    for items, count in ((read_items, written), (layer_items, printed)):
+        for nums, _, label in items:
+            if label:
+                count[label[0]] += label[1]
+                if count is written:
+                    inside.setdefault(label[0], Counter()).update(nums)
+    excused = Counter()
+    for word, k in written.items():
+        if printed[word] and k > printed[word]:   # the layer prints this very word, the reading writes it more often
+            for n, m in inside[word].items():
+                excused[n] += (k - printed[word]) * (m // k)
+    extra = read - layer
+    for n in extra:
+        extra[n] -= min(extra[n], excused[n])
     return {"checked": True,
-            "unverified": sorted((read - layer).elements()),
+            "unverified": sorted((+extra).elements()),
             "missing": sorted((layer - read).elements()),
             "layer": sum(layer.values())}
 
@@ -404,12 +532,13 @@ def check_numbers(rows, words):
 MIN_SHIFTED = 2     # cells out of place before the reading is rejected: one can be a word matched to its twin
 MIN_COLUMN = 3      # cells a reading column needs to count as a reference for where its numbers sit
 MAX_ALIGN = 4_000_000   # reading numbers times layer numbers; a bigger table is not checked (no evidence, not a rejection)
+MAX_TWINS = 6           # equal words a cell's number may have and still be tried against the other places
 _LETTER = re.compile(r"[^\W\d_]")
 
 
 def _layer_numbers(words, spans):
-    """[(number, span)] for every number of the layer in reading order: the lines top to bottom (words whose centres
-    are within half a text height share a line), each line left to right."""
+    """[(number, span, line)] for every number of the layer in reading order: the lines top to bottom (words whose
+    centres are within half a text height share a line), each line left to right."""
     heights = sorted(s[3] - s[1] for s in spans)
     half = heights[len(heights) // 2] / 2
     lines = []
@@ -419,7 +548,7 @@ def _layer_numbers(words, spans):
             lines[-1][1].append(i)
         else:
             lines.append((y, [i]))
-    return [(n, spans[i]) for _, line in lines for i in sorted(line, key=lambda i: spans[i][0]) for n in numbers(words[i])]
+    return [(n, spans[i], k) for k, (_, line) in enumerate(lines) for i in sorted(line, key=lambda i: spans[i][0]) for n in numbers(words[i])]
 
 
 def _align(read, layer):
@@ -448,6 +577,45 @@ def _median(v):
     return (v[(len(v) - 1) // 2] + v[len(v) // 2]) / 2
 
 
+def _out_of_place(sp, ci, typical):
+    """Whether a cell whose numbers sit at the spans `sp` is out of place in column ci (see check_columns)."""
+    left, right = min(s[0] for s in sp), max(s[2] for s in sp)
+    own = typical[ci]
+    others = {cj: t for cj, t in typical.items() if cj != ci}
+    if others:
+        dist = lambda t: abs((left + right - t[0] - t[1]) / 2)   # noqa: E731
+        if min(map(dist, others.values())) <= dist(own) and min(right, own[1]) - max(left, own[0]) <= 0:
+            return True
+    return len(sp) > 1 and any(min(s[2], t[1]) - max(s[0], t[0]) > 0.5 * (s[2] - s[0]) for s in sp for t in others.values())
+
+
+def _could_be_in_place(idx, ri, ci, al, read, where, layer, typical, trusted):
+    """Whether the cell's numbers (reading indexes idx) have an equal twin in the layer that would put the cell in place.
+    The twins looked at are only those the reading's order allows (between the matches of the numbers before and after
+    the cell, leaving out the numbers of cells that are themselves out of place: they may be twin-matched too) and,
+    when the other numbers of the cell's row sit on known lines, on those lines. A cell that two equal words could be
+    matched to is not evidence of a shift. Too many twins to try: not excused."""
+    matched = sorted(i for i in al if i in trusted)
+    lo = max([al[i] for i in matched if i < idx[0]], default=-1)
+    hi = min([al[i] for i in matched if i > idx[-1]], default=len(layer))
+    lines = {layer[al[i]][2] for i in matched if where[i][0] == ri and where[i][1] != ci}
+    options = []
+    for i in idx:
+        options.append([j for j in range(lo + 1, hi) if layer[j][0] == read[i] and (not lines or layer[j][2] in lines)])
+        if not options[-1] or len(options[-1]) > MAX_TWINS:
+            return False
+    tried = 0
+    for pick in itertools.product(*options):
+        if any(a >= b for a, b in zip(pick, pick[1:])):
+            continue
+        tried += 1
+        if tried > MAX_TWINS ** 2:
+            return False
+        if not _out_of_place([layer[j][1] for j in pick], ci, typical):
+            return True
+    return False
+
+
 def check_columns(rows, words, spans):
     """The cells (row, column) of the reading whose numbers sit where the PDF keeps another column's numbers.
     Only cells of plain values count (no letters in them: a header's words say nothing about where its numbers are).
@@ -456,8 +624,11 @@ def check_columns(rows, words, spans):
       does not overlap its own typical place at all (a value printed across two columns, put in one of them);
     - a cell with several numbers is out of place when one of them sits over another column's typical place (the
       numbers of one cell must not come from separate columns; a value with its error or interval does not, it
-      sits in its own column's place in every row).
-    The gap between columns is the tolerance, nothing is set per table. [] when the layer has no positions."""
+      sits in its own column's place in every row);
+    - a cell is never out of place when an equal number of the layer, in the order the reading allows and on the
+      row's own lines, would put it in place: with many repeated small numbers the match to a word is a guess.
+    The numbers are the normalised ones of `numbers`, the same as in the number check. The gap between columns is the
+    tolerance, nothing is set per table. [] when the layer has no positions."""
     if not words or len(spans) != len(words):
         return []
     layer = _layer_numbers(words, spans)
@@ -468,28 +639,18 @@ def check_columns(rows, words, spans):
                 for num in numbers(cell):
                     read.append(num)
                     where.append((ri, ci))
+    al = _align(read, [n for n, _, _ in layer])
     cells = {}
-    for i, j in _align(read, [n for n, _ in layer]).items():
-        cells.setdefault(where[i], []).append(layer[j][1])
+    for i in sorted(al):
+        cells.setdefault(where[i], []).append(i)
     column = {}
-    for (ri, ci), sp in cells.items():
+    for (ri, ci), idx in cells.items():
+        sp = [layer[al[i]][1] for i in idx]
         column.setdefault(ci, []).append((min(s[0] for s in sp), max(s[2] for s in sp)))
     typical = {ci: (_median(a for a, _ in v), _median(b for _, b in v)) for ci, v in column.items() if len(v) >= MIN_COLUMN}
-    out = []
-    for (ri, ci), sp in cells.items():
-        if ci not in typical:
-            continue
-        left, right = min(s[0] for s in sp), max(s[2] for s in sp)
-        own = typical[ci]
-        others = {cj: t for cj, t in typical.items() if cj != ci}
-        if others:
-            dist = lambda t: abs((left + right - t[0] - t[1]) / 2)   # noqa: E731
-            if min(map(dist, others.values())) <= dist(own) and min(right, own[1]) - max(left, own[0]) <= 0:
-                out.append((ri, ci))
-                continue
-        if len(sp) > 1 and any(min(s[2], t[1]) - max(s[0], t[0]) > 0.5 * (s[2] - s[0]) for s in sp for t in others.values()):
-            out.append((ri, ci))
-    return sorted(out)
+    off = [(ri, ci) for (ri, ci), idx in cells.items() if ci in typical and _out_of_place([layer[al[i]][1] for i in idx], ci, typical)]
+    trusted = {i for cell, idx in cells.items() if cell not in off for i in idx}
+    return sorted(c for c in off if not _could_be_in_place(cells[c], *c, al, read, where, layer, typical, trusted))
 
 
 # ---- the decision ------------------------------------------------------------

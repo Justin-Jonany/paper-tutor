@@ -418,7 +418,145 @@ def test_underlined_and_emphasised_cells_keep_their_numbers():
     table = "| Item | v |\n|---|---|\n| a | <u>12.5</u> |\n| b | <b>7.25</b> <i>x</i>|\n| c | <sup>2</sup>9 |"
     rows, _ = T.parse_reading(reply(table))
     assert rows == [["Item", "v"], ["a", "12.5"], ["b", "7.25 x"], ["c", "29"]]
-    assert T.RULES_VERSION == 4
+    assert T.RULES_VERSION == 5
+
+
+# ---- the same number in another written form -------------------------------------------
+def leftovers(cells, layer):
+    """(unverified, missing) of a reading made of `cells` against a text layer of `layer` words."""
+    c = T.check_numbers([cells], layer)
+    return c["unverified"], c["missing"]
+
+
+def same_numbers(cells, layer):
+    return leftovers(cells, layer) == ([], [])
+
+
+# each: the layer's words, the reading's cells; every number is the same on both sides, only the writing differs
+SAME_NUMBER = {
+    "relation glued to the number": ([">.99", "≥2", "∼13", "t=27", "p=5", "2+18"],
+                                     ["$> .99$", "$\\geq 2$", "$\\sim 13$", "t = 27", "p = 5", "2 + 18"]),
+    "unicode super- and subscripts": (["10⁻¹⁴", "10¹⁴", "¹⁴C", "0.52¹", "x²", "H₂O"],
+                                      ["$10^{-14}$", "$10^{14}$", "$^{14}$C", "0.52$^{1}$", "$x^{2}$", "H$_{2}$O"]),
+    "letter glued to a digit": (["D1", "ε1", "2Jx", "ℓ2"], ["$D_1$", "$\\epsilon_1$", "$2J_x$", "$\\ell_2$"]),
+    "exponent minus flattened with the minus sign": (["10−13", "2.5×10−4"], ["$10^{-13}$", "$2.5 \\times 10^{-4}$"]),
+    "exponent flattened without its sign": (["1022"], ["$10^{22}$"]),
+    "comma list without spaces": (["[50,100)", "(3,4)"], ["[50, 100)", "$(3, 4)$"]),
+    "thousands spacing in LaTeX": (["1,234", "52,188"], ["$1\\,234$", "52 188"]),
+    "prime marks": (["1′′", "3′"], ["$1''$", "$3^{\\prime}$"]),
+    "minus split from its number by markup": (["−26.4", "−1/2", "–7", "‐8"], ["$-$26.4", "$-\\frac{1}{2}$", "-7", "$-$8"]),
+    "LaTeX around plain numbers": (["3.5×10", "±0.3", "12.5", "88%"], ["$3.5 \\times 10$", "$\\pm 0.3$", "$\\mathrm{12.5}$", "88\\%"]),
+    "hyphen inside a name": (["Alpha-5.4", "Beta3-4B"], ["$Alpha\\text{-}5.4$", "Beta3 - 4B"]),
+}
+
+
+@pytest.mark.parametrize("form", SAME_NUMBER)
+def test_the_same_number_in_another_written_form_is_the_same_number(form):
+    layer, cells = SAME_NUMBER[form]
+    assert leftovers(cells, layer) == ([], [])
+
+
+# each: the layer's words, a reading with one number wrong in the very same written form
+WRONG_NUMBER = {
+    "digit after a relation": ([">.99"], ["$> .98$"]),
+    "digit after an equals sign": (["t=27"], ["t = 28"]),
+    "digit after a plus": (["2+18"], ["2 + 19"]),
+    "exponent digit, superscript": (["10⁻¹⁴"], ["$10^{-13}$"]),
+    "exponent digit dropped, superscript": (["10⁻¹⁴"], ["$10^{-1}$"]),
+    "exponent sign dropped, superscript": (["10⁻¹⁴"], ["$10^{14}$"]),
+    "exponent sign added, superscript": (["10¹⁴"], ["$10^{-14}$"]),
+    "isotope-style digit": (["¹⁴C"], ["$^{15}$C"]),
+    "digit after a letter": (["D1"], ["$D_2$"]),
+    "digit in a subscript": (["ε1"], ["$\\epsilon_{12}$"]),
+    "exponent digit, flattened with its minus": (["10−13"], ["$10^{-12}$"]),
+    "exponent sign flipped against a printed superscript minus": (["10⁻¹³"], ["$10^{13}$"]),
+    "base digit, flattened with its minus": (["10−13"], ["$11^{-13}$"]),
+    "exponent digit, flattened": (["1022"], ["$10^{23}$"]),
+    "digit inside a comma list": (["[50,100)"], ["[50, 101)"]),
+    "digit inside a pair": (["(3,4)"], ["(3, 5)"]),
+    "digit inside a thousands group": (["1,234"], ["$1\\,235$"]),
+    "digit after a minus split by markup": (["−26.4"], ["$-$26.5"]),
+    "minus dropped": (["−26.4"], ["26.4"]),
+    "minus added": (["26.4"], ["$-$26.4"]),
+    "plus sign dropped": (["+0.5"], ["0.5"]),
+    "digit in a fraction": (["−1/2"], ["$-\\frac{1}{3}$"]),
+    "digit in a name": (["Alpha-5.4"], ["$Alpha\\text{-}5.5$"]),
+    "digit in a prime": (["1′′"], ["$2''$"]),
+    "digit changed": (["12.5"], ["12.6"]),
+    "digits swapped": (["0.52"], ["0.25"]),
+    "decimal point removed": (["12.5"], ["125"]),
+    "decimal point added": (["125"], ["12.5"]),
+    "decimal point moved": (["12.5"], ["1.25"]),
+    "decimal comma for a point": (["1.5"], ["1,5"]),
+    "digit dropped": (["12.5"], ["12."]),
+    "digit added": (["12.5"], ["122.5"]),
+    "sign flipped": (["-3.1"], ["3.1"]),
+    "sign flipped the other way": (["3.1"], ["-3.1"]),
+    "zero added to a decimal": (["0.5"], ["0.50"]),
+    "number duplicated": (["12.5", "7"], ["12.5", "12.5"]),
+}
+
+
+@pytest.mark.parametrize("form", WRONG_NUMBER)
+def test_a_wrong_number_is_refused_in_every_written_form(form):
+    layer, cells = WRONG_NUMBER[form]
+    assert not same_numbers(cells, layer)
+    assert leftovers(cells, layer)[0], "the wrong number is one the layer does not print"
+
+
+def test_the_normalisation_names_what_it_reads():
+    assert T.numbers("$-$26.4") == ["-26.4"] and T.numbers("-\\frac{1}{2}") == ["-1", "2"]
+    assert T.numbers("10⁻¹⁴ 10^{-14} ¹⁴C 0.52¹") == ["10", "-14", "10", "-14", "14", "0.52", "1"]
+    assert T.numbers("D1 ε1 2Jx ℓ2 1′′") == ["1", "1", "2", "2", "1"]
+    assert T.numbers(">.99 ≥2 ∼13 t=27 p=5") == ["0.99", "2", "13", "27", "5"]
+    assert T.numbers("2+18 10-13 Alpha-5.4 Fig.5") == ["2", "18", "10", "13", "5.4", "5"]      # no sign after a letter or digit
+    assert T.numbers("(-3) x=-3 5,-3 +4") == ["-3", "-3", "5", "-3", "+4"]
+    assert T.numbers("−5 ‐5 –5 ‒5 －5 ﹣5") == ["-5"] * 6
+    assert T.numbers("1\\,234 1{,}234") == ["1234", "1234"]
+    assert T.numbers("a\\\\b 1_2") == ["1", "2"]
+
+
+def test_the_sign_of_a_number_is_kept_only_where_nothing_precedes_it():
+    assert not same_numbers(["-3"], ["3"]) and not same_numbers(["3"], ["-3"]) and not same_numbers(["x=-3"], ["x=3"])
+    assert not same_numbers(["+3"], ["3"])
+    assert same_numbers(["(-3)"], ["-3"]) and same_numbers(["1-3"], ["1–3"])
+
+
+def test_a_flattened_exponent_is_matched_only_when_the_parts_are_not_found():
+    assert leftovers(["$10^{22}$"], ["1022", "10", "22"]) == ([], ["1022"])      # the plain parts are taken first
+    assert leftovers(["$10^{22}$", "$10^{22}$"], ["1022"]) == (["10", "22"], [])  # one word, one exponent
+    assert leftovers(["$10^{22}$"], ["1022"]) == ([], [])
+    assert leftovers(["$10^{-13}$"], ["10−13", "13"]) == ([], ["13"])             # only the word that carries the minus is switched
+
+
+def test_a_comma_list_is_matched_only_when_the_numbers_are_not_found_otherwise():
+    assert leftovers(["3", "4"], ["(3,4)"]) == ([], [])
+    assert leftovers(["3"], ["(3,4)"]) == (["3"], ["3,4"])                        # a lost number, not a match
+    assert leftovers(["1,234"], ["1", "234"]) == ([], [])
+    assert leftovers(["1,5"], ["1.5"]) == (["1,5"], ["1.5"])
+
+
+def test_a_label_may_be_written_over_each_column_it_spans_but_a_value_may_not():
+    layer = ["Set", "K@5", "Lead", "Overlap"]
+    assert same_numbers(["Set K@5 Lead", "Set K@5 Overlap"], layer)                 # printed once, written twice
+    assert same_numbers(["Set K@5 Lead", "Set K@5 Overlap", "Set K@5 Lead"], layer)
+    assert leftovers(["K@6 Lead"], layer) == (["6"], ["5"])                           # a word the layer does not print
+    assert leftovers(["K@5 Lead", "5"], layer) == (["5"], [])                         # a value is counted exactly
+    assert leftovers(["K@5 Lead", "K@5 Lead 5"], layer) == (["5"], [])
+    assert leftovers(["K@5 Lead", "K@10 Lead"], layer) == (["10"], [])
+    assert leftovers(["Lead K@5", "Lead K@5", "K@5x"], layer) == (["5"], [])          # another word is not a copy
+
+
+def test_a_reading_written_in_another_form_is_replaced_and_a_wrong_digit_in_that_form_is_kept():
+    layer = ["Item", "Group", "t=27", "10⁻¹⁴", "[50,100)", "−26.4", "D1"]
+    table = "| Item | Group |\n|---|---|\n| $D_1$ | t = 27 |\n| $10^{-14}$ | [50, 100) |\n| a | $-$26.4 |"
+    rows = T.parse_reading(reply(table))[0]
+    d = T.decide({"text": "old"}, rows, T.check_numbers(rows, layer))
+    assert d["status"] == "replaced" and d["reason"] is None
+    for ok, wrong in [("t = 27", "t = 28"), ("$10^{-14}$", "$10^{-13}$"), ("[50, 100)", "[50, 101)"), ("$-$26.4", "$-$26.5"), ("$D_1$", "$D_2$")]:
+        rows = T.parse_reading(reply(table.replace(ok, wrong)))[0]
+        d = T.decide({"text": "old"}, rows, T.check_numbers(rows, layer))
+        assert (d["status"], d["reason"]) == ("kept", "unverified_numbers"), wrong
 
 
 # ---- the decision --------------------------------------------------------------
@@ -628,6 +766,47 @@ def test_a_single_number_over_two_columns_is_one_cell_and_does_not_reject_the_re
 def test_no_positions_means_no_evidence():
     assert T.check_columns(reading([["1.1", "1.2", "1.3"]] * 4), ["1.1", "1.2", "1.3"], []) == []
     assert T.check_columns(reading([["1.1", "1.2", "1.3"]] * 4), [], []) == []
+
+
+def repeated(r):
+    return [("1", COLS[0]), ("2", COLS[1]), ("3", COLS[2])]
+
+
+def test_a_stray_number_ahead_of_equal_ones_does_not_put_cells_out_of_place():
+    # two numbers printed above the table (over the last column) equal the first two of the first row: the longest
+    # common run pairs the row's first two cells with them, and they are not where their columns are
+    placed = [[("1", COLS[2])], [("2", COLS[2])]] + [repeated(r) for r in range(6)]
+    table = [["1", "2", "3"] for _ in range(6)]
+    words, spans = grid(placed)
+    assert T.check_columns(reading(table), words, spans) == []
+
+
+def test_a_twin_beyond_the_neighbours_does_not_excuse_a_cell_that_is_out_of_place():
+    # the same values in every row; in the last two rows the first two are printed between columns and written into the
+    # first two: equal numbers sit in the other rows, but not between the cells' neighbours in the reading's order
+    placed = [repeated(r) for r in range(4)] + [[("1", 150), ("2", 250)], [("1", 150), ("2", 250)]]
+    table = [["1", "2", "3"] for _ in range(4)] + [["1", "2", ""], ["1", "2", ""]]
+    words, spans = grid(placed)
+    assert T.check_columns(reading(table), words, spans) == [(4, 1), (4, 2), (5, 1), (5, 2)]
+
+
+def test_a_twin_on_another_line_does_not_excuse_a_cell_of_a_row_whose_numbers_are_known():
+    # row 3's last value is printed between columns; a stray line below it prints an equal number over the right column
+    placed = [[(f"{r}.1", COLS[0]), (f"{r}.2", COLS[1]), (f"{r}.3", COLS[2])] for r in range(1, 4)]
+    placed += [[("9.1", COLS[0]), ("9.2", COLS[1]), ("5", 250)], [("5", COLS[2])]]
+    placed += [[(f"{r}.1", COLS[0]), (f"{r}.2", COLS[1]), (f"{r}.3", COLS[2])] for r in range(6, 9)]
+    table = [[f"{r}.1", f"{r}.2", f"{r}.3"] for r in range(1, 4)] + [["9.1", "9.2", "5"]] + [[f"{r}.1", f"{r}.2", f"{r}.3"] for r in range(6, 9)]
+    words, spans = grid(placed)
+    assert T.check_columns(reading(table), words, spans) == [(3, 3)]
+
+
+def test_cells_are_matched_to_words_by_the_same_numbers_as_the_number_check():
+    # the layer writes a relation glued to each value and a letter glued to each label number
+    placed = [plain(r) for r in range(4)] + [[("5.1", 150), ("5.2", 250)], [("6.1", 150), ("6.2", 250)]]
+    table = [values(r) for r in range(4)] + [["5.1", "5.2", ""], ["6.1", "6.2", ""]]
+    words, spans = grid(placed)
+    words = [("≥" if "." in w else "") + w for w in words]
+    assert T.check_columns(reading(table), words, spans) == [(4, 1), (4, 2), (5, 1), (5, 2)]
 
 
 def test_a_reading_with_values_under_the_wrong_names_is_kept_with_its_own_reason():
