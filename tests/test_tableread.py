@@ -1,0 +1,560 @@
+"""tableread.py on PDFs built inside the tests (made-up items and numbers, no real papers, no model, no network)."""
+import json
+import os
+import sqlite3
+import stat
+
+import pymupdf
+import pytest
+
+import library
+import tableread as T
+from pdfparse import parse_pdf
+
+W, H = 612, 792
+PROSE = ("Entries were sorted into sets before any measurement was taken and the sorting was repeated "
+         "by a second person so that the two lists could be compared line by line afterwards.")
+HEAD = ["Item", "Group 1", "Group 2"]
+ROWS = [["Item A", "12.5", "1,234"], ["Item B", "7.25", "88%"], ["Item C", "-3.1", "40.0"]]
+XS = [72, 200, 300]
+
+
+def make_pdf(path, rotate=0, caption="Table 1: Items per group.", table=True, spin=0, below=PROSE):
+    """A page with a paragraph, a caption, a table of words laid out at known places, a paragraph below.
+    spin 90/270 draws all of it turned on an unrotated page; rotate sets the page's /Rotate."""
+    doc = pymupdf.open()
+    page = doc.new_page(width=W, height=H)
+    kw = {"rotate": spin} if spin else {}
+
+    def put(x, y, s, size=9):
+        if spin:   # the landscape-style layout (x right, y down) turned onto the portrait page
+            p = pymupdf.Point(y, H - x) if spin == 90 else pymupdf.Point(W - y, x)
+        else:
+            p = pymupdf.Point(x, y)
+        page.insert_text(p, s, fontsize=size, fontname="helv", **kw)
+
+    put(72, 80, PROSE)
+    if caption:
+        put(72, 118, caption)
+    if table:
+        for r, row in enumerate([HEAD] + ROWS):
+            for x, cell in zip(XS, row):
+                put(x, 140 + 16 * r, cell)
+    if below:
+        put(72, 240, below)
+    if rotate:
+        page.set_rotation(rotate)
+    doc.save(path)
+    doc.close()
+    return path
+
+
+def displayed_box(pdf, texts, pad=1.0):
+    """Union box, in the displayed frame, of the words whose text is in `texts`."""
+    with pymupdf.open(pdf) as doc:
+        ws = [w for w in T.page_words(doc[0]) if w[4] in texts]
+    return [min(w[0] for w in ws) - pad, min(w[1] for w in ws) - pad, max(w[2] for w in ws) + pad, max(w[3] for w in ws) + pad]
+
+
+TABLE_WORDS = set(HEAD[0:1] + ["Group", "1", "2", "Item", "A", "B", "C", "12.5", "1,234", "7.25", "88%", "-3.1", "40.0"])
+
+
+def block(i, typ, bbox, text="", page=1, label=None, caption=None):
+    return {"id": f"b{i}", "type": typ, "page": page, "bbox": bbox, "text": text, "label": label, "caption": caption, "zone": "body"}
+
+
+def paper_blocks(pdf, table_bbox=None, text="- Item = Item A; Group 1 = 12.5"):
+    cap = block(2, "caption", displayed_box(pdf, {"Table", "1:", "Items", "per", "group."}, 0), "Table 1: Items per group.", label="Table 1")
+    cap["bbox"][2] = 540                                   # a caption block spans its column
+    tb = block(3, "table", table_bbox or displayed_box(pdf, TABLE_WORDS, 0), text, label="Table 1", caption="b2")
+    para = block(1, "paragraph", [72, 70, 540, 84], PROSE)
+    below = block(4, "paragraph", [72, 230, 540, 244], PROSE)
+    return [para, cap, tb, below]
+
+
+@pytest.fixture
+def pdf(tmp_path):
+    return make_pdf(tmp_path / "t.pdf")
+
+
+def job_for(pdf, blocks, which="b3"):
+    return next(j for j in T.table_jobs(pdf, blocks) if j["block"] == which)
+
+
+# ---- boxes -------------------------------------------------------------------
+def test_box_is_the_parser_box_plus_margin_and_holds_the_table_words(pdf):
+    blocks = paper_blocks(pdf)
+    job = job_for(pdf, blocks)
+    tb = blocks[2]["bbox"]
+    assert job["box"][0] <= tb[0] - T.MARGIN + 1e-6 and job["box"][2] >= tb[2] + T.MARGIN - 1e-6
+    assert sorted(job["words"]) == sorted(w for r in [HEAD] + ROWS for c in r for w in c.split())
+    assert not job["fallback"] and job["page"] == 1 and job["text"].startswith("- Item")
+
+
+def test_a_word_the_box_cuts_is_taken_whole(pdf):
+    with pymupdf.open(pdf) as doc:
+        words = T.page_words(doc[0])
+    w = next(w for w in words if w[4] == "1,234")
+    box = displayed_box(pdf, TABLE_WORDS, 0)
+    box[2] = w[0] + 0.6 * (w[2] - w[0]) - T.MARGIN        # the margin box ends 60% into the word
+    blocks = paper_blocks(pdf, table_bbox=box)
+    assert "1,234" in T.cut_words(words, T._table_box(blocks[2], blocks[1]))   # the plain rule cuts it
+    job = job_for(pdf, blocks)
+    assert T.cut_words(words, job["box"]) == [] and "1,234" in job["words"]
+
+
+def test_a_word_touching_the_edge_on_a_line_inside_is_taken(pdf):
+    with pymupdf.open(pdf) as doc:
+        words = T.page_words(doc[0])
+    w = next(w for w in words if w[4] == "40.0")
+    box = displayed_box(pdf, TABLE_WORDS, 0)
+    box[2] = w[0] + 0.3 * (w[2] - w[0]) - T.MARGIN         # only 30% of the word is inside
+    blocks = paper_blocks(pdf, table_bbox=box)
+    assert T._snap(words, T._table_box(blocks[2], blocks[1])) != T._table_box(blocks[2], blocks[1])
+    job = job_for(pdf, blocks)
+    assert "40.0" in job["words"] and T.cut_words(words, job["box"]) == []
+
+
+def test_the_edge_rule_alone_matters(pdf):
+    # the half-inside rule leaves a 30% word cut; only the edge rule takes it
+    with pymupdf.open(pdf) as doc:
+        words = T.page_words(doc[0])
+    w = next(w for w in words if w[4] == "40.0")
+    box = displayed_box(pdf, TABLE_WORDS, 0)
+    box[2] = w[0] + 0.3 * (w[2] - w[0])
+    near = [w2 for w2 in words if 0.5 <= T._area(T._inter(w2[:4], box)) / max(T._area(w2[:4]), 1e-9) < 1]
+    assert near == []                                       # nothing at least half inside is cut
+    assert "40.0" in T.cut_words(words, box)
+    assert T.cut_words(words, T._snap(words, box)) == []
+
+
+def test_the_caption_is_never_in_the_box(pdf):
+    blocks = paper_blocks(pdf)
+    blocks[2]["bbox"][1] = blocks[1]["bbox"][3] + 1          # the table box starts 1 pt under the caption: the margin would reach into it
+    job = job_for(pdf, blocks)
+    assert not {"Table", "1:", "Items", "per", "group."} & set(job["words"])
+    assert job["box"][1] >= blocks[1]["bbox"][3]
+
+
+def test_the_box_is_clipped_to_the_page(pdf):
+    blocks = paper_blocks(pdf, table_bbox=[-30, 130, W + 40, 190])
+    job = job_for(pdf, blocks)
+    assert job["box"][0] >= 0 and job["box"][2] <= W and job["box"][1] >= 0 and job["box"][3] <= H
+
+
+def same_picture(a, b):
+    a, b = pymupdf.Pixmap(a), pymupdf.Pixmap(b)
+    assert abs(a.width - b.width) <= 8 and abs(a.height - b.height) <= 8 and a.width > a.height
+    n = min(len(a.samples), len(b.samples))
+    return sum(abs(x - y) for x, y in zip(a.samples[:n], b.samples[:n])) / n
+
+
+@pytest.mark.parametrize("spin, rotate", [(90, 90), (270, 270)])
+def test_a_page_with_rotate_whose_displayed_frame_is_upright_is_cut_as_it_shows(tmp_path, spin, rotate):
+    # blocks.json boxes are in the displayed frame; here the /Rotate turns the sideways drawing upright
+    up = make_pdf(tmp_path / "up.pdf")
+    pdf = make_pdf(tmp_path / "r.pdf", spin=spin, rotate=rotate)
+    job = job_for(pdf, paper_blocks(pdf))
+    assert sorted(job["words"]) == sorted(w for r in [HEAD] + ROWS for c in r for w in c.split())
+    with pymupdf.open(pdf) as doc:
+        assert T._text_dir(doc[0], job["box"]) == (1, 0)     # shows upright: no turn needed
+    assert same_picture(T.render(up, job_for(up, paper_blocks(up))), T.render(pdf, job)) < 12
+
+
+@pytest.mark.parametrize("rotate", [90, 270])
+def test_a_page_with_rotate_that_shows_text_sideways_is_turned_upright(tmp_path, rotate):
+    up = make_pdf(tmp_path / "up.pdf")
+    pdf = make_pdf(tmp_path / "r.pdf", rotate=rotate)
+    job = job_for(pdf, paper_blocks(pdf))
+    assert sorted(job["words"]) == sorted(w for r in [HEAD] + ROWS for c in r for w in c.split())
+    with pymupdf.open(pdf) as doc:
+        assert T._text_dir(doc[0], job["box"]) != (1, 0)
+    assert same_picture(T.render(up, job_for(up, paper_blocks(up))), T.render(pdf, job)) < 12
+
+
+@pytest.mark.parametrize("spin", [90, 270])
+def test_sideways_text_is_turned_upright(tmp_path, spin):
+    up = make_pdf(tmp_path / "up.pdf")
+    side = make_pdf(tmp_path / "side.pdf", spin=spin)
+    jb = job_for(up, paper_blocks(up))
+    sb = job_for(side, paper_blocks(side))
+    a, b = pymupdf.Pixmap(T.render(up, jb)), pymupdf.Pixmap(T.render(side, sb))
+    assert a.width > a.height                                # a wide table, upright
+    assert b.width > b.height and abs(a.width - b.width) <= 8 and abs(a.height - b.height) <= 8
+    n = min(len(a.samples), len(b.samples))
+    diff = sum(abs(x - y) for x, y in zip(a.samples[:n], b.samples[:n])) / n
+    assert diff < 12                                         # the same picture; a wrong turn would be near 60+
+    assert sb["words"] and set(sb["words"]) >= {"Item", "12.5"}
+
+
+def test_a_caption_with_no_table_block_gets_a_fallback_job(tmp_path):
+    pdf = make_pdf(tmp_path / "f.pdf")
+    blocks = [b for b in paper_blocks(pdf) if b["type"] != "table"]
+    jobs = T.table_jobs(pdf, blocks)
+    assert [j["block"] for j in jobs] == ["b2"] and jobs[0]["fallback"] and jobs[0]["text"] == ""
+    assert set(jobs[0]["words"]) >= {"12.5", "1,234", "Group", "40.0"}
+    assert not {"Table", "Items"} & set(jobs[0]["words"]) and not set(PROSE.split()) & set(jobs[0]["words"])
+    # a caption that has its table block gets no second job; a figure caption none at all
+    assert [j["fallback"] for j in T.table_jobs(pdf, paper_blocks(pdf))] == [False]
+    figs = [dict(b, label="Figure 1") if b["type"] == "caption" else b for b in blocks]
+    assert T.table_jobs(pdf, figs) == []
+
+
+def test_a_caption_below_its_table_is_found_by_the_convention_of_the_paper(tmp_path):
+    pdf = tmp_path / "b.pdf"
+    doc = pymupdf.open()
+    page = doc.new_page(width=W, height=H)
+    page.insert_text((72, 80), PROSE, fontsize=9, fontname="helv")
+    for r, row in enumerate([HEAD] + ROWS):
+        for x, cell in zip(XS, row):
+            page.insert_text((x, 140 + 16 * r), cell, fontsize=9, fontname="helv")
+    page.insert_text((72, 230), "Table 1: Items per group.", fontsize=9, fontname="helv")
+    page.insert_text((72, 300), PROSE, fontsize=9, fontname="helv")
+    doc.save(pdf)
+    cap_box = displayed_box(pdf, {"Table", "1:", "Items", "per", "group."}, 0)
+    cap_box[2] = 540
+    # one captioned table (caption below) elsewhere sets the convention
+    first = block(1, "table", [72, 400, 400, 440], "- a = 1", label="Table 0", caption="b2")
+    cap0 = block(2, "caption", [72, 445, 300, 455], "Table 0: x", label="Table 0")
+    cap = block(3, "caption", cap_box, "Table 1: Items per group.", label="Table 1")
+    other = block(4, "paragraph", [72, 292, 540, 304], PROSE)
+    top = block(5, "paragraph", [72, 70, 540, 84], PROSE)
+    jobs = [j for j in T.table_jobs(pdf, [top, first, cap0, cap, other]) if j["fallback"]]
+    assert len(jobs) == 1 and jobs[0]["block"] == "b3" and jobs[0]["box"][3] <= cap_box[1]
+    assert {"12.5", "40.0"} <= set(jobs[0]["words"])
+
+
+# ---- the picture ---------------------------------------------------------------
+def test_render_gives_a_png_of_the_box_within_the_cap(pdf):
+    job = job_for(pdf, paper_blocks(pdf))
+    data = T.render(pdf, job)
+    assert data[:8] == b"\x89PNG\r\n\x1a\n"
+    px = pymupdf.Pixmap(data)
+    assert abs(px.width - (job["box"][2] - job["box"][0]) * 300 / 72) < 3
+    big = dict(job, box=[0, 0, W, H])                        # a whole page at 300 dpi would be 8.4 Mpx
+    px = pymupdf.Pixmap(T.render(pdf, big))
+    assert px.width * px.height <= T.MAX_PIXELS and px.width * px.height > 0.9 * T.MAX_PIXELS and max(px.width, px.height) <= T.MAX_SIDE
+
+
+# ---- the reading -------------------------------------------------------------
+def reply(text, finish="stop"):
+    return {"choices": [{"finish_reason": finish, "message": {"content": text}}]}
+
+
+GOOD = "| Item | Group 1 | Group 2 |\n|---|---|---|\n| **Item A** | 12.5 | 1,234 |\n| Item B | 7.25 | 88% |\n| Item C | -3.1 | 40.0 |"
+
+
+def test_request_body_is_a_chat_completion_with_the_image():
+    body = T.request_body(b"\x89PNGxyz", n_words=10)
+    parts = body["messages"][0]["content"]
+    assert parts[0]["image_url"]["url"].startswith("data:image/png;base64,") and parts[1]["text"] == T.PROMPT
+    assert body["temperature"] == 0 and body["max_tokens"] == 300 + 12 * 10
+    assert T.request_body(b"x", n_words=10_000)["max_tokens"] == T.MAX_TOKENS and T.request_body(b"x")["max_tokens"] == T.MAX_TOKENS
+    json.dumps(body)
+
+
+def test_a_good_reading_becomes_rows():
+    rows, why = T.parse_reading(reply("```\n" + GOOD + "\n```"))
+    assert why is None and rows[0] == ["Item", "Group 1", "Group 2"] and rows[1] == ["Item A", "12.5", "1,234"] and len(rows) == 4
+
+
+@pytest.mark.parametrize("rep, reason", [
+    (reply(GOOD, finish="length"), "length"),
+    (reply("   \n"), "empty"),
+    ({"choices": []}, "empty"),
+    ({}, "empty"),
+    (reply("The table lists three items with their values."), "not_a_table"),
+    (reply("| only | one row |"), "not_a_table"),
+    (reply("| a | b | c |\n|--|--|--|\n| 1 | 2 | 3 | 4 | 5 |\n| 1 | 2 | 3 |"), "ragged"),
+    (reply("| a | b | c |\n|--|--|--|\n| 1 | 2 |\n| 1 | 2 | 3 |"), "ragged"),   # one row in three short: too many
+])
+def test_each_rejection_reason(rep, reason):
+    assert T.parse_reading(rep) == (None, reason)
+
+
+def test_one_short_row_in_ten_is_padded_not_rejected():
+    rows = "\n".join(f"| r{i} | {i} | {i}.5 |" for i in range(9)) + "\n| r9 | 9 |"
+    got, why = T.parse_reading(reply("| a | b | c |\n|---|---|---|\n" + rows))
+    assert why is None and all(len(r) == 3 for r in got) and got[-1] == ["r9", "9", ""]
+
+
+# ---- the number check ----------------------------------------------------------
+LAYER = "Item Group 1 Group 2 Item A 12.5 1,234 Item B 7.25 88% Item C -3.1 40.0".split()
+
+
+def test_a_right_reading_passes_the_check(pdf):
+    rows, _ = T.parse_reading(reply(GOOD))
+    c = T.check_numbers(rows, LAYER)
+    assert c["checked"] and c["unverified"] == [] and c["missing"] == []
+
+
+def test_a_wrong_digit_is_caught():
+    rows, _ = T.parse_reading(reply(GOOD.replace("7.25", "7.26")))
+    c = T.check_numbers(rows, LAYER)
+    assert c["unverified"] == ["7.26"] and c["missing"] == ["7.25"]
+
+
+def test_a_number_from_elsewhere_on_the_page_is_not_in_the_crop(tmp_path):
+    pdf = make_pdf(tmp_path / "e.pdf", below="The second count was 99.9 in total.")
+    job = job_for(pdf, paper_blocks(pdf))
+    assert "99.9" not in job["words"]                       # printed on the page, outside the crop
+    rows, _ = T.parse_reading(reply(GOOD.replace("40.0", "99.9")))
+    assert T.check_numbers(rows, job["words"])["unverified"] == ["99.9"]
+
+
+def test_separators_signs_and_percent_signs_are_tolerated():
+    layer = ["Item", "1234", "−5", "12", "88%", "(3.5)", "10.1-14.8"]
+    rows = [["Item", "1,234", "-5", "12%", "88", "3.5", "10.1–14.8"]]
+    c = T.check_numbers(rows, layer)
+    assert c["unverified"] == [] and c["missing"] == []
+    assert T.numbers("1,234.5 −0.3 7%") == ["1234.5", "-0.3", "7"]
+    assert T.numbers("1,5") == ["1,5"]                     # a decimal comma is not a separator
+
+
+def test_numbers_missing_from_the_reading_are_counted_with_multiplicity():
+    c = T.check_numbers([["a", "5"]], ["a", "5", "5", "6"])
+    assert c["missing"] == ["5", "6"] and c["layer"] == 3
+
+
+def test_a_table_that_is_a_picture_is_unchecked():
+    c = T.check_numbers([["a", "5"]], [])
+    assert c == {"checked": False, "unverified": [], "missing": [], "layer": 0}
+
+
+# ---- the decision --------------------------------------------------------------
+GOOD_ROWS = T.parse_reading(reply(GOOD))[0]
+GOOD_TEXT = T.to_block_text(GOOD_ROWS)
+
+
+def test_same_keeps_the_parsers_text_when_the_rows_agree():
+    old = "\n".join("  " + l.replace("; ", ";  ") for l in GOOD_TEXT.split("\n"))   # only whitespace differs
+    c = T.check_numbers(GOOD_ROWS, LAYER)
+    d = T.decide({"text": old}, GOOD_ROWS, c)
+    assert d["status"] == "same" and d["text"] == old
+
+
+def test_replaced_uses_the_reading_when_it_differs_and_the_check_passes():
+    c = T.check_numbers(GOOD_ROWS, LAYER)
+    d = T.decide({"text": "- Item = Item A; Group 1 = 12.5 1,234"}, GOOD_ROWS, c)
+    assert d["status"] == "replaced" and d["text"] == GOOD_TEXT and d["unverified"] == []
+
+
+def test_kept_when_a_number_is_not_in_the_text_layer():
+    rows = T.parse_reading(reply(GOOD.replace("7.25", "7.26")))[0]
+    d = T.decide({"text": "old"}, rows, T.check_numbers(rows, LAYER))
+    assert d == {"status": "kept", "text": "old", "reason": "unverified_numbers", "unverified": ["7.26"], "missing": ["7.25"]}
+
+
+def test_kept_when_the_reading_loses_too_many_numbers():
+    rows = [["Item", "Group 1"], ["Item A", "12.5"]]
+    layer = ["Item", "Group", "1", "Item", "A", "12.5"] + [f"{i}.5" for i in range(1, 10)]
+    d = T.decide({"text": "old"}, rows, T.check_numbers(rows, layer))
+    assert d["status"] == "kept" and d["reason"] == "lost_numbers" and len(d["missing"]) == 9
+    # one lost number in twenty-five is within the share
+    rows2 = [["h", "v"]] + [["r", f"{i}.5"] for i in range(1, 25)]
+    ok = T.check_numbers(rows2, ["12.5"] + [f"{i}.5" for i in range(1, 25)])
+    assert len(ok["missing"]) == 1 and T.decide({"text": "old"}, rows2, ok)["status"] == "replaced"
+
+
+@pytest.mark.parametrize("why", ["length", "empty", "not_a_table", "ragged"])
+def test_kept_when_the_reading_was_rejected(why):
+    d = T.decide({"text": "old"}, None, None, why)
+    assert d == {"status": "kept", "text": "old", "reason": why, "unverified": [], "missing": []}
+
+
+def test_unchecked_uses_the_reading_flagged_when_there_is_no_text_layer():
+    d = T.decide({"text": "old"}, GOOD_ROWS, T.check_numbers(GOOD_ROWS, []))
+    assert d["status"] == "unchecked" and d["text"] == GOOD_TEXT and d["reason"] == "no_text_layer"
+    d = T.decide(None, GOOD_ROWS, T.check_numbers(GOOD_ROWS, LAYER))     # a fallback crop: no parser text at all
+    assert d["status"] == "replaced" and d["text"] == GOOD_TEXT
+
+
+def test_a_replaced_table_has_no_number_the_text_layer_lacks():
+    for bad in ("12.5", "1,234", "88", "-3.1"):
+        rows = T.parse_reading(reply(GOOD.replace(bad, "9.99")))[0]
+        d = T.decide({"text": "old"}, rows, T.check_numbers(rows, LAYER))
+        assert d["status"] == "kept"
+
+
+# ---- the parser's text shape ----------------------------------------------------
+def synthetic_table_paper(path):
+    doc = pymupdf.open()
+    page = doc.new_page(width=W, height=H)
+    page.insert_textbox(pymupdf.Rect(72, 60, 540, 100), "1 Results", fontsize=12, fontname="hebo")
+    page.insert_textbox(pymupdf.Rect(72, 110, 540, 130), "Table 1: Items per group.", fontsize=9, fontname="helv")
+    for r, row in enumerate([HEAD] + ROWS):
+        for c, cell in enumerate(row):
+            rect = pymupdf.Rect(72 + c * 90, 135 + r * 18, 72 + (c + 1) * 90, 135 + (r + 1) * 18)
+            page.draw_rect(rect, width=0.8)
+            page.insert_text((rect.x0 + 4, rect.y1 - 5), cell, fontsize=9, fontname="helv")
+    page.insert_textbox(pymupdf.Rect(72, 240, 540, 300), PROSE * 2, fontsize=10, fontname="tiro")
+    doc.save(path)
+    doc.close()
+    return path
+
+
+def test_to_block_text_matches_what_the_parser_writes_and_the_app_reads(tmp_path):
+    pdf = synthetic_table_paper(tmp_path / "s.pdf")
+    data = parse_pdf(pdf, tmp_path / "pkg", "syn")
+    tb = next(b for b in data["blocks"] if b["type"] == "table")
+    rows = [HEAD] + ROWS
+    assert T.to_block_text(rows) == tb["text"]               # the same text, so nothing downstream changes
+    assert all(l.startswith(library.ROW) for l in T.to_block_text(rows).split("\n"))
+    # a group row (one value) becomes the [group] of the rows after it, as the parser does
+    grouped = T.to_block_text([["Item", "Count"], ["Item A", "4"], ["Trained", ""], ["Item B", "5"]])
+    assert grouped.split("\n") == ["- Item = Item A; Count = 4", "- [Trained] Item = Item B; Count = 5"]
+    # swapped into the blocks, the paper reads with the reading's rows under the caption
+    tb["text"] = T.to_block_text([HEAD, ["Item Z", "1.5", "2.5"], ["Item Y", "3.5", "4.5"]])
+    paper = library.paper_from_blocks(data, "syn")
+    sec = next(s for s in paper["sections"] if "Table 1" in s["text"])
+    assert "Table 1: Items per group.\n- Item = Item Z; Group 1 = 1.5; Group 2 = 2.5\n- Item = Item Y" in sec["text"]
+    many = T.to_block_text([HEAD] + [[f"Item {i}", f"{i}.5", f"{i}.25"] for i in range(1, 9)])
+    pieces = library.split_table("Table 1: cap\n" + many, limit=12)
+    assert len(pieces) >= 2 and all(p.startswith("Table 1: cap\n- ") for p in pieces)
+
+
+def test_with_the_real_parser_the_whole_chain_agrees(tmp_path):
+    pdf = synthetic_table_paper(tmp_path / "s.pdf")
+    data = parse_pdf(pdf, tmp_path / "pkg", "syn")
+    jobs = T.table_jobs(pdf, data)
+    assert len(jobs) == 1 and not jobs[0]["fallback"]
+    png = T.render(pdf, jobs[0])
+    ok = lambda body: reply(GOOD)
+    rec = T.read_one(jobs[0], png, ok)
+    assert rec["status"] == "same" and rec["block"] == jobs[0]["block"] and not rec["fallback"]
+    rec = T.read_one(jobs[0], png, lambda body: reply(GOOD.replace("12.5", "12.6")))
+    assert rec["status"] == "kept" and rec["unverified"] == ["12.6"] and rec["text"] == jobs[0]["text"]
+
+
+# ---- read_one -------------------------------------------------------------------
+JOB = {"block": "b3", "page": 1, "box": [0, 0, 1, 1], "words": LAYER, "text": "- old", "fallback": True}
+
+
+def test_read_one_builds_the_request_and_returns_the_record():
+    seen = []
+
+    def post(body):
+        seen.append(body)
+        return reply(GOOD)
+    rec = T.read_one(JOB, b"png", post)
+    assert seen[0]["max_tokens"] == 300 + 12 * len(LAYER) and seen[0]["temperature"] == 0
+    assert rec["status"] == "replaced" and rec["text"] == GOOD_TEXT and rec["fallback"] is True
+    assert rec["raw"] == GOOD and rec["seconds"] >= 0 and rec["block"] == "b3"
+
+
+def test_read_one_rejection_is_a_kept_record():
+    rec = T.read_one(JOB, b"png", lambda b: reply(GOOD, finish="length"))
+    assert rec["status"] == "kept" and rec["reason"] == "length" and rec["text"] == "- old"
+
+
+def test_an_exception_from_post_propagates():
+    def boom(body):
+        raise ConnectionError("engine down")
+    with pytest.raises(ConnectionError):
+        T.read_one(JOB, b"png", boom)
+
+
+# ---- the store ------------------------------------------------------------------
+PID = "paper-1"
+
+
+def record(block, status="replaced", **kw):
+    return {"block": block, "status": status, "text": "- a = 1", "raw": "| a |", "reason": None,
+            "unverified": ["7.26"], "missing": ["7.25"], "fallback": False, "seconds": 3.5, **kw}
+
+
+@pytest.fixture
+def store(tmp_path):
+    s = T.Store(tmp_path / "data" / T.DB_NAME)
+    yield s
+    s.close()
+
+
+def test_store_put_get_pending_counts_delete(store):
+    v = T.reader_version("model-a")
+    store.put(PID, v, record("b3"))
+    store.put(PID, v, record("b9", "kept", reason="ragged", fallback=True))
+    store.put("other", v, record("b3"))
+    got = store.get(PID, v)
+    assert set(got) == {"b3", "b9"} and got["b3"]["unverified"] == ["7.26"] and got["b9"]["fallback"] is True
+    assert got["b9"]["reason"] == "ragged" and got["b3"]["seconds"] == 3.5 and got["b3"]["created"]
+    assert store.pending(PID, ["b3", "b4", "b9", "b5"], v) == ["b4", "b5"]
+    assert store.counts(PID, v) == {"same": 0, "replaced": 1, "kept": 1, "unchecked": 0}
+    store.put(PID, v, record("b3", "same"))                 # the same key is replaced, not added
+    assert store.counts(PID, v)["same"] == 1 and len(store.get(PID, v)) == 2
+    store.delete_paper(PID)
+    assert store.get(PID, v) == {} and len(store.get("other", v)) == 1
+
+
+def test_a_new_reader_version_starts_empty(store):
+    a, b = T.reader_version("model-a"), T.reader_version("model-b")
+    store.put(PID, a, record("b3"))
+    assert store.get(PID, b) == {} and store.pending(PID, ["b3"], b) == ["b3"] and store.pending(PID, ["b3"], a) == []
+
+
+def test_reader_version_follows_prompt_rules_and_model(monkeypatch):
+    base = T.reader_version("m")
+    assert base == T.reader_version("m") and len(base) == 16
+    assert T.reader_version("m2") != base
+    monkeypatch.setattr(T, "PROMPT", T.PROMPT + " Be careful.")
+    assert T.reader_version("m") != base
+    monkeypatch.undo()
+    monkeypatch.setattr(T, "RULES_VERSION", T.RULES_VERSION + 1)
+    assert T.reader_version("m") != base
+
+
+def test_ids_are_validated_and_text_is_never_sql(store):
+    v = T.reader_version("m")
+    for bad in ("../x", "", "a b", "x'; DROP TABLE readings;--", None, "a" * 200):
+        with pytest.raises(ValueError):
+            store.get(bad, v)
+    with pytest.raises(ValueError):
+        store.put(PID, v, record("b3'; --"))
+    with pytest.raises(ValueError):
+        store.pending(PID, ["ok", "no/slash"], v)
+    with pytest.raises(ValueError):
+        store.get(PID, "not-a-version")
+    # paper text in the stored fields is data
+    nasty = "'); DROP TABLE readings; --"
+    store.put(PID, v, record("b3", text=nasty, raw=nasty))
+    assert store.get(PID, v)["b3"]["text"] == nasty and store.counts(PID, v)["replaced"] == 1
+
+
+def test_the_file_is_private_and_survives_reopening(tmp_path):
+    path = tmp_path / "d" / T.DB_NAME
+    s = T.Store(path)
+    s.put(PID, T.reader_version("m"), record("b3"))
+    s.close()
+    assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
+    s = T.Store(path)
+    assert set(s.get(PID, T.reader_version("m"))) == {"b3"} and s.recovered is None
+    assert sqlite3.connect(path).execute("PRAGMA user_version").fetchone()[0] == len(T.MIGRATIONS)
+    s.close()
+
+
+def test_a_corrupt_file_is_moved_aside_and_rebuilt(tmp_path):
+    path = tmp_path / T.DB_NAME
+    path.write_bytes(b"this is not a database" * 100)
+    s = T.Store(path)
+    assert s.recovered and (tmp_path / (T.DB_NAME + ".corrupt")).exists()
+    v = T.reader_version("m")
+    s.put(PID, v, record("b3"))
+    assert set(s.get(PID, v)) == {"b3"} and stat.S_IMODE(os.stat(path).st_mode) == 0o600
+    s.close()
+
+
+def test_a_file_from_a_newer_version_is_moved_aside(tmp_path):
+    path = tmp_path / T.DB_NAME
+    db = sqlite3.connect(path)
+    db.execute("CREATE TABLE x (a)")
+    db.execute(f"PRAGMA user_version = {len(T.MIGRATIONS) + 5}")
+    db.commit()
+    db.close()
+    s = T.Store(path)
+    assert s.recovered and (tmp_path / (T.DB_NAME + ".corrupt")).exists() and s.get(PID, T.reader_version("m")) == {}
+    s.close()
+
+
+def test_a_status_the_table_does_not_know_is_refused(store):
+    with pytest.raises(sqlite3.IntegrityError):
+        store.put(PID, T.reader_version("m"), record("b3", "great"))
