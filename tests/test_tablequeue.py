@@ -289,6 +289,29 @@ def test_a_crop_that_cannot_be_rendered_keeps_the_parsers_text(rig, engine, monk
     assert (r["status"], r["reason"]) == ("kept", "render_failed") and engine.chat_requests() == []
 
 
+def test_a_table_that_cannot_fit_the_token_ceiling_is_never_sent_and_is_kept_with_its_own_reason(rig, engine, monkeypatch):
+    rig.paper("p", 2)
+    engine.tables = [right(0), right(1)]
+    monkeypatch.setattr(T, "MAX_TOKENS", 300 + T.TOKENS_PER_WORD * 16)   # the 17-word tables of the synthetic paper do not fit
+    rig.start()
+    assert wait_for(lambda: rig.marked("p"), LONG)
+    recs = rig.records("p").values()
+    assert len(recs) == 2 and {(r["status"], r["reason"]) for r in recs} == {("kept", "too_large")}
+    assert engine.table_log == [] and rig.forgets == 0   # no request, and the paper's saved state was left alone
+    s = rig.state("p")
+    assert s["kept"] == 2 and s["kept_why"] == ["the table was too large to read"]
+    assert "Item A" in table_text(rig, "p")   # the parser's text stays
+
+
+def test_a_table_that_just_fits_the_token_ceiling_is_read(rig, engine, monkeypatch):
+    rig.paper("p", 1)
+    engine.tables = [right(0)]
+    monkeypatch.setattr(T, "MAX_TOKENS", 300 + T.TOKENS_PER_WORD * 17)
+    rig.start()
+    assert wait_for(lambda: rig.marked("p"), LONG)
+    assert engine.table_log == ["start", "done"] and {r["reason"] for r in rig.records("p").values()} == {None}
+
+
 def test_a_reading_the_checks_reject_is_a_kept_record_not_a_failure(rig, engine):
     rig.paper("p", 1)
     engine.tables = [TableReply(text=markdown(rows_of(0)), finish="length")]

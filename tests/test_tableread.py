@@ -253,6 +253,12 @@ def test_request_body_is_a_chat_completion_with_the_image():
     json.dumps(body)
 
 
+def test_fits_is_the_seven_tokens_per_word_line_under_the_ceiling():
+    assert T.MAX_TOKENS == 4096 and T.TOKENS_PER_WORD == 7
+    assert T.fits(0) and T.fits(321) and T.fits(542)   # 300 + 7 * 542 = 4094
+    assert not T.fits(543) and not T.fits(689)
+
+
 def test_a_good_reading_becomes_rows():
     rows, why = T.parse_reading(reply("```\n" + GOOD + "\n```"))
     assert why is None and rows[0] == ["Item", "Group 1", "Group 2"] and rows[1] == ["Item A", "12.5", "1,234"] and len(rows) == 4

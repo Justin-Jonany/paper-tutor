@@ -47,7 +47,8 @@ HTTP_TIMEOUT = 600    # seconds the engine may stay silent: a table took up to 1
 KEPT_WHY = {"unverified_numbers": "a number did not match the PDF", "lost_numbers": "numbers were missing from the reading",
             "length": "the reading ran too long", "empty": "the reading was empty", "not_a_table": "the reading was not a table",
             "ragged": "the reading was not a clean table", "reader_failed": "the reader failed",
-            "render_failed": "the picture could not be made", "unknown": "no reason was kept"}
+            "render_failed": "the picture could not be made", "too_large": "the table was too large to read",
+            "unknown": "no reason was kept"}
 
 
 def jobs_command(pdf, blocks):
@@ -388,6 +389,10 @@ class TableQueue:
     def _read(self, m, job, version, decided):
         pid = m["id"]
         self._working = pid
+        if not tableread.fits(len(job["words"])):   # it would run into the token ceiling after minutes of the engine's time
+            self._keep(m, job, version, "too_large")
+            self._why = ""
+            return True
         try:
             png = self._render(self.lib.pdf_path(pid), job)
         except Aborted:

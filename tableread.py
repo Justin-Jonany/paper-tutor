@@ -39,6 +39,12 @@ MAX_SIDE = 4000
 # Trial: max_tokens = 300 + 12 per word of the crop's text layer, at most 6500, in 8192-token slots. One
 # table needed at most ~2.7k tokens in all, so the ceiling is 4096: a runaway stops early.
 MAX_TOKENS = 4096
+# Live run, 54 tables: the readings that finished used 6.2 tokens per layer word at most (digits cost a token
+# each); the four tables of 634 to 689 words all hit the ceiling after about two minutes. Seven per word with
+# the 300 of overhead puts the line at 542 words: nothing that was read well is above 321, nothing that fits
+# is skipped, and a table that cannot fit is not started. (The request's own cap, 300 + 12 per word, would
+# have skipped a 321-word table that read fine.)
+TOKENS_PER_WORD = 7
 # Trial, 14 tables read: no number of a right reading was absent from the text layer. So not even one is
 # allowed. The share of the layer's numbers a reading may lose is set in decide (MAX_LOST).
 MAX_LOST = 0.10
@@ -249,6 +255,11 @@ def render(pdf_path, job, dpi=DPI):
 
 
 # ---- the model call ----------------------------------------------------------
+def fits(n_words):
+    """Whether a table with this many text-layer words can be written out within MAX_TOKENS."""
+    return 300 + TOKENS_PER_WORD * n_words <= MAX_TOKENS
+
+
 def request_body(png, n_words=None):
     """Chat-completions request for one crop. n_words (the crop's text-layer words) sizes max_tokens."""
     cap = MAX_TOKENS if n_words is None else min(MAX_TOKENS, 300 + 12 * n_words)
