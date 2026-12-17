@@ -11,6 +11,7 @@ Every token count shown to the user is measured with the engine's /tokenize,
 never estimated.
 """
 import argparse
+import base64
 import hashlib
 import http.client
 import json
@@ -32,6 +33,7 @@ import chats
 import engine
 import library
 import papercache
+import regionpic
 import tableread
 import tablequeue
 import warmup
@@ -1065,12 +1067,89 @@ def chats_health():
         return {"ok": False, "error": str(e), "recovered": None}
 
 
-def paper_blocks(pid):
+def paper_doc(pid):
+    """The paper's blocks.json as a dict, or {} when it cannot be read."""
     path = lib().blocks_path(pid)
     try:
-        return (json.loads(path.read_text(encoding="utf-8")).get("blocks") or []) if path else []
-    except (OSError, ValueError, AttributeError):
-        return []
+        doc = json.loads(path.read_text(encoding="utf-8")) if path else {}
+        return doc if isinstance(doc, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def paper_blocks(pid):
+    blocks = paper_doc(pid).get("blocks")
+    return blocks if isinstance(blocks, list) else []
+
+
+def region_tools(pid):
+    """(region_text, check_region) for the regions of one paper's attachments; blocks.json is read once, and only
+    when a region comes. The text and the page sizes are the server's own, never the client's."""
+    doc = []
+
+    def loaded():
+        if not doc:
+            doc.append(paper_doc(pid))
+        return doc[0]
+
+    def text(page, box):
+        blocks = loaded().get("blocks")
+        return chats.region_text(blocks if isinstance(blocks, list) else [], page, box)
+
+    def check(page, box):
+        pages = loaded().get("pages")
+        return regionpic.check_region(pages if isinstance(pages, list) else [], page, box)
+    return text, check
+
+
+def picture_plan(atts_list, pictures, vision):
+    """How the regions of these messages (oldest first, each a list of attachments) are shown to the model: for each
+    message (numbers, pngs, marks). `numbers` maps a region's index in its attachments to the number of its image in
+    the message, `pngs` are the images in that order, `marks` maps the index to ("sent" | "text_only" | "failed", why).
+    A model without pictures gets none. The newest messages are served first, up to MAX_PER_REQUEST pictures in all
+    and MAX_REGIONS in one message; a picture that cannot be made leaves its region as text. Making a picture is
+    what takes time, so the callers run this before the question lock (the pictures are kept in `pictures`)."""
+    budget = regionpic.MAX_PER_REQUEST
+    plans = [None] * len(atts_list)
+    for n in range(len(atts_list) - 1, -1, -1):
+        numbers, pngs, marks, seen = {}, [], {}, 0
+        for i, a in enumerate(atts_list[n]):
+            if a["type"] != "region":
+                continue
+            seen += 1
+            if not vision or pictures is None or budget <= 0 or seen > chats.MAX_REGIONS:
+                marks[i] = ("text_only", "")
+                continue
+            png = pictures.get(a["page"], a["box"])
+            if png is None:
+                marks[i] = ("failed", pictures.why_not(a["page"], a["box"]))
+                continue
+            budget -= 1
+            pngs.append(png)
+            numbers[i] = len(pngs)
+            marks[i] = ("sent", "")
+        plans[n] = (numbers, pngs, marks)
+    return plans
+
+
+def picture_report(vision, parts):
+    """What the context event says about pictures, for the messages the model is shown (`parts`: (attachments, plan)
+    of each); None when none of them has a region."""
+    regions = sum(1 for atts, _ in parts for a in atts if a["type"] == "region")
+    if not regions:
+        return None
+    problems = sorted({why for _, p in parts for state, why in p[2].values() if state == "failed" and why})
+    return {"vision": vision, "regions": regions, "sent": sum(len(p[1]) for _, p in parts),
+            "tokens": sum(regionpic.image_tokens(x) for _, p in parts for x in p[1]), "problems": problems}
+
+
+def with_images(text, pngs):
+    """The content of a user message that carries pictures: the images first (as the table reader sends them), then
+    the text. The bytes come from regionpic only."""
+    if not pngs:
+        return text
+    return [*({"type": "image_url", "image_url": {"url": "data:image/png;base64," + base64.b64encode(x).decode()}}
+              for x in pngs), {"type": "text", "text": text}]
 
 
 def prepare_saved(payload):
@@ -1100,32 +1179,61 @@ def prepare_saved(payload):
     if meta["state"] != "ready":
         raise chats.ChatsError(f"the paper is not ready, it is {meta['state']}", 409)
     store.check_turn(chat["id"], parent, regenerate)
-    blocks = []
-
-    def region_text(page, box):
-        if not blocks:
-            blocks.append(paper_blocks(chat["paper_id"]))
-        return chats.region_text(blocks[0], page, box)
-
-    attachments = chats.normalize_attachments(payload.get("attachments"), region_text,
-                                              lambda name: store.image_path(chat["id"], name) is not None)
+    text, check = region_tools(chat["paper_id"])
+    attachments = chats.normalize_attachments(payload.get("attachments"), text,
+                                              lambda name: store.image_path(chat["id"], name) is not None, check)
+    # The pictures are made here, before the question lock: a slow or hostile page then holds up only this request.
+    # The history's regions are the ones on the path to `parent` (a regenerated answer's parent is its question).
+    pictures = regionpic.Pictures(lib().pdf_path(chat["paper_id"]))
+    if MODELS.loaded_has_vision():
+        past = [a for _, _, a in store.history(chat["id"], parent)] if parent is not None else []
+        picture_plan([*past, attachments], pictures, True)
     return {"chat": chat, "parent_id": parent, "message": message, "attachments": attachments,
-            "regenerate": regenerate}
+            "regenerate": regenerate, "pictures": pictures}
+
+
+def prepare_stateless(payload):
+    """The stateless form's counterpart, before the question lock: the `attachments` a message may carry (quotes and
+    regions, checked as the saved form checks them; never an image) and the pictures of the regions. Returns
+    (attachments of each message, Pictures), or (None, None) when no message carries any. ChatsError otherwise."""
+    msgs = payload.get("messages") if isinstance(payload, dict) else None
+    if not isinstance(msgs, list) or not any(isinstance(m, dict) and m.get("attachments") for m in msgs):
+        return None, None
+    key = payload.get("paper")
+    meta = lib().get(key) if isinstance(key, str) else None
+    if meta is None:
+        raise chats.ChatsError(f"unknown paper {key!r}", 404)
+    if meta["state"] != "ready":
+        raise chats.ChatsError(f"the paper is not ready, it is {meta['state']}", 409)
+    text, check = region_tools(key)
+    out = []
+    for m in msgs:
+        raw = m.get("attachments") if isinstance(m, dict) else None
+        if raw and m.get("role") != "user":
+            raise chats.ChatsError("only a question can carry attachments")
+        out.append(chats.normalize_attachments(raw, text, lambda name: False, check))
+    pictures = regionpic.Pictures(lib().pdf_path(key))
+    if MODELS.loaded_has_vision():
+        picture_plan(out, pictures, True)
+    return out, pictures
 
 
 def saved_messages(store, chat_id, leaf):
     """The model's view of the path from the first message to `leaf`: the user turns with their selected passages
     in place. Only the tail that could fit the context is handed on; chat_turn trims it exactly. Returns the
-    messages and how many turns were cut here."""
-    out = []
+    messages and how many turns were cut here. A question keeps its attachments beside its own words: what the model
+    is shown of them depends on the model, and chat_turn works that out."""
+    out, sizes = [], []
     for role, content, attachments in store.history(chat_id, leaf):
         if role == "user":
-            out.append({"role": "user", "content": chats.prompt_text(content, attachments)})
+            out.append({"role": "user", "content": content, "attachments": attachments})
+            sizes.append(len(chats.prompt_text(content, attachments)))
         else:   # an answer that never got text keeps its place, so turns still alternate
             out.append({"role": "assistant", "content": content or "[no answer was produced]"})
+            sizes.append(len(out[-1]["content"]))
     size, keep = 0, 0
-    for m in reversed(out):
-        size += len(m["content"])
+    for n in reversed(sizes):
+        size += n
         keep += 1
         if size > CFG["ctx"] * 6:
             break
@@ -1160,6 +1268,7 @@ def saved_turn(turn, user, answer, emit):
                       "context": {**{k: ctx[k] for k in ("fixed_tokens", "history_tokens", "kept_messages") if k in ctx},
                                   **({"paper_cache": st["paper_cache"]} if st["paper_cache"] else {}),
                                   **({"tables": ctx["tables"]} if ctx.get("tables") else {}),
+                                  **({"pictures": ctx["pictures"]} if ctx.get("pictures") else {}),
                                   # what the search added, without the passage text: the chat shows only what was said
                                   **({"auto_search": [{k: p[k] for k in ("section", "score", "tokens")}
                                                       for p in ctx["auto_search"]["passages"]]}
@@ -1204,11 +1313,12 @@ def saved_turn(turn, user, answer, emit):
     try:
         leaf = user["id"] if user else turn["parent_id"]
         messages, st["cut"] = saved_messages(store, chat["id"], leaf)
+        atts = [m.pop("attachments", []) for m in messages]
         # The search runs on the reader's own words, not on the quoted passages the model also gets.
         payload = {"paper": chat["paper_id"], "messages": messages, "search_text": last_question(store, chat["id"], leaf)}
         emit({"type": "saved", "chat_id": chat["id"], "message_id": aid, "user_message": user,
               "assistant_message": answer, "model": model})
-        chat_turn(payload, on_event)
+        chat_turn(payload, on_event, atts, turn["pictures"])
     except Closed:
         if not st["ended"]:
             # A write that fails here is tried once more as an error row, as the error path does: a row left
@@ -1308,7 +1418,10 @@ def stream_completion(messages, tools, emit, overrides=None):
     return "".join(text), [calls[i] for i in sorted(calls)], finish, {**usage, **({"cache_n": timings["cache_n"]} if "cache_n" in timings else {})}
 
 
-def chat_turn(payload, emit):
+def chat_turn(payload, emit, attachments=None, pictures=None):
+    """Answer the last question of payload["messages"]. `attachments` (made by the server from validated requests,
+    never read from `payload`) lists the attachments of each message, `pictures` holds the pictures of their regions;
+    a model that can read pictures is shown a region's picture beside its text, any other only the text."""
     if not isinstance(payload, dict) or not isinstance(payload.get("messages"), list):
         raise EngineError("bad request: expected {paper, messages: [{role, content}]}")
     key = payload.get("paper")
@@ -1324,7 +1437,10 @@ def chat_turn(payload, emit):
         raise EngineError("bad request: every message needs a text 'content'")
     extra = [x for x in (payload.get("extra_sources") or []) if isinstance(x, str)][-30:]
     overrides = sampling_overrides(payload)
-    msgs = [m for m in payload["messages"] if m.get("role") in ("user", "assistant") and m["content"]]
+    given = list(attachments or [])
+    pairs = [(m, given[i] if i < len(given) else []) for i, m in enumerate(payload["messages"])]
+    pairs = [(m, a) for m, a in pairs if m.get("role") in ("user", "assistant") and m["content"]]
+    msgs = [m for m, _ in pairs]
     if not msgs or msgs[-1]["role"] != "user":
         raise EngineError("last message must be from the user")
 
@@ -1338,10 +1454,18 @@ def chat_turn(payload, emit):
     budget = ctx - fixed_tokens - CFG["max_gen"] - RESERVE_TOOL - MARGIN
     hist = msgs[:-1]
     question = msgs[-1]
-    q_tokens = count_tokens(question["content"]) + 8
+    # What each message is as the model gets it: its text with the attachments in place, and the pictures of its
+    # regions when the loaded model reads them. The question lock is held, so no switch changes that from here on.
+    vision = MODELS.loaded_has_vision()
+    plans = picture_plan([a for _, a in pairs], pictures, vision)
+    shown = [(chats.prompt_text(m["content"], a, plan[0]) if a else m["content"], plan[1])
+             for (m, a), plan in zip(pairs, plans)]
+    cost = lambda text, pngs: count_tokens(text) + 8 + sum(regionpic.image_tokens(x) for x in pngs)   # noqa: E731
+    q_tokens = cost(*shown[-1])
     if q_tokens > budget:
-        raise EngineError(f"the question alone ({q_tokens:,} tokens) does not fit the {budget:,} tokens "
-                          "left after the fixed prompt")
+        pic = sum(regionpic.image_tokens(x) for x in shown[-1][1])
+        raise EngineError(f"the question alone ({q_tokens:,} tokens{f', {pic:,} of them for its pictures' if pic else ''}) "
+                          f"does not fit the {budget:,} tokens left after the fixed prompt")
     # What the model is shown beside the question: the best passages from the sections the fixed prompt lacks.
     # It is not part of the reader's words, so it is added to what the engine gets, never to `msgs`.
     loaded = {i["name"][len("paper: "):] for i in items if i["name"].startswith("paper: ") and i["status"] == "loaded"}
@@ -1350,7 +1474,7 @@ def chat_turn(payload, emit):
     # a paper too long for that limit is exactly the one whose dropped sections the search is for.
     block, found, auto_tokens = auto_search(key, query, loaded, budget - q_tokens)
     block_cost = auto_tokens + (2 if block else 0)
-    sizes = [count_tokens(m["content"]) + 8 for m in hist]
+    sizes = [cost(*shown[i]) for i in range(len(hist))]
 
     def first_kept(extra):
         """Index of the oldest message kept (a question stays with its answer) when `extra` tokens ride on the question."""
@@ -1377,16 +1501,21 @@ def chat_turn(payload, emit):
     # (every caller holds it), so it never overlaps a generation.
     pc = paper_cache()
     use = pc.before(fixed_text, fixed_tokens) if pc else papercache.off(paper_cache_status()["reason"])
+    shown_now = list(range(start, len(msgs)))   # the messages the model is shown, the question last
+    pics = picture_report(vision, [(pairs[i][1], plans[i]) for i in shown_now])
     emit({"type": "context", "paper": key, "items": items, "dropped": dropped, "paper_cache": dict(use.info),
           "fixed_tokens": fixed_tokens, "fixed_limit": CFG["fixed_limit"], "ctx": ctx,
           "history_tokens": hist_tokens + q_tokens, "kept_messages": len(kept) + 1,
           "dropped_turns": dropped_turns, **({"tables": t} if (t := tables_context(key)) else {}),
+          **({"pictures": pics} if pics else {}),
           "auto_search": {"query": query, "tokens": auto_tokens, "passages": found}})
 
+    # The system message is the paper alone and comes first: a picture only ever sits in a question's own message, so
+    # the prefix the engine's saved paper state (and its own slot) matches is the same with and without a region.
     messages = [{"role": "system", "content": fixed_text}] + \
-               [{"role": m["role"], "content": m["content"]} for m in kept] + \
-               [{"role": "user", "content": (block + "\n\n" if block else "") + question["content"]}]
-    sources = [fixed_text] + extra + [m["content"] for m in msgs if m["role"] == "user"] + ([block] if block else [])
+               [{"role": m["role"], "content": with_images(*shown[start + i])} for i, m in enumerate(kept)] + \
+               [{"role": "user", "content": with_images((block + "\n\n" if block else "") + shown[-1][0], shown[-1][1])}]
+    sources = [fixed_text] + extra + [t for (t, _), m in zip(shown, msgs) if m["role"] == "user"] + ([block] if block else [])
     n_calls, answer, usage, finish = 0, "", {}, None
     made = set()   # (tool, arguments) of the calls run in this turn whose result the model was shown
     blocked = 0    # rounds in which the model asked for tools after the limit
@@ -1980,6 +2109,11 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if not self._model_ready():
                 return
+            # What the loaded model will see of each region goes on the stored question, for the page to show.
+            for i, (state, why) in picture_plan([turn["attachments"]], turn["pictures"], MODELS.loaded_has_vision())[0][2].items():
+                turn["attachments"][i]["picture"] = state
+                if why:
+                    turn["attachments"][i]["picture_why"] = why
             try:
                 user, answer = chat_store().begin_turn(turn["chat"]["id"], turn["parent_id"], turn["message"],
                                                        turn["attachments"], turn["regenerate"])
@@ -2032,6 +2166,10 @@ class Handler(BaseHTTPRequestHandler):
             if len(data) > MAX_CHATS_JSON:   # the saved form carries quotes, not a conversation: same cap as the other chat requests
                 return self._refuse(413, f"the body is larger than {MAX_CHATS_JSON // 2**10} KB")
             return self._post_saved_chat(payload)
+        try:
+            atts, pics = prepare_stateless(payload)   # the pictures are made before the question lock is taken
+        except chats.ChatsError as e:
+            return self._chats_failed(e)
         if not wait_busy():
             return self._send(409, {"error": "another question is still running"})
         if not self._model_ready():
@@ -2052,7 +2190,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise Closed() from e
 
         try:
-            chat_turn(payload, emit)
+            chat_turn(payload, emit, atts, pics)
         except Closed:
             pass   # the page pressed Stop or closed; the engine connection is closed by the finally
         except EngineError as e:

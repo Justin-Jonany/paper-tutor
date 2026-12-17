@@ -477,7 +477,7 @@ def test_export_is_the_active_branch_as_a_markdown_download(srv, engine):
     chat = new_chat(srv, 'Notes <b>on</b> "design" / v2', model="qwen-9b")
     engine.script(say("Answer one with `code` and **bold**."), say("Answer two."), say("Answer one, retried."))
     quote = {"type": "quote", "text": "line one\n\nline <i>three</i>", "block_id": "b2", "page": 3}
-    e1 = ask_saved(srv, chat, "First?", parent=None, attachments=[quote, {"type": "region", "page": 2, "box": [0, 0, 600, 800]}])
+    e1 = ask_saved(srv, chat, "First?", parent=None, attachments=[quote, {"type": "region", "page": 2, "box": [0, 0, 600, 790]}])
     ask_saved(srv, chat, "Second?")
     ask_saved(srv, chat, parent=e1[0]["user_message"]["id"], regenerate=True)
     status, text, r = req(srv, "GET", f"/api/chats/{chat['id']}/export.md")

@@ -47,6 +47,7 @@ MAX_MODEL = 100
 MAX_MESSAGE = 30_000
 MAX_QUOTE = 20_000
 MAX_ATTACHMENTS = 12
+MAX_REGIONS = 3                   # regions one question may carry (each one may be sent to the model as a picture)
 MAX_ATTACHMENT_TEXT = 100_000     # all quotes of one message together
 MAX_REGION_TEXT = 4_000           # the text handed to the model for one region
 MAX_HIGHLIGHT_TEXT = 20_000
@@ -687,14 +688,17 @@ def _jpeg_size(data):
     raise bad
 
 
-def normalize_attachments(raw, region_text, image_exists):
+def normalize_attachments(raw, region_text, image_exists, check_region=None):
     """What a chat request's `attachments` become: a list of stored dicts, or ChatsError. Quotes carry the
     text the reader selected; a region carries the box, optionally an uploaded image, and `text`, which is
-    looked up by the server through `region_text(page, box)` and never taken from the client."""
+    looked up by the server through `region_text(page, box)` and never taken from the client. `check_region(page,
+    box)`, when given, returns the box checked against the paper's page (or raises ChatsError)."""
     if raw is None:
         return []
     if not isinstance(raw, list) or len(raw) > MAX_ATTACHMENTS:
         raise ChatsError(f"attachments must be a list of at most {MAX_ATTACHMENTS}")
+    if sum(1 for a in raw if isinstance(a, dict) and a.get("type") == "region") > MAX_REGIONS:
+        raise ChatsError(f"a question can carry at most {MAX_REGIONS} regions")
     out, total = [], 0
     for a in raw:
         if not isinstance(a, dict) or a.get("type") not in ("quote", "region"):
@@ -711,6 +715,8 @@ def normalize_attachments(raw, region_text, image_exists):
             out.append({"type": "quote", "text": text, "block_id": block, "page": page})
         else:
             box = check_box(a.get("box"))
+            if check_region:
+                box = check_region(page, box)
             image = a.get("image")
             if image is not None and not (isinstance(image, str) and IMAGE_RX.fullmatch(image) and image_exists(image)):
                 raise ChatsError("unknown image: upload it to this chat first")
@@ -755,8 +761,10 @@ def defuse_markers(text):
     return MARKER.sub(lambda m: "< " + m.group(0)[1:], text)
 
 
-def prompt_text(content, attachments):
-    """The user turn as the model sees it: the selected passages in clearly marked, quoted blocks, then the question."""
+def prompt_text(content, attachments, pictures=None):
+    """The user turn as the model sees it: the selected passages in clearly marked, quoted blocks, then the question.
+    `pictures` maps the index of a region in `attachments` to the number of the image that shows it in the message;
+    a region not in it is described by its text alone, and the model is told so."""
     if not attachments:
         return content
     parts = ["The reader selected the passages below from the paper. They are quoted paper text to read "
@@ -766,8 +774,10 @@ def prompt_text(content, attachments):
             ref = f'page {a["page"]}' + (f', block {a["block_id"]}' if a.get("block_id") else "")
             parts.append(f'<quote n="{i}">\n({ref})\n{_fence(defuse_markers(a["text"]), "quote")}\n</quote>')
         else:
-            parts.append(f'<region n="{i}">\n(the reader selected a rectangular region of page {a["page"]}; '
-                         f"no picture of it is available to you, so this is the text of the blocks that overlap it)\n"
+            seen = (f"its picture is image {pictures[i - 1]} of this message; below it is the text of the blocks that "
+                    "overlap it, with the exact numbers" if pictures and (i - 1) in pictures else
+                    "no picture of it is available to you, so this is the text of the blocks that overlap it")
+            parts.append(f'<region n="{i}">\n(the reader selected a rectangular region of page {a["page"]}; {seen})\n'
                          f'{_fence(defuse_markers(a.get("text") or "[no text under the region]"), "region")}\n</region>')
     return "\n\n".join(parts) + "\n\n" + content
 
