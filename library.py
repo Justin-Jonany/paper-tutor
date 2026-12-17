@@ -8,15 +8,16 @@ figures/. meta.json says what state the paper is in:
 
     queued -> parsing -> ready | failed        (`low_quality` is a flag on a ready paper)
 
-One worker thread parses the queued papers one at a time, each in a child
-process (pdfparse.py) with a time limit, so a PDF that hangs or kills the parser
-cannot take the app down. A paper that fails says why in meta.json and the worker
-moves on to the next. Papers a previous run left queued or parsing are queued
+Worker threads (`parallel` of them, a few by default) each take the oldest queued
+paper and parse it in a child process (pdfparse.py) with its own time limit, so
+several papers parse side by side and a PDF that hangs or kills the parser cannot
+take the app down. A paper that fails says why in meta.json and its worker moves
+on to the next. Papers a previous run left queued or parsing are queued
 again when the worker starts, unless they were already started twice: a PDF that
 kills the process every time is failed, not retried for ever.
 
 Only one process at a time parses: it holds an exclusive lock on <library>/.lock
-(the app for its whole life, `library.py add` while it parses). A process that
+(the app for its whole life, `library.py add` while it parses; it parses serially). A process that
 cannot get the lock only stores the PDFs; the one that holds it picks them up.
 
 The PDF and everything parsed from it are untrusted. An id is never joined into
@@ -114,15 +115,17 @@ def read_json(path):
 
 
 class Library:
-    def __init__(self, root):
+    def __init__(self, root, parallel=None):
         self.root = Path(root)
+        # Parsing is one core per child, so half the cores leaves the machine usable for the reader.
+        self.parallel = max(1, int(parallel)) if parallel else min(4, max(1, (os.cpu_count() or 2) // 2))
         self._lock = threading.RLock()
         self._wake = threading.Event()
         self._stop = False
-        self._thread = None
+        self._threads = []
         self._cache = {}
         self._owner_file = None   # holds the flock while this process may parse
-        self._current = None      # the paper the worker is parsing right now
+        self._current = set()     # the papers the workers are parsing right now
 
     # ---- ids and folders ---------------------------------------------------
     def _ids(self):
@@ -323,7 +326,7 @@ class Library:
     def _left_over(self, pid):
         """True for a `parsing` paper nobody is parsing: its process died. Only this process's worker
         parsing it right now, or another process that holds the lock, makes it busy."""
-        if self._current == pid:
+        if pid in self._current:
             return False
         if self._owner_file is not None:
             return True
@@ -338,21 +341,22 @@ class Library:
     def become_owner(self):
         """Take the lock that lets this process parse; True if it has it. The first time, whatever a
         process that died left half-done is queued again, or failed if it was started twice already."""
-        if self._owner_file is not None:
+        with self._lock:   # a second worker must not claim a paper before resume() has put the old ones back
+            if self._owner_file is not None:
+                return True
+            try:
+                self.root.mkdir(parents=True, exist_ok=True)
+                f = open(self.root / ".lock", "a")
+            except OSError:
+                return False
+            try:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                f.close()
+                return False
+            self._owner_file = f
+            self.resume()
             return True
-        try:
-            self.root.mkdir(parents=True, exist_ok=True)
-            f = open(self.root / ".lock", "a")
-        except OSError:
-            return False
-        try:
-            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            f.close()
-            return False
-        self._owner_file = f
-        self.resume()
-        return True
 
     def release(self):
         f, self._owner_file = self._owner_file, None
@@ -370,14 +374,21 @@ class Library:
 
     def start(self):
         self._stop = False
-        self._thread = threading.Thread(target=self._run, name="library-worker", daemon=True)
-        self._thread.start()
+        self._threads = []
+        for i in range(self.parallel):
+            t = threading.Thread(target=self._run, name=f"library-worker-{i}", daemon=True)
+            self._threads.append(t)   # listed before it starts: a stop that lands in between still sees it
+            t.start()
 
     def stop(self):
         self._stop = True
         self._wake.set()
-        if self._thread:
-            self._thread.join(timeout=30)
+        end = time.monotonic() + 30
+        for t in self._threads:
+            try:
+                t.join(timeout=max(0.1, end - time.monotonic()))
+            except RuntimeError:   # listed but never started: a stop landed inside start()
+                pass
         self.release()
 
     def _run(self):
@@ -398,7 +409,7 @@ class Library:
                 if m.get("state") == "queued":
                     self._update(m["id"], state="parsing", progress={"done": 0, "total": m.get("pages") or 0},
                                  attempts=(m.get("attempts") or 0) + 1)
-                    self._current = m["id"]
+                    self._current.add(m["id"])
                     return m["id"]
         return None
 
@@ -424,8 +435,9 @@ class Library:
             except ParseFailed as e:
                 self._fail(pid, str(e))
             except Stopped:   # not the paper's fault: it goes back in line without using up an attempt
-                meta = self.get(pid) or {}
-                self._update(pid, state="queued", progress=None, attempts=max(0, (meta.get("attempts") or 1) - 1))
+                with self._lock:
+                    meta = self.get(pid) or {}
+                    self._update(pid, state="queued", progress=None, attempts=max(0, (meta.get("attempts") or 1) - 1))
             else:
                 q = data["quality"]
                 with self._lock:   # read and write as one step: a rename in between would be overwritten
@@ -442,7 +454,7 @@ class Library:
             except Exception as e2:
                 print(f"[library] {pid}: could not mark it failed: {type(e2).__name__}: {e2}", file=sys.stderr, flush=True)
         finally:
-            self._current = None
+            self._current.discard(pid)
         return pid
 
     def _run_parser(self, pid, progress):
