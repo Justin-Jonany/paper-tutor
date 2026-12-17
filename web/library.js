@@ -4,6 +4,7 @@ import { $, h } from "./util.js";
 
 const UPLOADS_AT_ONCE = 3;
 const POLL_MS = 1500;
+const WAIT_POLL_MS = 4000;   // tables waiting for the model or for a quiet moment change slowly
 const ARXIV_URL = /^https?:\/\/(?:www\.|export\.)?arxiv\.org\/(?:abs|pdf|html)\/(.+?)\/?$/i;
 
 // "arXiv:2401.00001v2", "https://arxiv.org/abs/2401.00001", "2401.00001.pdf" -> the bare id; duplicates dropped.
@@ -20,6 +21,14 @@ export function arxivIds(text) {
 }
 
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+
+// The one line a card shows about its tables (read from pictures, in the background); null when there is nothing to say.
+function tablesLine(t) {
+  if (!t || !t.total) return null;   // no tables, not counted yet, or nobody reads them
+  if (t.state === "reading") return { text: `reading tables ${t.done} of ${t.total}` };
+  if (t.state === "done") return { text: "", title: `${plural(t.total, "table", "tables")} read` };
+  return { text: `tables: ${t.done} of ${t.total} read${t.why ? ", " + t.why : ""}` };
+}
 
 export function createLibrary({ onOpen, onPapers, onRemoved, onDrop }) {
   let papers = [], shown = "", selected = null, confirming = null, renaming = null, timer = 0, refreshTimer = 0, loaded = false;
@@ -44,7 +53,10 @@ export function createLibrary({ onOpen, onPapers, onRemoved, onDrop }) {
     loaded = true;
     draw();
     onPapers(papers);
-    if (papers.some((p) => p.state === "queued" || p.state === "parsing")) timer = setTimeout(refresh, POLL_MS);
+    // The card follows parsing, and the tables being read after it, without a reload.
+    const tstate = (p) => p.tables?.state;
+    if (papers.some((p) => p.state === "queued" || p.state === "parsing" || tstate(p) === "reading")) timer = setTimeout(refresh, POLL_MS);
+    else if (papers.some((p) => tstate(p) === "waiting")) timer = setTimeout(refresh, WAIT_POLL_MS);
     return papers;
   }
   const soon = () => { clearTimeout(refreshTimer); refreshTimer = setTimeout(refresh, 150); };
@@ -62,7 +74,13 @@ export function createLibrary({ onOpen, onPapers, onRemoved, onDrop }) {
     }
     if (p.state === "failed") open.append(h("span", { class: "perr", text: p.error || "Unknown error" }));
     if (p.low_quality) open.append(h("span", { class: "badge", text: "low-quality text" }));
-    if (p.flagged_pages > 0) open.append(h("span", { class: "pnote", text: `${plural(p.flagged_pages, "page needs", "pages need")} a better parser` }));
+    // Nothing repairs these pages yet (tables are read from pictures separately), so say what the reader can expect.
+    if (p.flagged_pages > 0) open.append(h("span", { class: "pnote", text: `${plural(p.flagged_pages, "page may", "pages may")} be misread (equations or layout)` }));
+    const tl = tablesLine(p.tables);
+    if (tl?.text) open.append(h("span", { class: "ptables", "data-tables": p.tables.state, text: tl.text }));
+    if (tl?.title) open.title = tl.title;
+    if (p.tables?.state === "done" && p.tables.kept > 0)
+      open.append(h("span", { class: "pnote", text: `${plural(p.tables.kept, "table", "tables")} could not be confirmed` }));
     if (renaming === p.id) return renameRow(p);
     const li = h("li", { class: "paper", "data-id": p.id, "data-state": p.state, ...(p.id === selected ? { "aria-current": "true" } : {}) }, open);
     if (confirming === p.id) {

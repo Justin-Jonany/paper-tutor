@@ -122,6 +122,16 @@ function paperStateLine(p) {
     return `Paper state restored from disk (${p.tokens_reused == null ? "" : fmt(p.tokens_reused) + " tokens, "}${p.seconds} s)`;
   return `Paper state: ${p.reason}`;
 }
+// One line about the open paper's tables (tablequeue.py): counts from the server, never table text.
+function tablesLine(t) {
+  if (t.done < t.total) return `Tables: ${t.done} of ${t.total} read from pictures so far. Until all are read the model sees the parser's text version of every table.`;
+  const parts = [];
+  if (t.replaced) parts.push(`${t.replaced} corrected`);
+  if (t.same) parts.push(`${t.same} already right`);
+  if (t.unchecked) parts.push(`${t.unchecked} not checkable`);
+  if (t.kept) parts.push(`${t.kept} kept as parsed${t.kept_why?.length ? ": " + t.kept_why.join(", ") : ""}`);
+  return `Tables: ${t.total} read from pictures (${parts.join(", ")})`;
+}
 function drawPanel() {
   const c = S.cur;
   if (!c) { panel.innerHTML = EMPTY_PANEL; return; }
@@ -140,6 +150,7 @@ function drawPanel() {
       html += `<div class="mut">Engine's last prompt size: ${fmt(done.prompt_tokens)} (includes chat-template markup and tool results), ${fmt(done.completion_tokens)} generated</div>`;
     const pcache = done?.paper_cache || x.paper_cache;
     if (pcache) html += `<div class="mut" id="paper-state">${esc(paperStateLine(pcache))}</div>`;
+    if (x.tables?.total) html += `<div class="mut" id="tables-state">${esc(tablesLine(x.tables))}</div>`;
     html += `<h3>Files and text loaded, in order</h3><table class="f">`;
     for (const it of x.items) {
       const cls = it.status === "missing" || it.status === "error" ? "missing" : it.status === "dropped" ? "dropped" : it.status === "search-only" ? "so" : "";

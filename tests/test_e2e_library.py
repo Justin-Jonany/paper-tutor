@@ -69,8 +69,8 @@ def test_every_state_is_shown_the_way_it_is(page, tutor_server, watched):
     expect(f).to_have_attribute("data-state", "failed")
     expect(f.locator(".perr")).to_have_text("the PDF is encrypted")
     expect(row(page, "Poor text one").locator(".badge")).to_have_text("low-quality text")
-    expect(row(page, "Poor text one").locator(".pnote")).to_have_text("3 pages need a better parser")
-    expect(row(page, "One flagged page").locator(".pnote")).to_have_text("1 page needs a better parser")
+    expect(row(page, "Poor text one").locator(".pnote")).to_have_text("3 pages may be misread (equations or layout)")
+    expect(row(page, "One flagged page").locator(".pnote")).to_have_text("1 page may be misread (equations or layout)")
     expect(row(page, "Ready one").locator(".badge, .pnote")).to_have_count(0)
     assert watched == []
 
