@@ -230,7 +230,7 @@ class Library:
         try:
             hashes = {b["id"]: tableread.block_hash(b) for b in data.get("blocks") or []
                       if isinstance(b, dict) and isinstance(b.get("id"), str) and b.get("type") in ("table", "caption")}
-            recs = store.get(pid, version, hashes)
+            recs = store.get(pid, version, hashes, plain=True)
         except (ValueError, TypeError, sqlite3.Error):
             return {}
         return {b: r["text"] for b, r in recs.items() if r["status"] in ("replaced", "unchecked", "merged") and r["text"].strip()}
