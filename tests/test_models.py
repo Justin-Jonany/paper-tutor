@@ -216,6 +216,41 @@ def test_no_draft_turns_the_draft_model_off_for_every_model(rig, make):
     assert "-md" not in rig.args(F27) and entry(m, "27b")["features"]["draft"] == {"on": False, "note": ""}
 
 
+def test_the_engine_cache_limit_is_passed_to_llama_server_only_when_set(rig, make):
+    m = make()
+    m.select("9b")
+    wait_loaded(m, "9b")
+    assert "--cache-ram" not in rig.args(F9)   # not set: llama-server's own default applies, as before
+    ident = m.state_identity()
+    m2 = make(cache_mib=0)
+    m2.select("9b")
+    wait_loaded(m2, "9b")
+    a = rig.args(F9)
+    assert a[a.index("--cache-ram") + 1] == "0"   # 0 is a value, not "unset"
+    assert m2.state_identity() == ident   # the saved paper states stay valid when the option changes
+    m3 = make(cache_mib=2048)
+    m3.select("27b")
+    wait_loaded(m3, "27b")
+    a = rig.args(F27)
+    assert a[a.index("--cache-ram") + 1] == "2048"
+
+
+@pytest.mark.parametrize("bad", [-1, "lots", "1.5", "", 131073])
+def test_a_bad_engine_cache_limit_is_refused(make, bad):
+    with pytest.raises(ValueError):
+        make(cache_mib=bad)
+
+
+def test_tutor_refuses_a_bad_engine_cache_limit_before_starting_anything():
+    for bad in ("-1", "lots", "131073"):
+        r = subprocess.run([sys.executable, str(ROOT / "tutor.py"), "--engine-cache-mib", bad],
+                           capture_output=True, text=True, timeout=30)
+        assert r.returncode == 2 and "--engine-cache-mib needs" in r.stderr, (bad, r.stderr)
+    r = subprocess.run([sys.executable, str(ROOT / "tutor.py"), "--engine", "http://127.0.0.1:1", "--engine-cache-mib", "0"],
+                       capture_output=True, text=True, timeout=30)
+    assert r.returncode == 2 and "cannot be used with --engine" in r.stderr
+
+
 # ---- failures -------------------------------------------------------------------------
 def test_a_start_that_fails_reports_why_and_the_previous_model_is_back(rig, make):
     m = make()

@@ -166,20 +166,38 @@ def _gb(n):
 
 
 # ---- the manager ------------------------------------------------------------
+MAX_CACHE_MIB = 131072   # 128 GiB: far above any Mac this runs on, so a typo in bytes is refused
+
+
+def check_cache_mib(v):
+    """The value of --engine-cache-mib as an int: whole MiB, 0 to MAX_CACHE_MIB (llama-server's -1, "no limit", is
+    refused: it is the opposite of what the option is for). Raises ValueError with the reason."""
+    try:
+        n = int(str(v).strip())
+    except ValueError:
+        raise ValueError(f"needs a whole number of MiB, not {v!r}") from None
+    if not 0 <= n <= MAX_CACHE_MIB:
+        raise ValueError(f"needs a number from 0 to {MAX_CACHE_MIB} MiB, not {n}")
+    return n
+
+
 class ModelManager:
     managed = True
 
     def __init__(self, registry, *, dirs, port, data_dir, log_dir, ctx=None, binary="llama-server", gate=None,
                  memory=physical_memory, reserve=RESERVE, use_draft=None, health_timeout=240.0, stop_timeout=10.0,
-                 poll=0.5, host="127.0.0.1"):
+                 poll=0.5, host="127.0.0.1", cache_mib=None):
         """dirs maps a registry `dir` to a folder; `ctx` overrides every model's context size; `gate` is the
         lock an answer being written holds (a switch is refused while it is held); `memory` returns the physical
-        memory in bytes (injected by tests); use_draft=False turns every draft model off."""
+        memory in bytes (injected by tests); use_draft=False turns every draft model off; cache_mib, when not None, is
+        passed as llama-server's --cache-ram (its own in-memory prompt cache; 0 turns it off), None leaves its default."""
+        if cache_mib is not None:
+            cache_mib = check_cache_mib(cache_mib)
         self.registry = {m["id"]: m for m in registry}
         self.dirs, self.port, self.host = {k: Path(v) for k, v in dirs.items()}, port, host
         self.slot_dir = Path(data_dir) / "slots"   # llama-server's --slot-save-path: the saved processed prompts (papercache.py)
         self.log_dir, self.ctx, self.binary, self.gate = Path(log_dir), ctx, binary, gate
-        self.memory, self.reserve, self.use_draft = memory, reserve, use_draft
+        self.memory, self.reserve, self.use_draft, self.cache_mib = memory, reserve, use_draft, cache_mib
         self.health_timeout, self.stop_timeout, self.poll = health_timeout, stop_timeout, poll
         self._lock = threading.RLock()
         self._child = None       # the Popen of the llama-server this app launched
@@ -436,6 +454,8 @@ class ModelManager:
             return fail(f"{self.binary} was not found on PATH (brew install llama.cpp)")
         cmd = [exe, "-m", str(plan["files"][0]), "--host", self.host, "--port", str(self.port), *plan["flags"],
                "--slot-save-path", str(self.slot_dir)]
+        if self.cache_mib is not None:   # outside the plan's flags: it changes no saved state, so it must not change state_identity
+            cmd += ["--cache-ram", str(self.cache_mib)]
         try:
             self.log_dir.mkdir(parents=True, exist_ok=True)
             self.slot_dir.mkdir(mode=0o700, parents=True, exist_ok=True)

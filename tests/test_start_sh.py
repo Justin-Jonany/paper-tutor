@@ -133,6 +133,22 @@ def test_the_fixed_prompt_limit_is_passed_to_the_app_by_flag_or_env(rig):
     assert "--fixed-limit" not in uv   # the app's own default
 
 
+def test_the_engine_cache_limit_is_passed_to_the_app_by_flag_or_env(rig):
+    _, uv = rig("--engine-cache-mib", "0")
+    assert flag(uv, "--engine-cache-mib") == "0"   # 0 is a value: it turns the cache off
+    _, uv = rig(extra_env={"ENGINE_CACHE_MIB": "2048"})
+    assert flag(uv, "--engine-cache-mib") == "2048"
+    _, uv = rig("--engine-cache-mib", "512", extra_env={"ENGINE_CACHE_MIB": "2048"})
+    assert flag(uv, "--engine-cache-mib") == "512"   # the flag wins
+    _, uv = rig()
+    assert "--engine-cache-mib" not in uv   # nothing passed: llama-server's default
+
+
+def test_an_engine_cache_limit_that_is_not_a_number_is_refused(rig):
+    r, uv = rig("--engine-cache-mib", "lots")
+    assert r.returncode == 2 and "whole number" in r.stderr and uv is None
+
+
 def test_a_fixed_limit_that_is_not_a_number_is_refused(rig):
     r, uv = rig("--fixed-limit", "lots")
     assert r.returncode == 2 and "whole number" in r.stderr and uv is None
@@ -155,7 +171,7 @@ def test_without_llama_server_on_the_path_it_says_how_to_get_it(rig, tmp_path):
 
 def test_help_lists_the_options():
     r = subprocess.run(["bash", str(START), "--help"], capture_output=True, text=True)
-    assert r.returncode == 0 and "--no-mtp" in r.stdout and "--fixed-limit N" in r.stdout and "model menu" in r.stdout
+    assert r.returncode == 0 and "--no-mtp" in r.stdout and "--fixed-limit N" in r.stdout and "--engine-cache-mib N" in r.stdout and "model menu" in r.stdout
 
 
 # ---- the context folder ---------------------------------------------------------------------

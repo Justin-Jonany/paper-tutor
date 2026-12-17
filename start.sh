@@ -5,7 +5,8 @@
 #   ./start.sh 27b        27B, with its draft model (multi-token-prediction speculative decoding); --no-mtp turns that off
 #   options: --no-mtp  --mtp (accepted for the 27B, where it is the default; an error for the 9B)  --no-open
 #            --context-dir DIR  --fixed-limit N (token limit of the fixed prompt; the app's own default if omitted)
-# Env: LLAMA_PORT (8091)  TUTOR_PORT (8765)  CTX (40960)  FIXED_LIMIT (same as --fixed-limit)
+#            --engine-cache-mib N (MiB of llama-server's own prompt cache, 0 = off; llama-server's default if omitted)
+# Env: LLAMA_PORT (8091)  TUTOR_PORT (8765)  CTX (40960)  FIXED_LIMIT (same as --fixed-limit)  ENGINE_CACHE_MIB (same as --engine-cache-mib)
 #      READY_TIMEOUT (300; seconds to wait for the model to load before giving up)
 #      MODELS_DIR (./models)  DATA_DIR (./data; the paper library is DATA_DIR/library)
 # "ready" is printed only once the model is loaded; if it fails to load the reason and the end of its log are shown,
@@ -16,15 +17,17 @@ cd "$(dirname "$0")"
 ROOT=$PWD
 
 MODEL=9b; MTP=""; OPEN=1; CONTEXT_DIR="$ROOT/context"; FIXED_LIMIT=${FIXED_LIMIT:-}
+CACHE_MIB=${ENGINE_CACHE_MIB:-}
 while [ $# -gt 0 ]; do
   case "$1" in
     9b|27b) MODEL=$1 ;;
     --mtp) MTP=1 ;;
     --no-mtp) MTP=0 ;;
     --fixed-limit) shift; FIXED_LIMIT=${1:?--fixed-limit needs a number} ;;
+    --engine-cache-mib) shift; CACHE_MIB=${1:?--engine-cache-mib needs a number} ;;
     --no-open) OPEN=0 ;;
     --context-dir) shift; CONTEXT_DIR=${1:?--context-dir needs a path} ;;
-    -h|--help) sed -n '2,12p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,13p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1 (try ./start.sh --help)" >&2; exit 2 ;;
   esac
   shift
@@ -35,6 +38,7 @@ MODELS_DIR=${MODELS_DIR:-$ROOT/models}; DATA_DIR=${DATA_DIR:-$ROOT/data}; READY_
 [ -d "$CONTEXT_DIR" ] || { echo "--context-dir: no such folder: $CONTEXT_DIR" >&2; exit 1; }
 
 case $FIXED_LIMIT in *[!0-9]*) echo "--fixed-limit needs a whole number of tokens, not '$FIXED_LIMIT'" >&2; exit 2 ;; esac
+case $CACHE_MIB in *[!0-9]*) echo "--engine-cache-mib needs a whole number of MiB, not '$CACHE_MIB'" >&2; exit 2 ;; esac
 if [ "$MODEL" = 9b ]; then
   [ "$MTP" = 1 ] && { echo "--mtp needs the 27B (there is no MTP file for the 9B)" >&2; exit 2; }
   MTP=0
@@ -44,6 +48,7 @@ fi
 TUTOR_ARGS=(--model "$MODEL" --llama-port "$LLAMA_PORT" --models-dir "$MODELS_DIR" --log-dir "$ROOT/logs")
 [ "$MTP" = 0 ] && [ "$MODEL" != 9b ] && TUTOR_ARGS+=(--no-draft)
 [ -n "$FIXED_LIMIT" ] && TUTOR_ARGS+=(--fixed-limit "$FIXED_LIMIT")
+[ -n "$CACHE_MIB" ] && TUTOR_ARGS+=(--engine-cache-mib "$CACHE_MIB")
 
 # The app launches it, so it must be findable from here.
 command -v llama-server >/dev/null || { echo "llama-server not found on PATH (brew install llama.cpp)" >&2; exit 1; }
