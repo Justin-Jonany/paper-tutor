@@ -74,7 +74,8 @@ def page_words(page):
 def _snap(words, box):
     """Grow the box to the whole words it cuts (a table box a few points narrower than its text cuts
     letters): a word at least half inside is taken whole, then a word touching the left or right edge on
-    a line inside the box is taken whole whatever its share (trial: a right edge cut '402(i)' to '402')."""
+    a line inside the box is taken whole whatever its share (trial: a right edge cut a cell with a trailing
+    bracketed mark down to its bare number)."""
     x0, y0, x1, y1 = box
     for _ in range(3):
         grew = False

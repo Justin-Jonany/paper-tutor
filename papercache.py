@@ -125,6 +125,13 @@ class PaperCache:
                 total -= size
         return True
 
+    def forget(self):
+        """The slot no longer holds any paper prompt (something else, such as a table picture, was sent to it), so
+        the next `before` restores the saved state instead of trusting the engine's memory. Needs no more than
+        this: `after` only saves for the key its own `before` made, and `before` sets `_held` again."""
+        with self._lock:
+            self._held = None
+
     # -- one question -----------------------------------------------------------
     def before(self, prompt, fixed_tokens=None):
         """Restore the saved state for `prompt` when the slot does not hold it already. `fixed_tokens` is the

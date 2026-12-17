@@ -558,3 +558,26 @@ def test_the_save_folder_is_private_even_when_it_already_existed_and_a_saved_fil
     ask_paper(api)
     (f,) = slot_files(api)
     assert f.stat().st_mode & 0o077 == 0
+
+
+# ---- forget: the slot was used for something else ---------------------------------------
+def test_forget_makes_the_next_question_restore_instead_of_trusting_the_slot(tmp_path):
+    calls = []
+
+    def post(path, payload):
+        calls.append(path.split("action=")[1])
+        if path.endswith("save"):
+            (tmp_path / payload["filename"]).write_bytes(b"state")
+        return {}
+
+    pc = papercache.PaperCache(tmp_path, 10 ** 9, lambda: {"model": "m", "start": 1}, post)
+    use = pc.before("prompt")
+    pc.after(use, None, True)
+    assert calls == ["save"]
+    assert "already holds" in pc.before("prompt").info["reason"] and calls == ["save"]
+    pc.forget()
+    again = pc.before("prompt")
+    assert calls == ["save", "restore"] and again.info["restored"] is True
+    # and what follows is not mis-saved: the file exists and the restore was useful, so `after` saves nothing more
+    pc.after(again, 100, True)
+    assert calls == ["save", "restore"]
