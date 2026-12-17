@@ -593,6 +593,21 @@ def test_with_the_warm_up_off_the_endpoint_says_so_and_does_nothing(api, monkeyp
     assert ok(api, "POST", "/api/warm", {"paper": PAPER_ID}) == {"enabled": False, "paper": None, "state": "none"}
 
 
+def test_with_the_warm_up_off_the_open_paper_is_still_known_to_the_table_queue_and_read_first(tapi, monkeypatch):
+    app = tapi.app
+    monkeypatch.setattr(app, "WARM", None)
+    monkeypatch.setattr(app, "OPEN_PAPER", None)
+    make_table_paper(tapi.dir / "library", "tp-2", 1, tapi.dir / "work", base=5, added="2026-12-31T00:00:00+00:00")
+    assert req(tapi, "POST", "/api/warm", {"paper": "nope"})[0] == 200 and app.OPEN_PAPER is None   # unknown: nothing recorded
+    assert req(tapi, "POST", "/api/warm", {"paper": "tp-2"}, headers={"Origin": "http://evil.example"})[0] == 403
+    assert app.OPEN_PAPER is None
+    assert ok(tapi, "POST", "/api/warm", {"paper": "tp-2"})["enabled"] is False and app.OPEN_PAPER == "tp-2"
+    reading(tapi, rows_of(5), hold=True)
+    tapi.start_queue(idle=0.0)
+    assert wait_for(lambda: tlog(tapi) == ["start"], LONG)
+    assert app.TABLEQ.paper_state("tp-2")["state"] == "reading" and app.TABLEQ.paper_state(TP)["state"] == "waiting"
+
+
 # ---- the real app, as a process ---------------------------------------------------------------------------
 def ok_get(t, path):
     status, body = t.get(path)

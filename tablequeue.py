@@ -152,7 +152,7 @@ def one_line(e):
 
 class TableQueue:
     def __init__(self, *, library, store, gate, engine_url, engine_state, identity, forget=None, idle=IDLE,
-                 retry_pause=RETRY_PAUSE, post=None, hold_off=None, applied=None):
+                 retry_pause=RETRY_PAUSE, post=None, hold_off=None, applied=None, open_paper=None):
         """`library`: library.Library (ready papers, their files, mark_tables). `store`: tableread.Store. `gate`:
         the question lock. `engine_url()`: where the engine is. `engine_state()` -> (ok, why): whether the reading
         model is loaded with pictures on and no switch is under way, and if not, why in plain words. `identity()`:
@@ -161,10 +161,11 @@ class TableQueue:
         table is sent, to say the slot no longer holds the paper (papercache.PaperCache.forget). `post(body, stop)`
         replaces the engine call (tests). `hold_off()`: true while something that outranks table reading (a warm-up)
         is pending or running; no table is started then. `applied(pid)`: called, without waiting, when the paper's
-        readings were just applied, so its text is no longer the one the model has read."""
+        readings were just applied, so its text is no longer the one the model has read. `open_paper()`: the id of the
+        paper the reader has open (None when unknown); its unread tables are chosen before the others, table by table."""
         self.lib, self.store, self.gate = library, store, gate
         self._url, self._engine_state, self._identity, self._forget = engine_url, engine_state, identity, forget
-        self._hold_off, self._applied = hold_off, applied
+        self._hold_off, self._applied, self._open_paper = hold_off, applied, open_paper
         self.idle, self.retry_pause = idle, retry_pause
         self._post = post or (lambda body, stop: post_chat(self._url(), body, stop))
         self._cond = threading.Condition()
@@ -403,7 +404,8 @@ class TableQueue:
         papers = self._papers()
         for gone in set(self._plans) - {m["id"] for m in papers}:
             self._plans.pop(gone, None)
-        todo = None
+        todo, open_todo = None, None
+        open_id = self._open_paper() if self._open_paper is not None else None
         for m in papers:
             jobs = self._jobs(m)
             if not jobs or version is None:
@@ -421,6 +423,10 @@ class TableQueue:
             first = next((j for j in jobs if j["block"] in pending and not j.get("shares")), None)   # a shared table waits for its first
             if todo is None and first:
                 todo = (m, first)
+            if first and m["id"] == open_id:
+                open_todo = (m, first)
+        # chosen per table, so a paper opened mid-way gets the next table; a deleted or unknown id is never in `papers`
+        todo = open_todo or todo
         if todo is None:
             self._why = ""
             return False

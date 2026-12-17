@@ -205,6 +205,7 @@ def read_note(rel):
 READER = "9b"        # the registry id of the model that reads tables, for both chat models
 TABLEQ = None        # the running tablequeue.TableQueue, or None when table reading is off
 TABLE_OFF = "table reading is off"   # why, in words, when TABLEQ is None
+OPEN_PAPER = None    # the ready paper the page last said is open (`POST /api/warm`); kept with the warm-up off too, for the queue's order
 _tables, _tables_lock = None, threading.Lock()
 
 
@@ -265,7 +266,8 @@ def make_table_queue(mode="auto", idle=tablequeue.IDLE):
         library=lib(), store=store, gate=busy, engine_url=lambda: CFG["engine"], engine_state=table_engine_state,
         identity=lambda: MODELS.files_identity(READER) if MODELS.managed else "external",
         forget=lambda: (c := paper_cache()) and c.forget(), idle=idle,
-        hold_off=lambda: WARM is not None and WARM.blocking(), applied=lambda pid: WARM is not None and WARM.reread(pid))
+        hold_off=lambda: WARM is not None and WARM.blocking(), applied=lambda pid: WARM is not None and WARM.reread(pid),
+        open_paper=lambda: OPEN_PAPER)
 
 
 def discard_tables(pid):
@@ -1760,6 +1762,7 @@ class Handler(BaseHTTPRequestHandler):
     def _post_warm(self):
         """The page says which paper is open (or that a model finished loading under it): warm-up starts at once, in
         the background. A newer call replaces an older one that has not started."""
+        global OPEN_PAPER
         data = self._read_body(MAX_JSON)
         if data is None:
             return
@@ -1772,8 +1775,10 @@ class Handler(BaseHTTPRequestHandler):
         meta = lib().get(pid)
         # A paper that is gone or not ready is not an error the page can act on (it asks again when the paper is ready),
         # and a 404 would only be logged in its console: nothing is asked for.
-        if WARM is not None and meta and meta.get("state") == "ready":
-            WARM.request(pid)
+        if meta and meta.get("state") == "ready":
+            OPEN_PAPER = pid   # the table queue reads this paper's tables first, also with the warm-up off
+            if WARM is not None:
+                WARM.request(pid)
         self._send(200, warm_info())
 
     def _post_arxiv(self):

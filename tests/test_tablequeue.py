@@ -632,6 +632,83 @@ def test_a_paper_whose_readings_go_stale_tells_the_applied_hook_so_the_open_pape
     assert wait_for(lambda: rig.marked("p") and told == ["p", "p", "p"], LONG)
 
 
+# ---- l. the open paper's tables first ----------------------------------------------------------
+def spy_reads(monkeypatch):
+    """The first decimal of each table sent, in order: table k carries 10(k+1).5, so it names the table."""
+    seen, real = [], T.read_one
+
+    def spy(job, png, post):
+        seen.append(next(w for w in job["words"] if w.endswith(".5")))
+        return real(job, png, post)
+    monkeypatch.setattr(T, "read_one", spy)
+    return seen
+
+
+def three_papers(rig, n=2):
+    for i, pid in enumerate("abc"):
+        rig.paper(pid, n, base=5 * i, added=f"2026-0{i + 1}-01T00:00:00+00:00")
+
+
+def test_the_open_papers_tables_are_read_first_then_the_others_in_the_old_order(rig, engine, monkeypatch):
+    three_papers(rig)
+    seen = spy_reads(monkeypatch)
+    engine.tables = [right(k) for k in (5, 6, 0, 1, 10, 11)]
+    rig.start(open_paper=lambda: "b")
+    assert wait_for(lambda: all(rig.marked(p) for p in "abc"), LONG)
+    assert seen == ["60.5", "70.5", "10.5", "20.5", "110.5", "120.5"]
+    assert len(engine.chat_requests()) == 6 and all(len(rig.records(p)) == 2 for p in "abc")   # no table twice
+
+
+def test_opening_another_paper_mid_way_redirects_the_next_table_and_no_table_is_read_twice(rig, engine, monkeypatch):
+    three_papers(rig)
+    seen = spy_reads(monkeypatch)
+    opened, held = [None], threading.Event()
+    engine.tables = [TableReply(text=markdown(rows_of(0)), gate=held)] + [right(k) for k in (10, 11, 1, 5, 6)]
+    rig.start(open_paper=lambda: opened[0])
+    assert wait_for(lambda: seen == ["10.5"] and rig.queue._holding, LONG)   # a's first table is in flight
+    opened[0] = "c"
+    held.set()
+    assert wait_for(lambda: all(rig.marked(p) for p in "abc"), LONG)
+    assert seen == ["10.5", "110.5", "120.5", "20.5", "60.5", "70.5"]   # the table in flight finished; c's came next
+    assert len(engine.chat_requests()) == 6 and all(len(rig.records(p)) == 2 for p in "abc")
+
+
+def test_an_open_paper_with_nothing_left_to_read_changes_nothing(rig, engine, monkeypatch):
+    rig.paper("a", 1, added="2026-01-01T00:00:00+00:00")
+    engine.tables = [right(0)]
+    rig.start()
+    assert wait_for(lambda: rig.marked("a"), LONG)
+    rig.queue.stop()
+    rig.paper("b", 1, base=5, added="2026-02-01T00:00:00+00:00")
+    rig.paper("c", 1, base=10, added="2026-03-01T00:00:00+00:00")
+    seen = spy_reads(monkeypatch)
+    engine.tables = [right(5), right(10)]
+    rig.start(open_paper=lambda: "a")
+    assert wait_for(lambda: rig.marked("b") and rig.marked("c"), LONG)
+    assert seen == ["60.5", "110.5"] and len(engine.chat_requests()) == 3
+
+
+@pytest.mark.parametrize("name", ["gone", None, "not a paper id"])
+def test_an_open_paper_that_was_deleted_or_is_unknown_is_ignored(rig, engine, monkeypatch, name):
+    three_papers(rig, 1)
+    rig.paper("gone", 1, base=15, added="2026-04-01T00:00:00+00:00")
+    rig.lib.remove("gone")
+    seen = spy_reads(monkeypatch)
+    engine.tables = [right(0), right(5), right(10)]
+    rig.start(open_paper=lambda: name)
+    assert wait_for(lambda: all(rig.marked(p) for p in "abc"), LONG)
+    assert seen == ["10.5", "60.5", "110.5"]
+
+
+def test_the_open_paper_that_finishes_is_applied_once_and_the_applied_hook_hears_of_it(rig, engine):
+    three_papers(rig, 1)
+    engine.tables = [right(10), right(0), right(5)]
+    told = []
+    rig.start(open_paper=lambda: "c", applied=told.append)
+    assert wait_for(lambda: all(rig.marked(p) for p in "abc"), LONG)
+    assert told == ["c", "a", "b"]   # one apply per paper, the open one first
+
+
 # ---- what the page is told never carries an exception's own words -------------------------------
 def test_a_failing_post_with_a_path_in_its_message_shows_a_fixed_phrase_and_logs_the_detail(rig, engine, capsys):
     rig.paper("p", 1)
