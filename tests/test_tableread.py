@@ -259,6 +259,42 @@ def test_fits_is_the_seven_tokens_per_word_line_under_the_ceiling():
     assert not T.fits(543) and not T.fits(689)
 
 
+ROW = "| Item A | 1.5 | 2.5 |\n"
+EMPTY = "|  |  |  |\n"
+
+
+@pytest.mark.parametrize("text", [
+    "| Item | A | B |\n| --- | --- | --- |\n" + ROW + EMPTY * 8,                    # empty rows at the end
+    "| Item | A | B |\n| --- | --- | --- |\n" + ROW + "| | | |\n|  | |\n" * 4,    # ... of different widths
+    "| Item | A | B |\n| --- | --- | --- |\n" + ROW * 12,                           # one row over and over
+])
+def test_a_reading_that_ends_in_empty_or_repeated_rows_is_degenerate(text):
+    assert T.degenerate(text)
+
+
+@pytest.mark.parametrize("text", [
+    "| Item | A | B |\n| --- | --- | --- |\n" + ROW + EMPTY * 7,                    # one short of the limit
+    "| Item | A | B |\n| --- | --- | --- |\n" + ROW * 11,
+    "| Item | A | B |\n| --- | --- | --- |\n" + EMPTY * 8 + ROW,                    # a gap in the middle, then data
+    "| Item | A | B |\n| --- | --- | --- |\n" + ROW + EMPTY * 7 + "|  |  |",       # the last row is still being written
+    "| Item | A | B |\n| --- | --- | --- |\n" + ROW * 11 + "| Item A | 1.5 | 2.5 |",
+    "| Item | A | B |\n",
+    "",
+])
+def test_a_reading_in_progress_is_not_degenerate(text):
+    assert not T.degenerate(text)
+
+
+def test_a_reply_cut_as_degenerate_is_a_rejection_with_its_own_reason():
+    assert T.parse_reading(reply(GOOD, finish="degenerate")) == (None, "degenerate")
+    rec = T.read_one(JOB, b"png", lambda b: reply(GOOD, finish="degenerate"))
+    assert rec["status"] == "kept" and rec["reason"] == "degenerate" and rec["text"] == "- old"
+
+
+def test_the_request_is_streamed():
+    assert T.request_body(b"x")["stream"] is True
+
+
 def test_a_good_reading_becomes_rows():
     rows, why = T.parse_reading(reply("```\n" + GOOD + "\n```"))
     assert why is None and rows[0] == ["Item", "Group 1", "Group 2"] and rows[1] == ["Item A", "12.5", "1,234"] and len(rows) == 4

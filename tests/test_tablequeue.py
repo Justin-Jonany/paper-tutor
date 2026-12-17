@@ -312,6 +312,46 @@ def test_a_table_that_just_fits_the_token_ceiling_is_read(rig, engine, monkeypat
     assert engine.table_log == ["start", "done"] and {r["reason"] for r in rig.records("p").values()} == {None}
 
 
+# ---- a runaway reading is cut by the queue ------------------------------------------------------
+def test_a_reading_that_runs_on_with_empty_rows_is_cut_by_the_queue_and_kept_as_degenerate(rig, engine):
+    rig.paper("p", 1)
+    engine.tables = [TableReply(text=markdown(rows_of(0)), endless="|  |  |  |")]
+    rig.start()
+    assert wait_for(lambda: rig.marked("p"), LONG)
+    [r] = rig.records("p").values()
+    assert (r["status"], r["reason"]) == ("kept", "degenerate") and r["text"] != "" and "Item A" in table_text(rig, "p")
+    assert wait_for(lambda: engine.table_log == ["start", "cut"], LONG)   # the engine saw the client go away, it was not left to the ceiling
+    assert rig.queue._failures == {} and rig.state("p")["kept_why"] == ["the reading ran on with empty or repeated rows"]
+
+
+def test_a_question_cuts_a_streaming_read_off_in_the_middle_as_before(rig, engine):
+    rig.paper("p", 1)
+    reached, hold = threading.Event(), threading.Event()
+    engine.tables = [TableReply(text=markdown(rows_of(0)), reached=reached, hold=hold)]
+    rig.start(idle=0.5)
+    assert reached.wait(LONG) and rig.queue._holding   # the engine has sent the text and is still writing
+    assert rig.queue.yield_now() is True
+    assert rig.gate.acquire(blocking=False), "the lock was not free right after the queue gave way"
+    rig.gate.release()
+    assert wait_for(lambda: engine.table_log == ["start", "cut"], LONG)
+    assert rig.records("p") == {} and rig.queue._failures == {}
+    engine.tables = [right(0)]
+    assert wait_for(lambda: rig.marked("p"), LONG)   # the table was put back in line and read afterwards
+    assert len(rig.records("p")) == 1
+
+
+def test_a_stream_that_ends_before_the_reading_is_complete_is_a_failure_to_try_again(rig, engine):
+    rig.paper("p", 1)
+    seen = []
+
+    def stream_stub(body, stop):
+        seen.append(body)
+        raise tablequeue.ReadError("the engine's stream ended before the reading was complete")
+    rig.start(post=stream_stub, retry_pause=60)
+    assert wait_for(lambda: rig.queue._failures, LONG)
+    assert seen and seen[0]["stream"] is True and rig.records("p") == {}
+
+
 def test_a_reading_the_checks_reject_is_a_kept_record_not_a_failure(rig, engine):
     rig.paper("p", 1)
     engine.tables = [TableReply(text=markdown(rows_of(0)), finish="length")]

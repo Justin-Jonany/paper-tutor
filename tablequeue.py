@@ -45,7 +45,7 @@ HTTP_TIMEOUT = 600    # seconds the engine may stay silent: a table took up to 1
 
 # What a kept table's reason says, in words a reader of the context panel understands.
 KEPT_WHY = {"unverified_numbers": "a number did not match the PDF", "lost_numbers": "numbers were missing from the reading",
-            "length": "the reading ran too long", "empty": "the reading was empty", "not_a_table": "the reading was not a table",
+            "length": "the reading ran too long", "degenerate": "the reading ran on with empty or repeated rows", "empty": "the reading was empty", "not_a_table": "the reading was not a table",
             "ragged": "the reading was not a clean table", "reader_failed": "the reader failed",
             "render_failed": "the picture could not be made", "too_large": "the table was too large to read",
             "unknown": "no reason was kept"}
@@ -71,19 +71,52 @@ class ReadError(Exception):
     """The engine answered, but not with a reading."""
 
 
+def _read_stream(r):
+    """The streamed answer as the reply a non-streamed one would be: {"choices": [{"finish_reason", "message"}]}.
+    A reading that runs away (tableread.degenerate) is cut here: the reply carries finish_reason "degenerate", and
+    the caller closing the socket is what tells the engine to stop computing."""
+    text, finish = [], None
+    for raw in r:
+        line = raw.strip()
+        if not line.startswith(b"data:"):
+            continue
+        payload = line[5:].strip()
+        if payload == b"[DONE]":
+            break
+        try:
+            ev = json.loads(payload)
+        except ValueError:
+            raise ReadError("the engine's stream was not JSON") from None
+        for ch in ev.get("choices") or []:
+            piece = (ch.get("delta") or {}).get("content")
+            if piece:
+                text.append(piece)
+                if "\n" in piece and tableread.degenerate("".join(text)):
+                    return {"choices": [{"finish_reason": "degenerate", "message": {"content": "".join(text)}}]}
+            finish = ch.get("finish_reason") or finish
+    if finish is None:
+        raise ReadError("the engine's stream ended before the reading was complete")
+    return {"choices": [{"finish_reason": finish, "message": {"content": "".join(text)}}]}
+
+
 def post_chat(url, body, stop, timeout=HTTP_TIMEOUT):
-    """POST the request to the engine's chat endpoint and return its JSON answer. The call runs in a helper thread
-    while this one looks at `stop()` every 0.1 s: when it turns true the socket is shut down, which ends the
+    """POST the (streamed) request to the engine's chat endpoint and return the reply. The call runs in a helper
+    thread while this one looks at `stop()` every 0.1 s: when it turns true the socket is shut down, which ends the
     request at once (the engine sees the client go away) and raises Aborted."""
     u = urlparse(url)
     conn = http.client.HTTPConnection(u.hostname, u.port or 80, timeout=timeout)
+    conn.connect()   # first, and the socket kept: an answer that says "Connection: close" makes conn drop its own reference
+    sock = conn.sock
     box, done = {}, threading.Event()
 
     def work():
         try:
             conn.request("POST", "/v1/chat/completions", json.dumps(body), {"Content-Type": "application/json"})
             r = conn.getresponse()
-            box["status"], box["data"] = r.status, r.read()
+            if r.status == 200:
+                box["reply"] = _read_stream(r)
+            else:
+                box["status"], box["data"] = r.status, r.read()
         except BaseException as e:   # reported to the caller below, whatever it is
             box["error"] = e
         finally:
@@ -94,24 +127,21 @@ def post_chat(url, body, stop, timeout=HTTP_TIMEOUT):
         while not done.wait(0.1):
             if stop():
                 end = time.monotonic() + 5
-                while not done.is_set() and time.monotonic() < end:   # the socket may not exist yet: keep trying
+                while not done.is_set() and time.monotonic() < end:
                     try:
-                        if conn.sock is not None:
-                            conn.sock.shutdown(socket.SHUT_RDWR)
+                        sock.shutdown(socket.SHUT_RDWR)
                     except OSError:
                         pass
                     done.wait(0.05)
                 raise Aborted()
     finally:
         conn.close()
+        sock.close()   # also what ends a request the stream was cut off from
     if "error" in box:
         raise box["error"]
-    if box["status"] != 200:
+    if "reply" not in box:
         raise ReadError(f"HTTP {box['status']}: {box['data'][:200].decode('utf-8', 'replace')}")
-    try:
-        return json.loads(box["data"])
-    except ValueError as e:
-        raise ReadError(f"the engine's answer was not JSON: {e}") from None
+    return box["reply"]
 
 
 def one_line(e):

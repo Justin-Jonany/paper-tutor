@@ -54,6 +54,9 @@ class TableReply:
     finish: str = "stop"             # "length": a runaway the engine cut at max_tokens
     status: int = 200                # anything else is an error body
     gate: threading.Event = None     # hold the answer until this is set (or the client goes away)
+    endless: str = None              # a streamed reading goes on with this line until the client goes away (logged "cut")
+    reached: threading.Event = None  # set once a streamed reading has sent its text ...
+    hold: threading.Event = None     # ... and held there until this is set (or the client goes away)
 
 
 def say(text, **kw):
@@ -280,10 +283,42 @@ class _Handler(BaseHTTPRequestHandler):
         if reply.status != 200:
             log("error")
             return self._json(reply.status, {"error": reply.text or "scripted failure"})
+        if body.get("stream"):
+            return self._table_stream(reply, log)
         log("done")
         self._json(200, {"object": "chat.completion", "choices": [
             {"index": 0, "message": {"role": "assistant", "content": reply.text}, "finish_reason": reply.finish}],
             "usage": {"prompt_tokens": 300, "completion_tokens": e.count(reply.text)}})
+
+    def _table_stream(self, reply, log):
+        """The reading as server-sent events, one line per event, as llama-server streams it."""
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Connection", "close")
+        self.end_headers()
+
+        def send(delta, finish=None):
+            ev = {"object": "chat.completion.chunk", "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}
+            self.wfile.write(b"data: " + json.dumps(ev).encode() + b"\n\n")
+            self.wfile.flush()
+        try:
+            for line in reply.text.splitlines(keepends=True):
+                send({"content": line})
+            if reply.reached is not None:
+                reply.reached.set()
+            while reply.hold is not None and not reply.hold.wait(0.02):
+                if self._gone():
+                    return log("cut")
+            if reply.endless is not None:
+                for _ in range(5000):   # a safety stop: a client that never cuts the reading ends it here, as "done"
+                    send({"content": reply.endless + "\n"})
+                    time.sleep(0.002)
+            send({}, reply.finish)
+            self.wfile.write(b"data: [DONE]\n\n")
+            self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError):
+            return log("cut")
+        log("done")
 
     def _chat(self, body):
         e = self.engine

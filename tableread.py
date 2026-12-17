@@ -48,6 +48,10 @@ TOKENS_PER_WORD = 7
 # Trial, 14 tables read: no number of a right reading was absent from the text layer. So not even one is
 # allowed. The share of the layer's numbers a reading may lose is set in decide (MAX_LOST).
 MAX_LOST = 0.10
+# Live run: two readings went on with rows of empty cells (`| | | |`) until the ceiling, 20 to 90 s after the
+# last real row. A real table never has eight empty rows in a row, nor a dozen identical ones.
+EMPTY_ROWS = 8
+REPEAT_ROWS = 12
 MAX_RAW = 20_000           # characters of a reading kept in the cache (a runaway can be 6k tokens)
 
 PROMPT = ("Transcribe the table in this image to a markdown pipe table. Output only the table. "
@@ -57,7 +61,7 @@ ID_RX = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")    # as library.ID_RX
 BLOCK_RX = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$")  # as chats.BLOCK_RX
 VERSION_RX = re.compile(r"^[0-9a-f]{16}$")
 STATUSES = ("same", "replaced", "kept", "unchecked")
-REJECTIONS = ("length", "empty", "not_a_table", "ragged")
+REJECTIONS = ("length", "degenerate", "empty", "not_a_table", "ragged")
 
 
 # ---- boxes -------------------------------------------------------------------
@@ -261,17 +265,29 @@ def fits(n_words):
 
 
 def request_body(png, n_words=None):
-    """Chat-completions request for one crop. n_words (the crop's text-layer words) sizes max_tokens."""
+    """Chat-completions request for one crop. n_words (the crop's text-layer words) sizes max_tokens. It is streamed
+    so that a runaway reading can be cut off (degenerate) instead of waited for until the ceiling."""
     cap = MAX_TOKENS if n_words is None else min(MAX_TOKENS, 300 + 12 * n_words)
     url = "data:image/png;base64," + base64.b64encode(png).decode()
     return {"messages": [{"role": "user", "content": [
                 {"type": "image_url", "image_url": {"url": url}},
                 {"type": "text", "text": PROMPT}]}],
-            "temperature": 0, "max_tokens": cap, "stream": False}
+            "temperature": 0, "max_tokens": cap, "stream": True}
 
 
 TAGS = re.compile(r"</?(?:u|b|i|sub|sup)>", re.I)   # emphasis a reader puts on a cell; the content stays
 _SEP = re.compile(r"^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$")
+
+
+def degenerate(text):
+    """Whether a reading that is still being written has run away: its last complete rows are all empty (no
+    letter or digit in them) or are one and the same line. The queue cuts the request when this turns true."""
+    lines = [l.strip() for l in text.split("\n")[:-1] if l.strip()]   # the last piece may be half a row
+    tail = lines[-EMPTY_ROWS:]
+    if len(tail) == EMPTY_ROWS and not any(re.search(r"[^\W_]", l) for l in tail):
+        return True
+    tail = lines[-REPEAT_ROWS:]
+    return len(tail) == REPEAT_ROWS and len(set(tail)) == 1
 
 
 def reading_text(reply):
@@ -292,8 +308,8 @@ def parse_reading(reply):
         choice = reply["choices"][0]
     except (KeyError, IndexError, TypeError):
         return None, "empty"
-    if choice.get("finish_reason") == "length":
-        return None, "length"
+    if choice.get("finish_reason") in ("length", "degenerate"):   # the second is the queue's own cut, see degenerate()
+        return None, choice["finish_reason"]
     text = reading_text(reply)
     if not text.strip():
         return None, "empty"
