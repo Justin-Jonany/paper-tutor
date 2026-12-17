@@ -7,6 +7,7 @@ import re
 import pytest
 from playwright.sync_api import expect
 
+from conftest import FIX, PAPER_ID, make_package
 from test_e2e_models import item, menu, open_managed
 from test_models import F9, F27, app_proc, rig  # noqa: F401  (fixtures)
 from standin import wait_for
@@ -59,4 +60,22 @@ def test_a_model_switched_to_reads_the_open_paper_before_any_question(page, app_
     item(page, "27b").click()
     expect(page.locator("#model-btn")).to_have_text(re.compile("Model: Slower, better \\(27B\\)"))
     assert wait_for(lambda: actions(rig, F27) == ["save"], 30)   # no question was asked
+    assert [w for w in watched if "/pdf" not in w] == []
+
+
+def test_a_tab_does_not_show_another_tabs_paper_being_read(page, app_proc, rig, tmp_path, watched):
+    blocks = json.loads((FIX / "synth" / "blocks.json").read_text())
+    make_package(tmp_path / "appdata" / "library", "second-paper", {**blocks, "title": "A second paper"})
+    t, _ = app_proc("9b", "--warm-up", "on", "--table-idle", "3600", env={"STAND_IN_ANSWER_HOLD": "1"})
+    open_managed(page, t)
+    note = page.locator("#warm-note")
+    expect(note).to_have_text(READING)
+    mine = page.locator(".paper[aria-current]").get_attribute("data-id")
+    other = "second-paper" if mine != "second-paper" else PAPER_ID
+    c, r = t.request("POST", "/api/warm", {"paper": other})   # what a second tab does when it opens the other paper
+    try:
+        assert r.status == 200 and json.loads(r.read())["paper"] == other
+    finally:
+        c.close()
+    expect(note).to_be_hidden()   # the server now reads the other paper: this tab says nothing about it
     assert [w for w in watched if "/pdf" not in w] == []
