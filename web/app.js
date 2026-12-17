@@ -9,9 +9,10 @@ import { highlights } from "./highlights.js";
 import { chat, initChat } from "./chat.js";
 import { initSidebar, showSideTab } from "./sidebar.js";
 import { initChatList } from "./chatlist.js";
-import { initModels } from "./models.js";
+import { initModels, models } from "./models.js";
+import { warm } from "./warm.js";
 
-let openId = null, first = true;
+let openId = null, first = true, warmId = null;
 
 function open(entry) {
   if (!entry || entry.id === openId) return;
@@ -21,6 +22,15 @@ function open(entry) {
   openPdf(entry.id);
   highlights.setPaper(entry.id);
   chat.setPaper(entry);
+  warmUp(entry);
+}
+
+// The app reads the open paper into the model before the first question; a paper still being parsed is asked for once
+// it is ready.
+function warmUp(entry) {
+  if (entry.state !== "ready" || warmId === entry.id) return;
+  warmId = entry.id;
+  warm.open(entry.id);
 }
 
 function onPapers(papers) {
@@ -36,11 +46,11 @@ function onPapers(papers) {
   }
   const entry = papers.find((p) => p.id === openId);
   if (openId && !entry) { closeOpen(); return; }   // removed behind our back
-  if (entry) chat.setPaper(entry);
+  if (entry) { chat.setPaper(entry); warmUp(entry); }
 }
 
 function closeOpen() {
-  openId = null;
+  openId = warmId = null;
   store.del("last");
   closePdf();
   highlights.setPaper(null);
@@ -62,6 +72,13 @@ initLayout();
 initSidebar();
 initChat();
 initModels();
+// A model finished loading while a paper is open: the paper has to be read into this one, too.
+let loadedModel = null;
+models.onChange(() => {
+  const now = models.loaded();
+  if (now && now !== loadedModel && openId) warm.open(openId);
+  loadedModel = now;
+});
 initChatList();
 highlights.init();
 initSelection({

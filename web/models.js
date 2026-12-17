@@ -19,6 +19,8 @@ export const models = {
     if (!data.loaded) return "No model is loaded. Choose one in the model menu above.";
     return "";
   },
+  // The model that is loaded and ready, or null (also while another is loading).
+  loaded() { return data?.loading ? null : data?.loaded ?? null; },
   onChange(f) { listeners.push(f); },
   refresh,
 };
