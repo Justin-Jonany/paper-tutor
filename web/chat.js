@@ -5,6 +5,7 @@ import { $, esc, fmt, h } from "./util.js";
 import { api, ApiError, q as enc } from "./api.js";
 import { initComposer } from "./composer.js";
 import { models } from "./models.js";
+import { pictureMark, picturesLine } from "./picture.js";
 
 const log = $("log"), panel = $("panel"), jump = $("jump");
 const EMPTY_PANEL = `<h2>What the model sees</h2><div class="mut">Ask a question to load the context.</div>`;
@@ -93,7 +94,8 @@ function adopt(view) {
 }
 function applyStream(m, s) {
   m.content = s.acc; m.status = s.status;
-  m.meta = { ...m.meta, tool_calls: s.tools, warnings: s.warnings, ...(s.error ? { error: s.error } : {}), ...(s.model ? { model: s.model } : {}) };
+  m.meta = { ...m.meta, tool_calls: s.tools, warnings: s.warnings, ...(s.error ? { error: s.error } : {}), ...(s.model ? { model: s.model } : {}),
+    ...(s.pictures ? { context: { ...m.meta?.context, pictures: s.pictures } } : {}) };
 }
 
 // ---- following the bottom ---------------------------------------------------------
@@ -152,6 +154,7 @@ function drawPanel() {
     const pcache = done?.paper_cache || x.paper_cache;
     if (pcache) html += `<div class="mut" id="paper-state">${esc(paperStateLine(pcache))}</div>`;
     if (x.tables?.total) html += `<div class="mut" id="tables-state">${esc(tablesLine(x.tables))}</div>`;
+    if (x.pictures?.regions) html += `<div class="mut" id="pictures-state">${esc(picturesLine(x.pictures))}</div>`;
     html += `<h3>Files and text loaded, in order</h3><table class="f">`;
     for (const it of x.items) {
       const cls = it.status === "missing" || it.status === "error" ? "missing" : it.status === "dropped" ? "dropped" : it.status === "search-only" ? "so" : "";
@@ -238,7 +241,7 @@ function attNode(c, a) {
   if (a.type === "region") {
     return h("figure", { class: "rg" },
       a.image ? h("img", { src: `/api/chats/${enc(c.chat.id)}/images/${enc(a.image)}`, alt: `The selected region of page ${a.page}` }) : null,
-      h("figcaption", { text: `Region of page ${a.page}` }));
+      h("figcaption", { text: `Region of page ${a.page}` + (a.picture ? ` · ${pictureMark(a.picture, a.picture_why)}` : "") }));
   }
   return h("blockquote", { class: "qt" }, h("span", { class: "qmeta", text: `Page ${a.page}` + (a.block_id ? ` · block ${a.block_id}` : "") }), h("div", { class: "qbody", text: a.text }));
 }
@@ -278,6 +281,8 @@ function drawState(m) {
     if (w.kind === "history_trimmed") kids.push(h("div", { class: "msg note", text: `The model no longer sees the ${w.dropped_turns} oldest message(s): the context is full. Details are in the panel.` }));
     else if (w.kind === "notes_missing") kids.push(h("div", { class: "msg note", text: "Some notes files are MISSING or unreadable and were not loaded. See the panel." }));
   }
+  const pics = m.role === "assistant" ? m.meta?.context?.pictures : null;
+  if (pics?.regions && pics.sent < pics.regions) kids.push(h("div", { class: "msg note", text: picturesLine(pics) }));
   if (m.role === "assistant" && m.meta?.model?.label)
     kids.push(h("span", { class: "mmodel", title: "The model that wrote this answer", text: m.meta.model.label }));
   kids.push(...actions(m));
@@ -517,6 +522,7 @@ function route(s, ev) {
       return;
     case "context":
       Object.assign(ctxFor(ev.chat_id), { ctx: ev });
+      s.pictures = ev.pictures || null;
       if (here) drawPanel();
       if (ev.items.some((x) => x.status === "missing" || x.status === "error")) s.warnings.push({ kind: "notes_missing" });
       paint = true;

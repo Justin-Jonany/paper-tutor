@@ -170,6 +170,7 @@ details pre{white-space:pre-wrap;max-height:260px;overflow:auto;margin:6px 0 2px
 #q-chips{display:flex;flex-wrap:wrap;gap:4px;max-height:96px;overflow:auto;padding-bottom:4px}
 .qchip{display:inline-flex;align-items:center;gap:6px;max-width:100%;font-size:12px;border:1px solid var(--acc);border-radius:12px;padding:1px 4px 1px 8px;background:var(--card)}
 .qchip .qpg{color:var(--acc);white-space:nowrap}
+.qchip .qmark{color:var(--mut);white-space:nowrap}
 .qchip .qtx{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 .qchip .qthumb{height:28px;max-width:60px;object-fit:contain;border-radius:3px;border:1px solid var(--line);background:#fff}
 .qx{border:0;background:transparent;padding:0 5px;line-height:1.4;color:var(--mut)}

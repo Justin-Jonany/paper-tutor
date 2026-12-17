@@ -21,6 +21,8 @@ export const models = {
   },
   // The model that is loaded and ready, or null (also while another is loading).
   loaded() { return data?.loading ? null : data?.loaded ?? null; },
+  // Whether the loaded model reads pictures (a region's picture is sent to it): true, false, or null when not known yet.
+  readsPictures() { return data ? !!data.vision : null; },
   onChange(f) { listeners.push(f); },
   refresh,
 };

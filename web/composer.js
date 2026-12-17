@@ -1,6 +1,8 @@
 // The typing box: grows with its content up to a limit, can be dragged taller by its top edge,
 // Enter sends and Shift+Enter adds a line. Above it sit the quoted passages and regions the reader is about to send.
 import { $, clamp, h } from "./util.js";
+import { models } from "./models.js";
+import { pictureMark } from "./picture.js";
 
 const AUTO_MAX = 200;   // px the box grows to on its own; past that it scrolls
 const MIN_H = 44;
@@ -23,9 +25,10 @@ export function initComposer(send, onChange) {
     const x = h("button", { type: "button", class: "qx", "aria-label": "Remove this " + (a.type === "quote" ? "quote" : "region"),
       onclick: () => { atts.splice(i, 1); draw(); q.focus(); } }, "×");
     if (a.type === "region") {
-      return h("span", { class: "qchip region", title: `Region of page ${a.page}` },
+      const mark = pictureMark(models.readsPictures() ? "sent" : models.readsPictures() === false ? "text_only" : "");
+      return h("span", { class: "qchip region", title: `Region of page ${a.page}` + (mark ? ": " + mark : "") },
         a.thumb ? h("img", { class: "qthumb", src: a.thumb, alt: `The selected region of page ${a.page}` }) : null,
-        h("span", { class: "qpg", text: `Region, p. ${a.page}` }), x);
+        h("span", { class: "qpg", text: `Region, p. ${a.page}` }), mark ? h("span", { class: "qmark", text: mark }) : null, x);
     }
     return h("span", { class: "qchip quote", title: clip(a.text, 600) },
       h("span", { class: "qpg", text: `p. ${a.page}` + (a.block_id ? ` · ${a.block_id}` : "") }), h("span", { class: "qtx", text: clip(a.text, 90) }), x);
@@ -37,6 +40,7 @@ export function initComposer(send, onChange) {
     onChange?.();
   }
 
+  models.onChange(() => { if (atts.some((a) => a.type === "region")) draw(); });   // the mark follows the loaded model
   q.addEventListener("input", () => { fit(); onChange?.(); });
   q.addEventListener("keydown", (e) => {
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
