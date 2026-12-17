@@ -31,7 +31,7 @@ import pymupdf
 from pdfparse import ROW, cell_text, is_number, table_text   # the reading is written in the parser's own row shape
 
 DB_NAME = "tables.db"
-RULES_VERSION = 9          # bump when the box rules, the number check or decide's thresholds change
+RULES_VERSION = 10         # bump when the box rules, the number check or decide's thresholds change
 MARGIN = 4.0               # pt added around the parser's table box (the trial's v1)
 SHARED_OVERLAP = 0.8       # two crops on a page that overlap by more than this share of the smaller one are one picture
 MAX_UNION = 1.5            # ...and the union of a chain of them is at most this many times the largest crop (see _shared)
@@ -943,6 +943,22 @@ def _merge_continuations(rows, first=0):
 MAX_HEADER_ROWS = 4    # as the parser's own guess: a header is never taller than this
 
 
+def _repeated_groups(head):
+    """The column runs of a group header written with the group's name repeated over each column it spans (the same
+    non-empty value in neighbouring cells after the first), instead of left empty."""
+    runs = []
+    for row in head:
+        run = []
+        for c in range(1, len(row) + 1):
+            if run and c < len(row) and row[c] and row[c] == row[run[-1]]:
+                run.append(c)
+                continue
+            if len(run) > 1:
+                runs.append(run)
+            run = [c] if c < len(row) and row[c] else []
+    return runs
+
+
 def _below_separator(head, data, grouped):
     """How many rows at the top of `data` are really header rows. A markdown table has one header line above its
     separator, so a table with two header rows (groups of columns over their sub-columns) is written with the second
@@ -953,14 +969,20 @@ def _below_separator(head, data, grouped):
     a cell after the first is empty, a group spanning its columns or a title over the whole table) and does not name
     the label column yet: the column's name is written once, so a second label is a row's name, and the first data
     rows of a table of words (flags, yes and no) are not column names. A row with no label (a sub-header, a row of
-    units) is a header row as before."""
+    units) is a header row as before. A header that repeats a group's name over its columns (`_repeated_groups`) is
+    a group header too, and there a labelled row is a header row even though the header names the label column, when
+    its cells under every repeated group are all filled and differ from each other: sub-column names tell the columns
+    of a group apart, a row of yes and no does not."""
     first = next((i for i, r in enumerate(data) if any(is_number(c) for c in r[1:])), None)
     named = any(r[0] and any(r[1:]) for r in head)
+    runs = _repeated_groups(head)
     n = 0
     while (first is not None and n < first and len(head) + n < MAX_HEADER_ROWS and n < len(data) - 1
            and len({c for c in data[n] if c}) > 1):
         if data[n][0]:
-            if named or not grouped:
+            sub = runs and all(len({data[n][c] for c in run}) == len(run) and all(data[n][c] for c in run)
+                               for run in runs)
+            if not (sub or (grouped and not named)):
                 break
             named = True
         n += 1

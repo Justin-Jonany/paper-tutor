@@ -534,7 +534,7 @@ def test_underlined_and_emphasised_cells_keep_their_numbers():
     table = "| Item | v |\n|---|---|\n| a | <u>12.5</u> |\n| b | <b>7.25</b> <i>x</i>|\n| c | <sup>2</sup>9 |"
     rows, _ = T.parse_reading(reply(table))
     assert rows == [["Item", "v"], ["a", "12.5"], ["b", "7.25 x"], ["c", "29"]]
-    assert T.RULES_VERSION == 9
+    assert T.RULES_VERSION == 10
 
 
 # ---- the same number in another written form -------------------------------------------
@@ -870,6 +870,23 @@ def test_a_second_header_row_written_below_the_separator_is_still_header():
     # a table with no number at all has nothing to say where its header ends: it ends at the separator
     md = "| Model | Kind | Size |\n|---|---|---|\n| a | big | large |\n| | tiny | small |\n| | mid | medium |"
     assert text_of(md).split("\n")[0] == "- Model = a; Kind = big; Size = large"
+
+
+def test_a_group_name_repeated_over_its_columns_still_has_its_sub_columns_below_the_separator():
+    # the model repeats the group name instead of leaving cells empty, and writes the sub-column row with a label
+    md = ("| Name | G1 | G1 | G2 | G2 |\n|---|---|---|---|---|\n| Model | x | y | x | y |\n"
+          "| m1 | 1.5 | 2.5 | 3.5 | 4.5 |\n| m2 | 5.5 | 6.5 | 7.5 | 8.5 |")
+    assert text_of(md).split("\n") == ["- Name / Model = m1; G1 / x = 1.5; G1 / y = 2.5; G2 / x = 3.5; G2 / y = 4.5",
+                                      "- Name / Model = m2; G1 / x = 5.5; G1 / y = 6.5; G2 / x = 7.5; G2 / y = 8.5"]
+
+
+def test_text_only_data_rows_stay_data_under_a_plain_or_a_repeated_group_header():
+    md = "| Item | Kind | Size |\n|---|---|---|\n| a | big | large |\n| b | tiny | small |\n| c | 1.5 | 2.5 |"
+    assert text_of(md).split("\n")[0] == "- Item = a; Kind = big; Size = large"
+    # a row of words that does not tell the columns of a repeated group apart is a row of the table
+    md = ("| Name | G1 | G1 | G2 | G2 |\n|---|---|---|---|---|\n| A | yes | yes | no | no |\n"
+          "| m1 | 1.5 | 2.5 | 3.5 | 4.5 |")
+    assert text_of(md).split("\n")[0] == "- Name = A; G1 = yes; G1 = yes; G2 = no; G2 = no"
 
 
 def test_a_reading_without_a_usable_separator_is_written_as_the_parser_would():
