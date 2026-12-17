@@ -26,10 +26,10 @@ from pathlib import Path
 
 import pymupdf
 
-from pdfparse import table_text   # the reading is written in the parser's own row shape
+from pdfparse import ROW, table_text   # the reading is written in the parser's own row shape
 
 DB_NAME = "tables.db"
-RULES_VERSION = 2          # bump when the box rules, the number check or decide's thresholds change
+RULES_VERSION = 3          # bump when the box rules, the number check or decide's thresholds change
 MARGIN = 4.0               # pt added around the parser's table box (the trial's v1)
 # Trial: every crop was sent at 300 dpi; the largest table crop it read well was 3.9 Mpx (2.7k tokens of
 # context at most for one table), so a bigger crop is rendered at a lower dpi.
@@ -223,10 +223,20 @@ def table_jobs(pdf_path, blocks):
             box = [max(box[0], page.rect.x0), max(box[1], page.rect.y0), min(box[2], page.rect.x1), min(box[3], page.rect.y1)]
             if box[2] <= box[0] or box[3] <= box[1]:
                 continue
-            inside = [w[4] for w in words if box[0] <= (w[0] + w[2]) / 2 <= box[2] and box[1] <= (w[1] + w[3]) / 2 <= box[3]]
-            jobs.append({"block": b["id"], "page": b["page"], "box": [round(v, 2) for v in box], "words": inside,
+            ins = [w for w in words if box[0] <= (w[0] + w[2]) / 2 <= box[2] and box[1] <= (w[1] + w[3]) / 2 <= box[3]]
+            turn = _text_dir(page, pymupdf.Rect(*box) & page.rect) if ins else (1, 0)
+            jobs.append({"block": b["id"], "page": b["page"], "box": [round(v, 2) for v in box], "words": [w[4] for w in ins],
+                         "spans": [_upright(w[:4], turn) for w in ins],
                          "text": "" if fallback else b.get("text") or "", "fallback": fallback, "hash": block_hash(b)})
     return jobs
+
+
+def _upright(r, direction):
+    """A word's box [x0, y0, x1, y1] turned like the picture is (see render), so that the table's rows run left to
+    right whichever way the page is set: the column check only ever looks at x."""
+    x0, y0, x1, y1 = r
+    box = {(0, -1): (-y1, x0, -y0, x1), (0, 1): (y0, -x1, y1, -x0), (-1, 0): (-x1, -y1, -x0, -y0)}.get(tuple(direction), (x0, y0, x1, y1))
+    return [round(v, 1) for v in box]
 
 
 # ---- the picture -------------------------------------------------------------
@@ -370,6 +380,114 @@ def check_numbers(rows, words):
             "layer": sum(layer.values())}
 
 
+# ---- the column check --------------------------------------------------------
+# A reading can have every number right and still put some under the wrong column name: a value the PDF prints
+# across two columns written into the first of them, or four numbers from four columns written into one cell.
+# The words of the text layer have positions, so each number of the reading is matched to its word (the reading is
+# in row order, so is the layer) and the columns of the reading are compared with where the numbers really sit.
+MIN_SHIFTED = 2     # cells out of place before the reading is rejected: one can be a word matched to its twin
+MIN_COLUMN = 3      # cells a reading column needs to count as a reference for where its numbers sit
+MAX_ALIGN = 4_000_000   # reading numbers times layer numbers; a bigger table is not checked (no evidence, not a rejection)
+_LETTER = re.compile(r"[^\W\d_]")
+
+
+def _layer_numbers(words, spans):
+    """[(number, span)] for every number of the layer in reading order: the lines top to bottom (words whose centres
+    are within half a text height share a line), each line left to right."""
+    heights = sorted(s[3] - s[1] for s in spans)
+    half = heights[len(heights) // 2] / 2
+    lines = []
+    for i in sorted(range(len(spans)), key=lambda i: spans[i][1] + spans[i][3]):
+        y = (spans[i][1] + spans[i][3]) / 2
+        if lines and abs(y - lines[-1][0]) <= half:
+            lines[-1][1].append(i)
+        else:
+            lines.append((y, [i]))
+    return [(n, spans[i]) for _, line in lines for i in sorted(line, key=lambda i: spans[i][0]) for n in numbers(words[i])]
+
+
+def _align(read, layer):
+    """{index in read: index in layer} for the longest run of equal numbers the two share in the same order."""
+    n, m = len(read), len(layer)
+    if n * m > MAX_ALIGN:
+        return {}
+    best = [[0] * (m + 1) for _ in range(n + 1)]
+    for i in range(n - 1, -1, -1):
+        for j in range(m - 1, -1, -1):
+            best[i][j] = best[i + 1][j + 1] + 1 if read[i] == layer[j] else max(best[i + 1][j], best[i][j + 1])
+    out, i, j = {}, 0, 0
+    while i < n and j < m:
+        if read[i] == layer[j]:
+            out[i] = j
+            i, j = i + 1, j + 1
+        elif best[i + 1][j] >= best[i][j + 1]:
+            i += 1
+        else:
+            j += 1
+    return out
+
+
+def _median(v):
+    v = sorted(v)
+    return (v[(len(v) - 1) // 2] + v[len(v) // 2]) / 2
+
+
+def check_columns(rows, words, spans):
+    """The cells (row, column) of the reading whose numbers sit where the PDF keeps another column's numbers.
+    Only cells of plain values count (no letters in them: a header's words say nothing about where its numbers are).
+    Each column of the reading gets a typical place, the median of its cells' left and right edges; then
+    - a cell is out of place when its centre is no nearer to its own typical centre than to another column's, and it
+      does not overlap its own typical place at all (a value printed across two columns, put in one of them);
+    - a cell with several numbers is out of place when one of them sits over another column's typical place (the
+      numbers of one cell must not come from separate columns; a value with its error or interval does not, it
+      sits in its own column's place in every row).
+    The gap between columns is the tolerance, nothing is set per table. [] when the layer has no positions."""
+    if not words or len(spans) != len(words):
+        return []
+    layer = _layer_numbers(words, spans)
+    read, where = [], []
+    for ri, row in enumerate(rows):
+        for ci, cell in enumerate(row):
+            if not _LETTER.search(MARKUP.sub(" ", cell)):
+                for num in numbers(cell):
+                    read.append(num)
+                    where.append((ri, ci))
+    cells = {}
+    for i, j in _align(read, [n for n, _ in layer]).items():
+        cells.setdefault(where[i], []).append(layer[j][1])
+    column = {}
+    for (ri, ci), sp in cells.items():
+        column.setdefault(ci, []).append((min(s[0] for s in sp), max(s[2] for s in sp)))
+    typical = {ci: (_median(a for a, _ in v), _median(b for _, b in v)) for ci, v in column.items() if len(v) >= MIN_COLUMN}
+    out = []
+    for (ri, ci), sp in cells.items():
+        if ci not in typical:
+            continue
+        left, right = min(s[0] for s in sp), max(s[2] for s in sp)
+        own = typical[ci]
+        others = {cj: t for cj, t in typical.items() if cj != ci}
+        if others:
+            dist = lambda t: abs((left + right - t[0] - t[1]) / 2)   # noqa: E731
+            if min(map(dist, others.values())) <= dist(own) and min(right, own[1]) - max(left, own[0]) <= 0:
+                out.append((ri, ci))
+                continue
+        if len(sp) > 1 and any(min(s[2], t[1]) - max(s[0], t[0]) > 0.5 * (s[2] - s[0]) for s in sp for t in others.values()):
+            out.append((ri, ci))
+    return sorted(out)
+
+
+def unnamed_values(text):
+    """How many values of a block text (the parser's row shape) are written without a column name: a value under
+    a header that spans columns, or after a header row that was taken for data, shows up bare after the first cell."""
+    n = 0
+    for line in text.split("\n"):
+        line = re.sub(r"^" + re.escape(ROW) + r"(\[[^\]]*\] )?", "", line)
+        for piece in line.split("; ")[1:]:
+            if " = " not in piece and re.search(r"\d", piece) and not re.search(r"[^\W\d_]{2}", MARKUP.sub(" ", piece)):
+                n += 1
+    return n
+
+
 # ---- the decision ------------------------------------------------------------
 def to_block_text(rows):
     """The reading as the parser writes a table block: '- Col = value; Col = value' lines, a lone value
@@ -385,9 +503,9 @@ def _norm(text):
 def decide(parser_block, rows, check, rejected=None):
     """-> {"status", "text", "reason", "unverified", "missing"}; the text is what the table block keeps.
     rows/check are None when the reading was rejected (`rejected` = its reason).
-    kept: parser text stays. replaced: reading used, every number in it is in the text layer and it loses
+    kept: parser text stays. replaced: reading used, every number in it is in the text layer, it loses
     at most MAX_LOST of the layer's numbers (trial: right readings lost none; a cut crop lost its last
-    row's numbers, which this catches). same: they agree line for line. unchecked: no text layer, reading
+    row's numbers, which this catches) and its values are under the right names (shifted_columns). same: they agree line for line. unchecked: no text layer, reading
     used and flagged."""
     old = (parser_block or {}).get("text") or ""
     out = {"status": "kept", "text": old, "reason": rejected, "unverified": [], "missing": []}
@@ -410,6 +528,11 @@ def decide(parser_block, rows, check, rejected=None):
         return out
     if _norm(new) == _norm(old):
         return {**out, "status": "same", "reason": None}
+    # Values under the wrong names: the columns of the reading are not the PDF's (check_columns), or the text it
+    # makes has lost the names the parser's text gave every value.
+    if len(check.get("shifted") or ()) >= MIN_SHIFTED or (old.strip() and unnamed_values(new) and not unnamed_values(old)):
+        out["reason"] = "shifted_columns"
+        return out
     return {**out, "status": "replaced", "text": new, "reason": None}
 
 
@@ -421,6 +544,8 @@ def read_one(job, png, post):
     seconds = round(time.monotonic() - t, 1)
     rows, rejected = parse_reading(reply)
     check = check_numbers(rows, job["words"]) if rows else None
+    if check and check["checked"]:
+        check["shifted"] = check_columns(rows, job["words"], job.get("spans") or [])
     d = decide({"text": job["text"]}, rows, check, rejected)
     return {**d, "block": job["block"], "raw": reading_text(reply)[:MAX_RAW], "fallback": job["fallback"], "seconds": seconds}
 

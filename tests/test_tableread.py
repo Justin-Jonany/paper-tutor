@@ -399,7 +399,7 @@ def test_underlined_and_emphasised_cells_keep_their_numbers():
     table = "| Item | v |\n|---|---|\n| a | <u>12.5</u> |\n| b | <b>7.25</b> <i>x</i>|\n| c | <sup>2</sup>9 |"
     rows, _ = T.parse_reading(reply(table))
     assert rows == [["Item", "v"], ["a", "12.5"], ["b", "7.25 x"], ["c", "29"]]
-    assert T.RULES_VERSION == 2
+    assert T.RULES_VERSION == 3
 
 
 # ---- the decision --------------------------------------------------------------
@@ -505,6 +505,165 @@ def test_with_the_real_parser_the_whole_chain_agrees(tmp_path):
     assert rec["status"] == "same" and rec["block"] == jobs[0]["block"] and not rec["fallback"]
     rec = T.read_one(jobs[0], png, lambda body: reply(GOOD.replace("12.5", "12.6")))
     assert rec["status"] == "kept" and rec["unverified"] == ["12.6"] and rec["text"] == jobs[0]["text"]
+
+
+# ---- the column check -------------------------------------------------------------
+COLS = [100, 200, 300]    # where the three value columns of the synthetic layer are centred
+
+
+def grid(placed):
+    """words and spans of a layer: placed[r] is a list of (text, centre x) for row r, rows 12 points apart."""
+    words, spans = [], []
+    for r, row in enumerate(placed):
+        for text, cx in row:
+            words.append(text)
+            spans.append([cx - 9, 12 * r, cx + 9, 12 * r + 8])
+    return words, spans
+
+
+def plain(r):
+    return [(f"{r + 1}.1", COLS[0]), (f"{r + 1}.2", COLS[1]), (f"{r + 1}.3", COLS[2])]
+
+
+def reading(table):
+    return [["row"] + list(row) for row in table]
+
+
+def values(r):
+    return [f"{r + 1}.1", f"{r + 1}.2", f"{r + 1}.3"]
+
+
+def test_a_reading_whose_columns_are_the_pdfs_has_no_cell_out_of_place():
+    words, spans = grid([plain(r) for r in range(6)])
+    assert T.check_columns(reading(values(r) for r in range(6)), words, spans) == []
+
+
+def test_values_printed_across_two_columns_and_put_in_the_first_one_are_out_of_place():
+    # two rows have one value centred between two columns: the reading puts them in the left one of each pair
+    placed = [plain(r) for r in range(4)] + [[("5.1", 150), ("5.2", 250)], [("6.1", 150), ("6.2", 250)]]
+    table = [values(r) for r in range(4)] + [["5.1", "5.2", ""], ["6.1", "6.2", ""]]
+    words, spans = grid(placed)
+    assert T.check_columns(reading(table), words, spans) == [(4, 1), (4, 2), (5, 1), (5, 2)]
+
+
+def test_a_cell_that_holds_numbers_from_separate_columns_is_out_of_place():
+    placed = [plain(r) for r in range(5)]
+    table = [values(r) for r in range(5)]
+    for r in (3, 4):   # the second and third number of the row were written into the first cell
+        table[r] = [f"{r + 1}.1 {r + 1}.2 {r + 1}.3", "", ""]
+    words, spans = grid(placed)
+    assert T.check_columns(reading(table), words, spans) == [(3, 1), (4, 1)]
+
+
+def test_one_cell_out_of_place_is_not_enough_to_reject_a_reading():
+    placed = [plain(r) for r in range(5)]
+    table = [values(r) for r in range(5)]
+    table[4] = ["5.1 5.2 5.3", "", ""]
+    words, spans = grid(placed)
+    assert T.check_columns(reading(table), words, spans) == [(4, 1)]
+    assert T.MIN_SHIFTED == 2
+    rec = T.read_one({"block": "b1", "page": 1, "box": [0, 0, 1, 1], "words": words, "spans": spans, "text": "- old", "fallback": False},
+                     b"png", lambda b: reply(md(table)))
+    assert rec["status"] == "replaced"
+
+
+def md(table, head=("row", "a", "b", "c")):
+    return "\n".join(["| " + " | ".join(head) + " |", "|" + "---|" * len(head)] + ["| " + " | ".join(["row"] + list(r)) + " |" for r in table])
+
+
+def test_a_value_with_its_error_in_every_row_is_not_out_of_place():
+    placed = [[(f"{r + 1}.1", COLS[0]), (f"{r + 1}.2", 190), (f"0.{r + 1}", 214), (f"{r + 1}.3", COLS[2])] for r in range(6)]
+    table = [[f"{r + 1}.1", f"{r + 1}.2 +- 0.{r + 1}", f"{r + 1}.3"] for r in range(6)]
+    words, spans = grid(placed)
+    assert T.check_columns(reading(table), words, spans) == []
+
+
+def test_a_wider_cell_in_the_last_rows_over_free_space_is_not_out_of_place():
+    # a value with an interval in the last two rows reaches left of its column where no other column is
+    placed = [[(f"{r + 1}.1", COLS[0]), (f"{r + 1}.2", COLS[1])] for r in range(5)]
+    placed += [[("6.1", COLS[0]), ("6.2", 163), ("6.3", 190), ("6.4", 217)], [("7.1", COLS[0]), ("7.2", 163), ("7.3", 190), ("7.4", 217)]]
+    table = [[f"{r + 1}.1", f"{r + 1}.2"] for r in range(5)] + [["6.1", "6.2 6.3 6.4"], ["7.1", "7.2 7.3 7.4"]]
+    words, spans = grid(placed)
+    assert T.check_columns(reading(table), words, spans) == []
+
+
+def test_a_column_of_fewer_than_three_cells_is_no_reference():
+    words, spans = grid([plain(0), plain(1)])
+    assert T.check_columns(reading([values(0), values(1)]), words, spans) == []
+
+
+def test_words_in_a_cell_make_it_no_cell_of_plain_values():
+    placed = [[("k", 150), ("2020", 150)]] + [plain(r) for r in range(5)]
+    table = [["k = 2020", "", ""]] + [values(r) for r in range(5)]
+    words, spans = grid(placed)
+    assert T.check_columns([["row"] + r for r in table], words, spans) == []   # centred over two columns, put in the first
+
+
+def test_a_single_number_over_two_columns_is_one_cell_and_does_not_reject_the_reading():
+    placed = [[("2020", 150)]] + [plain(r) for r in range(5)]
+    table = [["2020", "", ""]] + [values(r) for r in range(5)]
+    words, spans = grid(placed)
+    assert len(T.check_columns([["row"] + r for r in table], words, spans)) < T.MIN_SHIFTED
+
+
+def test_no_positions_means_no_evidence():
+    assert T.check_columns(reading([["1.1", "1.2", "1.3"]] * 4), ["1.1", "1.2", "1.3"], []) == []
+    assert T.check_columns(reading([["1.1", "1.2", "1.3"]] * 4), [], []) == []
+
+
+def test_a_reading_with_values_under_the_wrong_names_is_kept_with_its_own_reason():
+    placed = [plain(r) for r in range(4)] + [[("5.1", 150), ("5.2", 250)], [("6.1", 150), ("6.2", 250)]]
+    table = [values(r) for r in range(4)] + [["5.1", "5.2", ""], ["6.1", "6.2", ""]]
+    words, spans = grid(placed)
+    job = {"block": "b1", "page": 1, "box": [0, 0, 1, 1], "words": words, "spans": spans, "text": "- old", "fallback": False}
+    rec = T.read_one(job, b"png", lambda b: reply(md(table)))
+    assert (rec["status"], rec["reason"], rec["text"]) == ("kept", "shifted_columns", "- old")
+    ok = [values(r) for r in range(4)] + [["5.1", "", "5.2"], ["6.1", "", "6.2"]]
+    rec = T.read_one({**job, "spans": grid([plain(r) for r in range(6)])[1], "words": grid([plain(r) for r in range(6)])[0]}, b"png",
+                     lambda b: reply(md([values(r) for r in range(6)])))
+    assert rec["status"] == "replaced"
+
+
+SPLIT = [["Name", "Set", "", ""], ["", "95% CI", "B", "C"], ["r1", "1.5", "2.5", "3.5"], ["r2", "1.6", "2.6", "3.6"]]   # the second header row reads as data
+NAMED = [["Name", "Set", "", ""], ["", "A", "B", "C"], ["r1", "1.5", "2.5", "3.5"], ["r2", "1.6", "2.6", "3.6"]]
+
+
+def test_unnamed_values_counts_the_values_written_without_a_column_name():
+    assert T.unnamed_values(T.to_block_text(NAMED)) == 0
+    assert T.unnamed_values(T.to_block_text(SPLIT)) == 4   # Set = 1.5; 2.5; 3.5, twice
+    assert T.unnamed_values("- [Group 2] Name = r1; Set = 1.5; 7") == 1
+    assert T.unnamed_values("- 12; 14; x = 1") == 1   # the first cell is the row's key, whatever it is
+
+
+def test_a_reading_that_loses_the_names_the_parser_gave_every_value_is_kept():
+    old = T.to_block_text(NAMED)
+    check = {"checked": True, "unverified": [], "missing": [], "layer": 6, "shifted": []}
+    d = T.decide({"text": old}, SPLIT, check)
+    assert (d["status"], d["reason"], d["text"]) == ("kept", "shifted_columns", old)
+    # the parser's text has the same flaw: the reading is no worse
+    assert T.decide({"text": T.to_block_text(SPLIT)[:-1] + "7"}, SPLIT, check)["status"] == "replaced"
+    # no parser text at all (a caption with no table block): the reading is all there is
+    assert T.decide({"text": ""}, SPLIT, check)["status"] == "replaced"
+
+
+def test_a_page_set_sideways_is_checked_along_the_rows_of_the_table(tmp_path):
+    # the table's text runs upward: its columns are bands of y on the page, and the rows run left to right in
+    # reading order, so x of the upright frame is -y
+    assert T._upright([10, 100, 20, 110], (0, -1)) == [-110, 10, -100, 20]
+    assert T._upright([10, 100, 20, 110], (0, 1)) == [100, -20, 110, -10]
+    assert T._upright([10, 100, 20, 110], (-1, 0)) == [-20, -110, -10, -100]
+    assert T._upright([10, 100, 20, 110], (1, 0)) == [10, 100, 20, 110]
+    doc = pymupdf.open()
+    page = doc.new_page(width=W, height=H)
+    for k, word in enumerate(["alpha", "beta", "gamma"]):   # one line of three words, set upward: first word lowest
+        page.insert_text((200, 400 - 60 * k), word, fontsize=10, rotate=90)
+    path = tmp_path / "up.pdf"
+    doc.save(path)
+    block = {"id": "b1", "type": "table", "page": 1, "bbox": [190, 180, 215, 410], "text": "- x"}
+    [job] = T.table_jobs(path, [block])
+    assert job["words"] == ["alpha", "beta", "gamma"]
+    xs = [s[0] for s in job["spans"]]
+    assert xs == sorted(xs) and xs[0] < xs[1] < xs[2]
 
 
 # ---- read_one -------------------------------------------------------------------

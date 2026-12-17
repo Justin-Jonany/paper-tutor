@@ -352,6 +352,17 @@ def test_a_stream_that_ends_before_the_reading_is_complete_is_a_failure_to_try_a
     assert seen and seen[0]["stream"] is True and rig.records("p") == {}
 
 
+def test_a_reading_that_puts_values_under_the_wrong_names_is_kept_and_the_state_says_so(rig, engine):
+    rig.paper("p", 1)
+    # the second header row is numbers only, so the table text writes the values bare under one group name
+    engine.tables = [TableReply(text=markdown([["", "1", "2"]] + rows_of(0), head=["Item", "Groups", ""]))]
+    rig.start()
+    assert wait_for(lambda: rig.marked("p"), LONG)
+    [r] = rig.records("p").values()
+    assert (r["status"], r["reason"]) == ("kept", "shifted_columns") and "Groups" not in table_text(rig, "p")
+    assert rig.state("p")["kept_why"] == ["values sat under the wrong column names"]
+
+
 def test_a_reading_the_checks_reject_is_a_kept_record_not_a_failure(rig, engine):
     rig.paper("p", 1)
     engine.tables = [TableReply(text=markdown(rows_of(0)), finish="length")]

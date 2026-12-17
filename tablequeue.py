@@ -46,7 +46,8 @@ HTTP_TIMEOUT = 600    # seconds the engine may stay silent: a table took up to 1
 # What a kept table's reason says, in words a reader of the context panel understands.
 KEPT_WHY = {"unverified_numbers": "a number did not match the PDF", "lost_numbers": "numbers were missing from the reading",
             "length": "the reading ran too long", "degenerate": "the reading ran on with empty or repeated rows", "empty": "the reading was empty", "not_a_table": "the reading was not a table",
-            "ragged": "the reading was not a clean table", "reader_failed": "the reader failed",
+            "ragged": "the reading was not a clean table", "shifted_columns": "values sat under the wrong column names",
+            "reader_failed": "the reader failed",
             "render_failed": "the picture could not be made", "too_large": "the table was too large to read",
             "unknown": "no reason was kept"}
 
@@ -304,6 +305,7 @@ class TableQueue:
         ok = (isinstance(jobs, list) and all(
             isinstance(j, dict) and isinstance(j.get("block"), str) and isinstance(j.get("page"), int)
             and isinstance(j.get("box"), list) and len(j["box"]) == 4 and isinstance(j.get("words"), list)
+            and isinstance(j.get("spans"), list) and len(j["spans"]) == len(j["words"])
             and isinstance(j.get("text"), str) and isinstance(j.get("fallback"), bool) and isinstance(j.get("hash"), str)
             for j in jobs))
         if not ok:
