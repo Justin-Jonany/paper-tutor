@@ -302,3 +302,53 @@ def test_deleting_a_paper_does_not_create_the_cache_file(tapi):
     assert not path.exists() and tapi.app.TABLEQ is None
     assert req(tapi, "DELETE", f"/api/papers/{TP}")[0] == 200
     assert not path.exists()
+
+
+class WorkerInTheWindow:
+    """A queue stand-in whose worker takes the question lock just after yield_now() returns, and lets go of it shortly
+    after (the real worker does so at once): the window a refusal used to slip through."""
+    def __init__(self, gate, times=1):
+        self.gate, self.left = gate, times
+        self.calls = 0
+
+    def yield_now(self, timeout=0):
+        self.calls += 1
+        if self.left:
+            self.left -= 1
+            assert self.gate.acquire(blocking=False)
+            threading.Timer(0.2, self.gate.release).start()
+
+    def note_activity(self):
+        pass
+
+    def discard(self, pid):
+        pass
+
+    def paper_state(self, pid):
+        return None
+
+    def stop(self):
+        pass
+
+
+def test_a_delete_in_the_window_after_yielding_is_tried_again_not_refused(tapi, monkeypatch):
+    monkeypatch.setattr(tapi.app, "TABLEQ", WorkerInTheWindow(tapi.app.busy))
+    assert req(tapi, "DELETE", f"/api/papers/{TP}")[0] == 200
+    assert tapi.app.TABLEQ.calls >= 2 and not (tapi.dir / "library" / TP).exists()
+
+
+def test_a_switch_in_the_window_after_yielding_is_tried_again_not_refused(tapi, monkeypatch):
+    monkeypatch.setattr(tapi.app, "TABLEQ", WorkerInTheWindow(tapi.app.busy))
+    s, d, _ = req(tapi, "POST", "/api/models/select", {"id": "27b"})
+    assert s == 202 and d["started"] is True, (s, d)
+    wait_loaded(tapi.models, "27b")
+
+
+def test_with_no_queue_a_held_lock_is_still_refused_at_once(tapi):
+    assert tapi.app.TABLEQ is None and tapi.app.busy.acquire(blocking=False)
+    try:
+        assert req(tapi, "DELETE", f"/api/papers/{TP}")[0] == 409
+        s, d, _ = req(tapi, "POST", "/api/models/select", {"id": "27b"})
+        assert s == 409 and d["code"] == "busy"
+    finally:
+        tapi.app.busy.release()

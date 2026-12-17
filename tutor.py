@@ -279,11 +279,28 @@ def discard_tables(pid):
         print(f"[tutor] could not delete the table readings of {pid}: {e}", file=sys.stderr, flush=True)
 
 
+YIELD_TRIES = 21     # a refused lock is tried again this many times, 50 ms apart (about 1 s), while a table queue runs
+
+
 def yield_tables():
     """Before a question, a switch or a delete takes the question lock: the table queue lets go of it (at once, the
     table in flight is cut off and read again later)."""
     if TABLEQ is not None:
         TABLEQ.yield_now()
+
+
+def take_busy():
+    """Make the table queue let go, then take the question lock without waiting. The queue's worker may take the lock
+    again in the instant after it let go (it checks, takes, and only then sees the activity and lets go), so with a
+    queue running a refusal is tried again for about a second before it is believed."""
+    for _ in range(YIELD_TRIES):
+        yield_tables()
+        if busy.acquire(blocking=False):
+            return True
+        if TABLEQ is None:
+            break
+        time.sleep(0.05)
+    return False
 
 
 def tables_done():
@@ -1581,8 +1598,7 @@ class Handler(BaseHTTPRequestHandler):
         pid = urllib.parse.unquote(m[1])
         # The question lock is held from the check to the delete: an answer that began in between would otherwise be
         # refused inside delete_paper after the paper had already left the library, leaving its chats behind.
-        yield_tables()   # a table being read is not an answer: it gives way
-        if not busy.acquire(blocking=False):
+        if not take_busy():
             return self._send(409, {"error": "an answer is being written; wait for it to end or stop it first"})
         try:
             # A paper's chats and highlights go with it. Refused first if chats are down or one is being written,
@@ -1650,11 +1666,15 @@ class Handler(BaseHTTPRequestHandler):
             mid = None
         if not isinstance(mid, str) or not mid:
             return self._send(400, {"error": 'expected {"id": "<model id>"}'})
-        yield_tables()   # a table being read must not make the switch look like an answer in progress
-        try:
-            started = MODELS.select(mid)
-        except engine.Refused as e:
-            return self._send(e.status, {"error": str(e), "code": e.code})
+        for tries in range(YIELD_TRIES):   # as take_busy: the queue's worker may hold the lock for an instant
+            yield_tables()   # a table being read must not make the switch look like an answer in progress
+            try:
+                started = MODELS.select(mid)
+                break
+            except engine.Refused as e:
+                if e.code != "busy" or TABLEQ is None or tries == YIELD_TRIES - 1:
+                    return self._send(e.status, {"error": str(e), "code": e.code})
+            time.sleep(0.05)
         self._send(202 if started else 200, {"id": mid, "started": started, **MODELS.describe()})
 
     def _post_arxiv(self):
