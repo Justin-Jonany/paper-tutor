@@ -321,6 +321,45 @@ def test_a_table_that_is_a_picture_is_unchecked():
     assert c == {"checked": False, "unverified": [], "missing": [], "layer": 0}
 
 
+def decided(table, layer):
+    rows, _ = T.parse_reading(reply(table))
+    return T.decide({"text": "old"}, rows, T.check_numbers(rows, layer))
+
+
+DOTS = "| Model | A | B |\n|---|---|---|\n| m1 | .52 | -.07 |\n| m2 | .61 | .48 |\n| m3 | .33 | .90 |"
+DOT_LAYER = "Model A B m1 .52 -.07 m2 .61 .48 m3 .33 .90".split()
+
+
+def test_a_reading_that_copies_a_value_from_another_cell_is_not_trusted():
+    layer = "Model A B m1 12.5 7.25 m2 3.5 9.75 m3 4.5 6.25".split()
+    table = "| Model | A | B |\n|---|---|---|\n| m1 | 12.5 | 7.25 |\n| m2 | 12.5 | 9.75 |\n| m3 | 4.5 | 6.25 |"
+    d = decided(table, layer)    # 12.5 is printed once and read twice
+    assert d["status"] == "kept" and d["reason"] == "unverified_numbers" and d["unverified"] == ["12.5"]
+
+
+def test_leading_dot_numbers_are_checked_and_written_either_way():
+    assert T.numbers(".5 -.5 0.5") == ["0.5", "-0.5", "0.5"]
+    assert decided(DOTS, DOT_LAYER)["status"] == "replaced"
+    assert decided(DOTS.replace(".48", ".49"), DOT_LAYER)["reason"] == "unverified_numbers"
+    assert decided(DOTS.replace("-.07", ".07"), DOT_LAYER)["reason"] == "unverified_numbers"
+    assert decided(DOTS.replace("| .52 |", "| 0.52 |"), DOT_LAYER)["status"] == "replaced"   # a zero in front is not a new number
+
+
+def test_scientific_notation_is_checked():
+    layer = "Run lr a 3.5e-4 b 1e-3".split()
+    table = "| Run | lr |\n|---|---|\n| a | 3.5e-4 |\n| b | 1e-3 |"
+    assert decided(table, layer)["status"] == "replaced"
+    assert decided(table.replace("e-4", "e-5"), layer)["reason"] == "unverified_numbers"
+    assert T.numbers("3.5×10 3.5·10") == ["3.5", "10", "3.5", "10"]
+
+
+def test_underlined_and_emphasised_cells_keep_their_numbers():
+    table = "| Item | v |\n|---|---|\n| a | <u>12.5</u> |\n| b | <b>7.25</b> <i>x</i>|\n| c | <sup>2</sup>9 |"
+    rows, _ = T.parse_reading(reply(table))
+    assert rows == [["Item", "v"], ["a", "12.5"], ["b", "7.25 x"], ["c", "29"]]
+    assert T.RULES_VERSION == 2
+
+
 # ---- the decision --------------------------------------------------------------
 GOOD_ROWS = T.parse_reading(reply(GOOD))[0]
 GOOD_TEXT = T.to_block_text(GOOD_ROWS)

@@ -28,7 +28,7 @@ import pymupdf
 from pdfparse import table_text   # the reading is written in the parser's own row shape
 
 DB_NAME = "tables.db"
-RULES_VERSION = 1          # bump when the box rules, the number check or decide's thresholds change
+RULES_VERSION = 2          # bump when the box rules, the number check or decide's thresholds change
 MARGIN = 4.0               # pt added around the parser's table box (the trial's v1)
 # Trial: every crop was sent at 300 dpi; the largest table crop it read well was 3.9 Mpx (2.7k tokens of
 # context at most for one table), so a bigger crop is rendered at a lower dpi.
@@ -249,6 +249,7 @@ def request_body(png, n_words=None):
             "temperature": 0, "max_tokens": cap, "stream": False}
 
 
+TAGS = re.compile(r"</?(?:u|b|i|sub|sup)>", re.I)   # emphasis a reader puts on a cell; the content stays
 _SEP = re.compile(r"^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$")
 
 
@@ -280,7 +281,7 @@ def parse_reading(reply):
         line = line.strip()
         if not line.startswith("|") or _SEP.match(line):
             continue
-        cells = [re.sub(r"\s+", " ", c.replace("**", "").replace("<br>", " ")).strip() for c in line.strip("|").split("|")]
+        cells = [re.sub(r"\s+", " ", TAGS.sub("", c.replace("**", "").replace("<br>", " "))).strip() for c in line.strip("|").split("|")]
         rows.append(cells)
     if len(rows) < 2 or max(len(r) for r in rows) < 2:
         return None, "not_a_table"
@@ -292,7 +293,7 @@ def parse_reading(reply):
 
 
 # ---- the number check --------------------------------------------------------
-NUMBER = re.compile(r"^[+\-]?\d+(?:[.,]\d+)*%?$")
+NUMBER = re.compile(r"^[+\-]?(?:\d+(?:[.,]\d+)*|\.\d+)(?:[eE][+\-]?\d+)?%?$")
 MARKUP = re.compile(r"\\[a-zA-Z]+|[${}^_]")
 THOUSANDS = re.compile(r"^([+\-]?\d{1,3})((?:,\d{3})+)(\.\d+)?$")
 
@@ -303,7 +304,7 @@ def numbers(text):
     parentheses around a number, footnote marks and the plus-minus sign, a range written 'a-b' (both
     ends are numbers). Anything else, a digit more or less, is a different number."""
     t = MARKUP.sub(" ", text.replace("\\%", "%")).translate(str.maketrans({"−": "-", "–": "-"}))
-    t = re.sub(r"[\[\]();†‡*∗⋆§¶±↑↓→←]", " ", t)
+    t = re.sub(r"[\[\]();†‡*∗⋆§¶±↑↓→←×·]", " ", t)
     t = re.sub(r"(?<=\d)-(?=\d)", " ", t)       # "10.1-14.8" is two numbers
     t = re.sub(r",(?=[+\-])", " ", t)
     out = []
@@ -312,21 +313,22 @@ def numbers(text):
         if NUMBER.match(w):
             w = w.rstrip("%")
             m = THOUSANDS.match(w)
-            out.append(m.group(1) + m.group(2).replace(",", "") + (m.group(3) or "") if m else w)
+            w = m.group(1) + m.group(2).replace(",", "") + (m.group(3) or "") if m else w
+            out.append(re.sub(r"^([+\-]?)\.", r"\g<1>0.", w))   # ".5" and "0.5" print the same number
     return out
 
 
 def check_numbers(rows, words):
     """Compare the reading's numbers with the crop's text layer.
     {"checked": False} when the crop has no text layer (a table that is a picture); else
-    {"checked": True, "unverified": numbers of the reading found nowhere in the layer,
+    {"checked": True, "unverified": numbers of the reading found more often than the layer prints them,
      "missing": numbers of the layer (as often as printed) the reading does not have, "layer": count}."""
     if not words:
         return {"checked": False, "unverified": [], "missing": [], "layer": 0}
     layer = Counter(numbers(" ".join(words)))
     read = Counter(n for r in rows for c in r for n in numbers(c))
     return {"checked": True,
-            "unverified": sorted(n for n in read if n not in layer),
+            "unverified": sorted((read - layer).elements()),
             "missing": sorted((layer - read).elements()),
             "layer": sum(layer.values())}
 
