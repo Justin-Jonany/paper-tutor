@@ -369,6 +369,19 @@ def test_a_reading_that_puts_values_under_the_wrong_names_is_kept_and_the_state_
     assert rig.state("p")["kept_why"] == ["values sat under the wrong column names"]
 
 
+def test_a_reading_that_lost_header_words_is_kept_and_the_state_says_so(rig, engine, monkeypatch):
+    rig.paper("p", 1)
+    # the header check itself is tested on real geometry in test_tableread
+    monkeypatch.setattr(T, "lost_header", lambda rows, words, spans: ["group"])
+    engine.tables = [TableReply(text=markdown(rows_of(0), head=["Item", "Set 1", "Set 2"]))]
+    rig.start()
+    assert wait_for(lambda: rig.marked("p"), LONG)
+    [r] = rig.records("p").values()
+    assert (r["status"], r["reason"]) == ("kept", "lost_header") and "Item A" in table_text(rig, "p")
+    s = counted(rig.state("p"))
+    assert s["kept"] == 1 and s["kept_why"] == ["words of the table's header were missing from the reading"]
+
+
 def test_a_reading_the_checks_reject_is_a_kept_record_not_a_failure(rig, engine):
     rig.paper("p", 1)
     engine.tables = [TableReply(text=markdown(rows_of(0)), finish="length")]

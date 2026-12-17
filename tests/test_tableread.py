@@ -1038,6 +1038,84 @@ def test_a_reading_is_not_rejected_for_writing_values_without_the_names_the_pars
     assert not hasattr(T, "unnamed_values")
 
 
+# ---- the header check ---------------------------------------------------------------
+def head_layer(header, nrows=4):
+    """words and spans of a layer: `header` is a list of lines of (text, centre x), then nrows rows of three numbers with
+    a label word, 12 points apart; column centres COLS, labels at 40."""
+    placed = list(header) + [[(f"r{r}", 40)] + plain(r) for r in range(nrows)]
+    return grid(placed)
+
+
+def md_head(head, nrows=4, second=None):
+    lines = ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
+    if second:
+        lines.append("| " + " | ".join(second) + " |")
+    return "\n".join(lines + ["| " + " | ".join([f"r{r}"] + values(r)) + " |" for r in range(nrows)])
+
+
+def lost(header, markdown, nrows=4, **kw):
+    words, spans = head_layer(header, nrows)
+    return T.lost_header(T.parse_reading(reply(markdown))[0], words, spans, **kw)
+
+
+GROUPED = [[("Seen", 150), ("Unseen", 250)], [("Model", 40), ("Score", 100), ("Score", 200), ("Score", 300)]]
+
+
+def test_a_reading_that_leaves_out_the_group_names_has_lost_header_words():
+    dropped = md_head(["Model", "Score", "Score", "Score"])
+    assert lost(GROUPED, dropped) == ["seen", "unseen"]
+    assert lost(GROUPED, md_head(["Model", "Score", "Seen Score", "Unseen Score"])) == []
+    assert lost(GROUPED, md_head(["", "Seen", "", "Unseen"], second=["Model", "Score", "Score", "Score"])) == []   # a header row of its own
+
+
+def test_a_dropped_group_name_makes_a_reading_kept_with_its_own_reason_and_the_switch_turns_it_off(monkeypatch):
+    words, spans = head_layer(GROUPED)
+    job = {"block": "b1", "page": 1, "box": [0, 0, 1, 1], "words": words, "spans": spans, "text": "- old", "fallback": False}
+    rec = T.read_one(job, b"png", lambda b: reply(md_head(["Model", "Score", "Score", "Score"])))
+    assert (rec["status"], rec["reason"], rec["text"]) == ("kept", "lost_header", "- old")
+    rec = T.read_one(job, b"png", lambda b: reply(md_head(["Model", "Seen Score", "Unseen Score", "Score"])))
+    assert rec["status"] == "replaced"
+    monkeypatch.setattr(T, "CHECK_LOST_HEADER", False)
+    rec = T.read_one(job, b"png", lambda b: reply(md_head(["Model", "Score", "Score", "Score"])))
+    assert (rec["status"], rec["reason"]) == ("replaced", None)
+
+
+def test_a_word_of_the_header_is_looked_for_in_the_rows_above_the_first_data_row_only():
+    # the group names written as the first cells of the data rows (every value then sits one column off) are not header words
+    md = "| Model | Score | Score | Score |\n|---|---|---|---|\n| Seen | r0 | 0.1 | 0.2 |"
+    assert lost(GROUPED, md_head(["Model", "Score", "Score", "Score"])) == ["seen", "unseen"]
+    stray = md_head(["Model", "Score", "Score", "Score"]).replace("| r0 |", "| Seen Unseen r0 |")
+    assert lost(GROUPED, stray) == ["seen", "unseen"] and lost(GROUPED, stray, anywhere=True) == []
+
+
+def test_what_the_check_allows_for():
+    header = [[("Model", 40), ("Performance", 150), ("ﬁnal", 250), ("Éèêë", 300), ("of", 340), ("N", 360)]]
+    ok = md_head(["Model", "Performance", "final", "x"])
+    assert lost(header, ok) == []                                                         # a ligature, words under three letters, a garbled word
+    assert lost(header, md_head(["Model", "Performanse", "final", "x"])) == []          # a character different in a word of eight letters
+    assert lost(header, md_head(["Model", "Performanxe", "final", "x"])) == []
+    assert lost(header, md_head(["Model", "Perfoxmanxe", "final", "x"])) == []          # two, in a word of eleven
+    assert lost(header, md_head(["Model", "Perfxxmanxe", "final", "x"])) == ["performance"]   # three
+    assert lost([[("Model", 40), ("Acc", 150), ("Seen", 250)]], md_head(["Model", "Ace", "Seem", "x"])) == ["acc"]   # three letters: no slack; four: one
+
+
+def test_a_word_hyphenated_at_the_end_of_a_line_is_the_joined_word():
+    header = [[("Model", 40), ("Perfor-", 150)], [("mance", 150), ("Score", 250)]]
+    assert lost(header, md_head(["Model", "Performance", "Score", "x"])) == []
+    assert lost(header, md_head(["Model", "Score", "x", "y"])) == ["performance"]
+    assert lost([[("Model", 40), ("Perfor-", 150)]], md_head(["Model", "Performance", "x", "y"])) == []   # no continuation: its start is looked for
+    assert lost([[("Model", 40), ("Perfor-", 150)]], md_head(["Model", "Score", "x", "y"])) == ["perfor"]
+
+
+def test_no_evidence_is_no_lost_header():
+    words, spans = head_layer(GROUPED)
+    rows = T.parse_reading(reply(md_head(["Model", "Score", "Score", "Score"])))[0]
+    assert T.lost_header(rows, words, []) == [] and T.lost_header(rows, [], []) == []
+    other = T.parse_reading(reply("| Model | A | B | C |\n|---|---|---|---|\n| r | 91.5 | 92.5 | 93.5 |\n| r | 94.5 | 95.5 | 96.5 |"))[0]   # no number of it is in the layer
+    assert T.lost_header(other, words, spans) == []
+    assert T.lost_header([["a", "b"], ["c", "d"]], ["Seen", "Unseen"], [[0, 0, 5, 5], [6, 0, 9, 5]]) == []
+
+
 def test_a_page_set_sideways_is_checked_along_the_rows_of_the_table(tmp_path):
     # the table's text runs upward: its columns are bands of y on the page, and the rows run left to right in
     # reading order, so x of the upright frame is -y

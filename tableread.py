@@ -21,6 +21,7 @@ import sqlite3
 import sys
 import threading
 import time
+import unicodedata
 from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
@@ -788,6 +789,94 @@ def check_columns(rows, words, spans, work=None):
     return sorted(c for c in off if not _could_be_in_place(cells[c], *c, al, read, where, layer, typical, trusted, work))
 
 
+# ---- the header check --------------------------------------------------------
+# A reading can have every number right and still drop the words above them: two column groups with the same
+# sub-column names come out with two columns of one name when the group names are left out, where the parser kept
+# the group in the name. The text layer has the words of the header area (above the first row the reading's first
+# data row is matched to, by the numbers: `_matched`); a word of three letters or more of that area that the
+# reading's rows above that row do not have is a lost header word. Both sides are written in one plain form: NFKC (a
+# ligature is its letters), lower case, split at everything that is not a letter or digit, a word hyphenated at the
+# end of a line joined with its continuation. Allowed for, and no more: a word the layer garbled (more than half of
+# its letters not ASCII) and a word the reading has with a character or two different (HEADER_EDITS). Switched off by
+# CHECK_LOST_HEADER.
+CHECK_LOST_HEADER = True
+HEADER_MIN_LETTERS = 3
+HEADER_EDITS = ((8, 2), (4, 1))    # a word of at least this many letters may differ by this many characters
+HYPHENS = "-\u2010\u2011\u00ad"
+
+
+def _pieces(text):
+    return re.findall(r"[^\W_]+", unicodedata.normalize("NFKC", text).casefold())
+
+
+def _differ(a, b, limit):
+    """Whether a and b are within `limit` single-character edits (insert, delete, change) of each other."""
+    if abs(len(a) - len(b)) > limit:
+        return False
+    row = list(range(len(b) + 1))
+    for i, x in enumerate(a, 1):
+        new = [i]
+        for j, y in enumerate(b, 1):
+            new.append(min(row[j] + 1, new[j - 1] + 1, row[j - 1] + (x != y)))
+        row = new
+    return row[-1] <= limit
+
+
+def _present(piece, tokens, stem=False):
+    if piece in tokens or (stem and any(t.startswith(piece) for t in tokens)):
+        return True
+    limit = next((n for size, n in HEADER_EDITS if len(piece) >= size), 0)
+    return bool(limit) and any(_differ(piece, t, limit) for t in tokens)
+
+
+def _header_units(words, spans, area):
+    """The words of the header area as text, a word hyphenated at the end of a line joined with the word of the next
+    line under it; [(text, stem)] where stem says no continuation was found (only its start can be looked for)."""
+    used, out = set(), []
+    for k in sorted(area, key=lambda k: (spans[k][1], spans[k][0])):
+        if k in used:
+            continue
+        text = words[k].strip()
+        if text[-1:] in HYPHENS and len(text) > 1:
+            h = spans[k][3] - spans[k][1]
+            below = [c for c in area if c not in used and c != k and 0.5 * h < (spans[c][1] + spans[c][3]) / 2 - (spans[k][1] + spans[k][3]) / 2 < 2 * h
+                     and spans[c][0] < spans[k][2] and spans[c][2] > spans[k][0]]
+            if below:
+                nxt = min(below, key=lambda c: spans[c][1])
+                used.add(nxt)
+                out.append((text[:-1] + words[nxt].strip(), False))
+            else:
+                out.append((text[:-1], True))
+        else:
+            out.append((text, False))
+    return out
+
+
+def lost_header(rows, words, spans, anywhere=False):
+    """The header-area words of the layer (see above) that the reading lacks: [] when it has them all, and when there is
+    no evidence (no positions, or no number of the reading's data rows found in the layer to say where the header ends).
+    The reading's words are those of the rows above the first matched data row, or of every row with `anywhere`."""
+    if not words or len(spans) != len(words):
+        return []
+    read, where, layer, al = _matched(rows, words, spans)
+    head = getattr(rows, "head", None) or 1
+    first = [i for i in al if where[i][0] >= head]
+    if not first:
+        return []
+    row = min(where[i][0] for i in first)
+    top = min(layer[al[i]][1][1] for i in first if where[i][0] == row)
+    area = [k for k in range(len(words)) if (spans[k][1] + spans[k][3]) / 2 < top]
+    tokens = {p for r in (rows if anywhere else rows[:row]) for c in r for p in _pieces(c)}
+    missing = []
+    for text, stem in _header_units(words, spans, area):
+        for piece in _pieces(text):
+            letters = [c for c in piece if c.isalpha()]
+            if (len(letters) >= HEADER_MIN_LETTERS and sum(c.isascii() for c in letters) * 2 >= len(letters)
+                    and not _present(piece, tokens, stem)):
+                missing.append(piece)
+    return sorted(set(missing))
+
+
 # ---- the decision ------------------------------------------------------------
 # A cell that wraps over several lines is sometimes written by the model as a row of its own under the row it belongs
 # to. Such a continuation row has no label (its first cell is empty), only a few cells (at most CONTINUATION_SHARE of
@@ -919,6 +1008,9 @@ def decide(parser_block, rows, check, rejected=None):
     if len(check.get("shifted") or ()) >= MIN_SHIFTED:
         out["reason"] = "shifted_columns"
         return out
+    if CHECK_LOST_HEADER and check.get("lost_header"):   # words of the header area that the reading left out (lost_header)
+        out["reason"] = "lost_header"
+        return out
     return {**out, "status": "replaced", "text": new, "reason": None}
 
 
@@ -946,6 +1038,8 @@ def read_one(job, png, post):
     check = check_numbers(rows, job["words"]) if rows else None
     if check and check["checked"]:
         check["shifted"] = check_columns(rows, job["words"], job.get("spans") or [])
+        if CHECK_LOST_HEADER:
+            check["lost_header"] = lost_header(rows, job["words"], job.get("spans") or [])
     d = decide({"text": job["text"]}, rows, check, rejected)
     return {**d, "block": job["block"], "raw": reading_text(reply)[:MAX_RAW], "fallback": job["fallback"], "seconds": seconds}
 
