@@ -16,8 +16,8 @@ pytestmark = pytest.mark.e2e
 TP = "tp-1"
 
 
-def start_with_tables(start_tutor, tmp_path, n, *extra, **kw):
-    make_table_paper(tmp_path / "library", TP, n, tmp_path / "work")
+def start_with_tables(start_tutor, tmp_path, n, *extra, twins=(), **kw):
+    make_table_paper(tmp_path / "library", TP, n, tmp_path / "work", twins=twins)
     return start_tutor("--table-reader", "on", "--table-idle", "0.1", *extra, data=tmp_path, **kw)
 
 
@@ -88,4 +88,19 @@ def test_the_panel_says_what_was_done_to_the_tables_once_all_are_read(page, star
     ask(page, "What is in the tables?")
     page.click("#tab-ctx")
     expect(page.locator("#tables-state")).to_have_text("Tables: 2 read from pictures (1 corrected, 1 already right)")
+    assert [w for w in watched if "/pdf" not in w] == []
+
+
+def test_a_table_that_shares_a_picture_is_counted_and_never_called_unconfirmed(page, start_tutor, tmp_path, engine, watched):
+    fixed = rows_of(0)
+    fixed[0][0] = "Item Q"
+    engine.tables = [TableReply(text=markdown(fixed)), TableReply(text=markdown(rows_of(1)))]   # two pictures for three blocks
+    t = start_with_tables(start_tutor, tmp_path, 2, twins=(0,))
+    page.goto(t.base)
+    expect(page.locator(".paper[aria-current]")).to_have_count(1)
+    expect(page.locator(".paper .open")).to_have_attribute("title", "3 tables read")
+    expect(page.locator(".paper .pnote")).to_have_count(0)
+    ask(page, "What is in the tables?")
+    page.click("#tab-ctx")
+    expect(page.locator("#tables-state")).to_have_text("Tables: 3 read from pictures (1 corrected, 1 already right, 1 shown with the table above)")
     assert [w for w in watched if "/pdf" not in w] == []

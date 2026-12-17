@@ -41,14 +41,23 @@ def make_pdf(path, n_tables, base=0):
     return Path(path)
 
 
-def make_table_paper(library_root, pid, n_tables, tmp, base=0, **meta):
+TWIN_TEXT = "- Item = Item X; Group 1 = 99.5"
+
+
+def make_table_paper(library_root, pid, n_tables, tmp, base=0, twins=(), **meta):
     """Package `pid` under library_root with n_tables tables (numbered from `base`, so two papers can differ);
-    returns (blocks.json dict, [table block ids])."""
+    returns (blocks.json dict, [table block ids]). `twins`: positions of tables the parser "split in two": a second
+    table block with the same box follows the table's block (its id is the table's id with a "t" in front), so both
+    crops are one picture."""
     tmp = Path(tmp)
     tmp.mkdir(parents=True, exist_ok=True)
     pdf = make_pdf(tmp / f"{pid}.pdf", n_tables, base)
     data = parse_pdf(pdf, tmp / f"{pid}-pkg", pid)
     tables = [b["id"] for b in data["blocks"] if b["type"] == "table"]
     assert len(tables) == n_tables, (len(tables), n_tables)
+    for k in twins:
+        at = next(i for i, b in enumerate(data["blocks"]) if b["id"] == tables[k])
+        first = data["blocks"][at]
+        data["blocks"].insert(at + 1, {**first, "id": "t" + first["id"], "text": TWIN_TEXT, "label": None, "caption": None})
     make_package(library_root, pid, json.loads(json.dumps(data)), pdf=pdf.read_bytes(), **meta)
     return data, tables

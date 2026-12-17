@@ -16,7 +16,7 @@ import tableread as T
 import tablequeue
 from fake_engine import TableReply
 from standin import wait_for
-from tablepaper import HEAD, make_table_paper, markdown, rows_of
+from tablepaper import HEAD, TWIN_TEXT, make_table_paper, markdown, rows_of
 
 CRASH = [sys.executable, "-c", "import sys; sys.stderr.write('boom\\n'); sys.exit(3)"]
 HANG = [sys.executable, "-c", "import time; time.sleep(600)"]
@@ -148,7 +148,7 @@ def test_only_counts_and_words_are_in_the_state_never_table_text(rig, engine):
     rig.start()
     assert wait_for(lambda: rig.marked("p"), LONG)
     s = rig.state("p")
-    assert set(s) == {"state", "done", "total", "why", "replaced", "same", "kept", "unchecked", "kept_why"}
+    assert set(s) == {"state", "done", "total", "why", "replaced", "same", "kept", "unchecked", "merged", "kept_why"}
     assert s["kept"] == 1 and s["kept_why"] == ["a number did not match the PDF"]
     assert "Item" not in repr(s)
     assert "Item A" in table_text(rig, "p")   # a kept table changes nothing
@@ -376,6 +376,89 @@ def test_a_reading_the_checks_reject_is_a_kept_record_not_a_failure(rig, engine)
     assert wait_for(lambda: rig.marked("p"), LONG)
     [r] = rig.records("p").values()
     assert (r["status"], r["reason"]) == ("kept", "length")
+
+
+# ---- j. two table blocks, one picture ----------------------------------------------------------------
+def counted(s):
+    """The counts of a paper's state must add up to its total, whatever the statuses."""
+    assert s["replaced"] + s["same"] + s["kept"] + s["unchecked"] + s["merged"] == s["done"], s
+    return s
+
+
+def test_two_blocks_that_share_a_picture_are_read_once_and_the_second_points_at_the_first(rig, engine):
+    _, tables = rig.paper("p", 2, twins=(0,))
+    twin = "t" + tables[0]
+    corrected = rows_of(0)
+    corrected[0][0] = "Item Q"   # another row name, same numbers: replaced
+    engine.tables = [TableReply(text=markdown(corrected)), right(1)]
+    rig.start()
+    assert wait_for(lambda: rig.marked("p"), LONG), rig.state("p")
+    assert len(engine.chat_requests()) == 2                        # three blocks, two pictures
+    recs = rig.records("p")
+    assert recs[tables[0]]["status"] == "replaced" and recs[twin]["status"] == "merged" and recs[twin]["reason"] == "shared_picture"
+    s = counted(rig.state("p"))
+    assert (s["state"], s["done"], s["total"], s["replaced"], s["same"], s["merged"]) == ("done", 3, 3, 1, 1, 1)
+    t = table_text(rig, "p")
+    assert t.count("Item Q") == 1 and t.count(T.SHARED_ROWS) == 1 and TWIN_TEXT not in t
+
+
+def test_when_the_shared_reading_is_refused_both_blocks_keep_the_parsers_text(rig, engine):
+    _, tables = rig.paper("p", 1, twins=(0,))
+    engine.tables = [wrong(0)]
+    rig.start()
+    assert wait_for(lambda: rig.marked("p"), LONG), rig.state("p")
+    assert len(engine.chat_requests()) == 1
+    recs = rig.records("p")
+    assert [(r["status"], r["reason"]) for r in recs.values()] == [("kept", "unverified_numbers")] * 2
+    s = counted(rig.state("p"))
+    assert (s["kept"], s["merged"], s["total"], s["kept_why"]) == (2, 0, 2, ["a number did not match the PDF"])
+    t = table_text(rig, "p")
+    assert "Item A" in t and TWIN_TEXT[2:] in t and T.SHARED_ROWS not in t
+
+
+def test_a_shared_table_waits_for_its_first_and_is_finished_without_the_engine_after_a_restart(rig, engine):
+    _, tables = rig.paper("p", 1, twins=(0,))
+    twin = "t" + tables[0]
+    job = next(j for j in T.table_jobs(rig.lib.pdf_path("p"), json.loads(rig.lib.blocks_path("p").read_text())) if j["block"] == tables[0])
+    # the app stopped between the two records: the first one is stored, the second is not
+    rig.store.put("p", rig.version, {**T.read_one(job, b"", lambda body: {"choices": [{"finish_reason": "stop", "message": {"content": markdown(rows_of(0))}}]}),
+                                       "jobhash": job["hash"]})
+    assert list(rig.records("p")) == [tables[0]]
+    rig.start()
+    assert wait_for(lambda: rig.marked("p"), LONG), rig.state("p")
+    assert engine.chat_requests() == [] and rig.records("p")[twin]["status"] == "merged"
+    assert counted(rig.state("p"))["total"] == 2
+
+
+def test_a_shared_table_is_stored_again_when_its_first_is_read_again(rig, engine):
+    _, tables = rig.paper("p", 1, twins=(0,))
+    twin = "t" + tables[0]
+    engine.tables = [right(0)]
+    rig.start()
+    assert wait_for(lambda: rig.marked("p"), LONG)
+    assert rig.records("p")[twin]["status"] == "merged"
+    # a re-read that is refused turns the shared block's pointer back into the parser's text
+    rig.queue.stop()
+    job = next(j for j in rig.queue._plans["p"]["jobs"] if j["block"] == tables[0])
+    rig.store.put("p", rig.version, {**T.decide({"text": job["text"]}, None, None, "ragged"), "block": tables[0], "raw": "", "fallback": False,
+                                       "seconds": 0, "jobhash": job["hash"]})
+    rig.start()
+    assert wait_for(lambda: rig.records("p")[twin]["status"] == "kept", LONG), rig.records("p")[twin]
+    assert rig.records("p")[twin]["text"] == TWIN_TEXT and rig.records("p")[twin]["reason"] == "ragged"
+
+
+def test_deleting_a_paper_with_a_shared_table_removes_both_records_and_adding_it_again_reads_it_again(rig, engine):
+    rig.paper("p", 1, twins=(0,))
+    engine.tables = [right(0), right(0)]
+    rig.start()
+    assert wait_for(lambda: rig.marked("p"), LONG)
+    assert len(rig.records("p")) == 2
+    rig.lib.remove("p")
+    rig.queue.discard("p")
+    assert rig.store.get("p", rig.version) == {}
+    rig.paper("p", 1, twins=(0,))
+    assert wait_for(lambda: rig.marked("p"), LONG), rig.state("p")
+    assert len(engine.chat_requests()) == 2 and len(rig.records("p")) == 2 and counted(rig.state("p"))["merged"] == 1
 
 
 # ---- k. deleting a paper ----------------------------------------------------------------------------

@@ -77,7 +77,7 @@ def test_the_papers_list_has_a_tables_object_with_counts_and_no_text(tapi):
     assert wait_for(lambda: tables_of(tapi)["state"] == "done", LONG), tables_of(tapi)
     t = tables_of(tapi)
     assert (t["done"], t["total"], t["same"], t["replaced"], t["kept"], t["unchecked"]) == (1, 1, 1, 0, 0, 0)
-    assert set(t) == {"state", "done", "total", "why", "replaced", "same", "kept", "unchecked", "kept_why"}
+    assert set(t) == {"state", "done", "total", "why", "replaced", "same", "kept", "unchecked", "merged", "kept_why"}
     assert "Item" not in json.dumps(ok(tapi, "GET", "/api/papers"))
 
 

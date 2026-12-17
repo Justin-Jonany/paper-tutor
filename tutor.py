@@ -314,13 +314,13 @@ def tables_info(pid):
     if TABLEQ is not None:
         return TABLEQ.paper_state(pid)
     return {"state": "off", "why": TABLE_OFF, "done": None, "total": None, "replaced": None, "same": None,
-            "kept": None, "unchecked": None, "kept_why": []}
+            "kept": None, "unchecked": None, "merged": None, "kept_why": []}
 
 
 def tables_context(pid):
     """What the context panel says about the open paper's tables (None when it has none, or nothing reads them)."""
     s = TABLEQ.paper_state(pid) if TABLEQ is not None else None
-    return {k: s[k] for k in ("state", "done", "total", "replaced", "same", "kept", "unchecked", "kept_why")} if s and s.get("total") else None
+    return {k: s[k] for k in ("state", "done", "total", "replaced", "same", "kept", "unchecked", "merged", "kept_why")} if s and s.get("total") else None
 
 
 # ---- saved processed papers (papercache.py) ---------------------------------

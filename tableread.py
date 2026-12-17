@@ -30,8 +30,9 @@ import pymupdf
 from pdfparse import ROW, cell_text, table_text   # the reading is written in the parser's own row shape
 
 DB_NAME = "tables.db"
-RULES_VERSION = 6          # bump when the box rules, the number check or decide's thresholds change
+RULES_VERSION = 7          # bump when the box rules, the number check or decide's thresholds change
 MARGIN = 4.0               # pt added around the parser's table box (the trial's v1)
+SHARED_OVERLAP = 0.8       # two crops on a page that overlap by more than this share of the smaller one are one picture
 # Trial: every crop was sent at 300 dpi; the largest table crop it read well was 3.9 Mpx (2.7k tokens of
 # context at most for one table), so a bigger crop is rendered at a lower dpi.
 DPI = 300
@@ -65,7 +66,7 @@ PROMPT = ("Transcribe the table in this image to a markdown pipe table. Output o
 ID_RX = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")    # as library.ID_RX
 BLOCK_RX = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$")  # as chats.BLOCK_RX
 VERSION_RX = re.compile(r"^[0-9a-f]{16}$")
-STATUSES = ("same", "replaced", "kept", "unchecked")
+STATUSES = ("same", "replaced", "kept", "unchecked", "merged")
 REJECTIONS = ("length", "degenerate", "empty", "not_a_table", "ragged")
 
 
@@ -184,7 +185,8 @@ def table_jobs(pdf_path, blocks):
     """One job per table block, plus a fallback job for each "Table N" caption the parser left without a
     table block. `blocks` is blocks.json's dict (or just its block list). A job:
     {block, page, box, words (text-layer words inside the box), text (the parser's rows), fallback, hash
-    (block_hash of the block the job was made for)}."""
+    (block_hash of the block the job was made for), shares (the block id of the earlier job whose picture this one
+    shares, None for a job that is read; the box of that earlier job covers both)}."""
     blocks = blocks["blocks"] if isinstance(blocks, dict) else blocks
     by_id = {b["id"]: b for b in blocks}
     taken, capof = set(), {}
@@ -200,7 +202,7 @@ def table_jobs(pdf_path, blocks):
             taken.add(cap)
             capof[b["id"]] = by_id[cap]
     above = _convention(blocks, by_id) > 0
-    jobs, cache = [], {}
+    jobs, cache, planned = [], {}, []
     with pymupdf.open(str(pdf_path)) as doc:
         for b in blocks:
             fallback = False
@@ -223,17 +225,48 @@ def table_jobs(pdf_path, blocks):
             page = doc[b["page"] - 1]
             if b["page"] not in cache:
                 cache[b["page"]] = page_words(page)
-            words = cache[b["page"]]
-            box = _snap(words, box)
-            box = [max(box[0], page.rect.x0), max(box[1], page.rect.y0), min(box[2], page.rect.x1), min(box[3], page.rect.y1)]
-            if box[2] <= box[0] or box[3] <= box[1]:
-                continue
+            box = _fit(page, cache[b["page"]], box)
+            if box:
+                planned.append((b, fallback, box))
+        # The parser sometimes splits one printed table into two table blocks whose crops cover the same area: the
+        # picture is read once, for the first of them, and the others share it (their jobs say so in `shares`).
+        shares = _shared([(b["page"], box) for b, _, box in planned])
+        for k in set(shares.values()):
+            page = doc[planned[k][0]["page"] - 1]
+            both = [planned[k][2]] + [planned[i][2] for i, r in shares.items() if r == k]
+            planned[k] = (*planned[k][:2], _fit(page, cache[planned[k][0]["page"]], [min(v[0] for v in both), min(v[1] for v in both),
+                                                                                   max(v[2] for v in both), max(v[3] for v in both)]))
+        for i, (b, fallback, box) in enumerate(planned):
+            page, words = doc[b["page"] - 1], cache[b["page"]]
             ins = [w for w in words if box[0] <= (w[0] + w[2]) / 2 <= box[2] and box[1] <= (w[1] + w[3]) / 2 <= box[3]]
             turn = _text_dir(page, pymupdf.Rect(*box) & page.rect) if ins else (1, 0)
             jobs.append({"block": b["id"], "page": b["page"], "box": [round(v, 2) for v in box], "words": [w[4] for w in ins],
                          "spans": [_upright(w[:4], turn) for w in ins],
-                         "text": "" if fallback else b.get("text") or "", "fallback": fallback, "hash": block_hash(b)})
+                         "text": "" if fallback else b.get("text") or "", "fallback": fallback, "hash": block_hash(b),
+                         "shares": planned[shares[i]][0]["id"] if i in shares else None})
     return jobs
+
+
+def _fit(page, words, box):
+    """The box grown to whole words and cut to the page; None when nothing is left of it."""
+    box = _snap(words, box)
+    box = [max(box[0], page.rect.x0), max(box[1], page.rect.y0), min(box[2], page.rect.x1), min(box[3], page.rect.y1)]
+    return None if box[2] <= box[0] or box[3] <= box[1] else box
+
+
+def _shared(boxes):
+    """{index: index of the picture it shares} for [(page, box)]: a box that overlaps an earlier one that shares with no
+    other (a "first") on the same page by more than SHARED_OVERLAP of the smaller of the two is a second look at it."""
+    firsts, out = [], {}
+    for i, (page, box) in enumerate(boxes):
+        for k in firsts:
+            small = min(_area(box), _area(boxes[k][1]))
+            if boxes[k][0] == page and small > 0 and _area(_inter(box, boxes[k][1])) > SHARED_OVERLAP * small:
+                out[i] = k
+                break
+        else:
+            firsts.append(i)
+    return out
 
 
 def _upright(r, direction):
@@ -862,6 +895,20 @@ def decide(parser_block, rows, check, rejected=None):
     return {**out, "status": "replaced", "text": new, "reason": None}
 
 
+SHARED_ROWS = "(the rows of this table are in the table above)"
+
+
+def shared_record(job, root):
+    """The record of a table block that shares its picture with an earlier one (job["shares"]), made from the record of
+    that earlier block, which holds the reading of the whole picture. When that reading is in the paper's text
+    (replaced, same or unchecked) the rows are there once and this block says so: status `merged`, a one-line pointer
+    for its text. Otherwise the reading was not accepted, and this block keeps the parser's text as the other one does."""
+    base = {"block": job["block"], "raw": "", "fallback": job["fallback"], "seconds": 0, "unverified": [], "missing": []}
+    if root["status"] in ("replaced", "same", "unchecked"):
+        return {**base, "status": "merged", "text": SHARED_ROWS, "reason": "shared_picture"}
+    return {**base, "status": "kept", "text": job["text"], "reason": root["reason"]}
+
+
 def read_one(job, png, post):
     """One table: ask, parse, check, decide. post(body) -> reply json; its exceptions propagate (the queue
     decides about retries) and nothing is recorded. Returns the record the Store keeps."""
@@ -908,7 +955,31 @@ def _v2(db):
     db.execute("ALTER TABLE readings ADD COLUMN jobhash TEXT NOT NULL DEFAULT ''")
 
 
-MIGRATIONS = [_v1, _v2]
+def _v3(db):
+    # a new status, `merged` (a table block that shares its picture with an earlier one): the CHECK has to change, so the table is rebuilt
+    cols = "paper, block, version, status, text, raw, reason, unverified, missing, fallback, seconds, created, jobhash"
+    db.execute("""CREATE TABLE readings_new (
+        paper TEXT NOT NULL,
+        block TEXT NOT NULL,
+        version TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('same', 'replaced', 'kept', 'unchecked', 'merged')),
+        text TEXT NOT NULL,
+        raw TEXT NOT NULL,
+        reason TEXT,
+        unverified TEXT NOT NULL DEFAULT '[]',
+        missing TEXT NOT NULL DEFAULT '[]',
+        fallback INTEGER NOT NULL DEFAULT 0,
+        seconds REAL NOT NULL DEFAULT 0,
+        created TEXT NOT NULL,
+        jobhash TEXT NOT NULL DEFAULT '',
+        PRIMARY KEY (paper, block, version)
+    )""")
+    db.execute(f"INSERT INTO readings_new ({cols}) SELECT {cols} FROM readings")
+    db.execute("DROP TABLE readings")
+    db.execute("ALTER TABLE readings_new RENAME TO readings")
+
+
+MIGRATIONS = [_v1, _v2, _v3]
 
 
 def _ids(pid, blocks=(), version=None):

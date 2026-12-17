@@ -187,6 +187,53 @@ def test_sideways_text_is_turned_upright(tmp_path, spin):
     assert sb["words"] and set(sb["words"]) >= {"Item", "12.5"}
 
 
+def test_two_table_blocks_over_one_picture_share_it(pdf):
+    blocks = paper_blocks(pdf)
+    whole = blocks[2]["bbox"]
+    low = [whole[0], whole[1] + 0.5 * (whole[3] - whole[1]), whole[2], whole[3]]   # the lower half: all of it inside the whole
+    blocks.insert(3, block(5, "table", low, "- Item = Item C; Group 1 = -3.1"))
+    jobs = {j["block"]: j for j in T.table_jobs(pdf, blocks)}
+    assert jobs["b3"]["shares"] is None and jobs["b5"]["shares"] == "b3"
+    assert set(jobs["b3"]["words"]) >= {"Group", "12.5", "40.0"}            # the first one's picture holds the whole table
+
+
+def test_the_picture_of_the_first_covers_both_crops(pdf):
+    blocks = paper_blocks(pdf)
+    whole = blocks[2]["bbox"]
+    # the second box reaches 10 points further down: it overlaps the first by 85% of the smaller one
+    blocks.insert(3, block(5, "table", [whole[0], whole[1] + 4, whole[2], whole[3] + 10], "- x"))
+    jobs = {j["block"]: j for j in T.table_jobs(pdf, blocks)}
+    assert jobs["b5"]["shares"] == "b3"
+    assert jobs["b3"]["box"][3] >= whole[3] + 10 + T.MARGIN - 1e-6 or jobs["b3"]["box"][3] >= jobs["b5"]["box"][3] - 1e-6
+
+
+def test_crops_that_overlap_less_than_the_threshold_or_lie_on_other_pages_are_two_pictures(pdf):
+    blocks = paper_blocks(pdf)
+    whole = blocks[2]["bbox"]
+    h = whole[3] - whole[1]
+    top = [whole[0], whole[1], whole[2], whole[1] + 0.55 * h]
+    bottom = [whole[0], whole[1] + 0.45 * h, whole[2], whole[3]]     # the two halves overlap by 10% of the table
+    jobs = T.table_jobs(pdf, [blocks[0], blocks[1], dict(blocks[2], bbox=top, id="b3"), block(5, "table", bottom, "- x"), blocks[3]])
+    assert [j["shares"] for j in jobs] == [None, None]
+    other_page = block(5, "table", whole, "- x", page=2)
+    with pymupdf.open() as doc:
+        doc.insert_pdf(pymupdf.open(pdf))
+        doc.insert_pdf(pymupdf.open(pdf))
+        two = pdf.with_name("two.pdf")
+        doc.save(two)
+    assert [j["shares"] for j in T.table_jobs(two, blocks + [other_page])] == [None, None]
+
+
+def test_a_shared_table_records_follow_the_reading_of_the_first():
+    job = {"block": "b5", "text": "- parser", "fallback": False}
+    for status in ("replaced", "same", "unchecked"):
+        rec = T.shared_record(job, {"status": status, "reason": None, "text": "x"})
+        assert (rec["status"], rec["text"], rec["reason"]) == ("merged", T.SHARED_ROWS, "shared_picture")
+    rec = T.shared_record(job, {"status": "kept", "reason": "lost_numbers", "text": "- other"})
+    assert (rec["status"], rec["text"], rec["reason"]) == ("kept", "- parser", "lost_numbers")
+    assert "merged" in T.STATUSES
+
+
 def test_a_caption_with_no_table_block_gets_a_fallback_job(tmp_path):
     pdf = make_pdf(tmp_path / "f.pdf")
     blocks = [b for b in paper_blocks(pdf) if b["type"] != "table"]
@@ -418,7 +465,7 @@ def test_underlined_and_emphasised_cells_keep_their_numbers():
     table = "| Item | v |\n|---|---|\n| a | <u>12.5</u> |\n| b | <b>7.25</b> <i>x</i>|\n| c | <sup>2</sup>9 |"
     rows, _ = T.parse_reading(reply(table))
     assert rows == [["Item", "v"], ["a", "12.5"], ["b", "7.25 x"], ["c", "29"]]
-    assert T.RULES_VERSION == 6
+    assert T.RULES_VERSION == 7
 
 
 # ---- the same number in another written form -------------------------------------------
@@ -1141,7 +1188,7 @@ def test_store_put_get_pending_counts_delete(store):
     assert set(got) == {"b3", "b9"} and got["b3"]["unverified"] == ["7.26"] and got["b9"]["fallback"] is True
     assert got["b9"]["reason"] == "ragged" and got["b3"]["seconds"] == 3.5 and got["b3"]["created"]
     assert store.pending(PID, ["b3", "b4", "b9", "b5"], v) == ["b4", "b5"]
-    assert store.counts(PID, v) == {"same": 0, "replaced": 1, "kept": 1, "unchecked": 0}
+    assert store.counts(PID, v) == {"same": 0, "replaced": 1, "kept": 1, "unchecked": 0, "merged": 0}
     store.put(PID, v, record("b3", "same"))                 # the same key is replaced, not added
     assert store.counts(PID, v)["same"] == 1 and len(store.get(PID, v)) == 2
     store.delete_paper(PID)
@@ -1229,6 +1276,24 @@ def test_kept_reasons_counts_only_the_kept_tables(store):
     store.put(PID, "0123456789abcdef", record("b4", "replaced"))
     assert store.kept_reasons(PID, "0123456789abcdef") == {"length": 2, "unknown": 1}
     assert store.kept_reasons(PID, "fedcba9876543210") == {}
+
+
+def test_a_file_from_before_merged_is_migrated_with_its_rows_and_then_takes_the_new_status(tmp_path):
+    path = tmp_path / T.DB_NAME
+    old = sqlite3.connect(path)
+    T._v1(old)
+    T._v2(old)
+    old.execute("PRAGMA user_version = 2")
+    v = T.reader_version("m")
+    old.execute("INSERT INTO readings (paper, block, version, status, text, raw, created, jobhash) VALUES (?, 'b3', ?, 'kept', '- x', 'r', 'now', 'h')",
+                (PID, v))
+    old.commit()
+    old.close()
+    s = T.Store(path)
+    assert s.recovered is None and s.get(PID, v)["b3"]["raw"] == "r" and s.get(PID, v)["b3"]["jobhash"] == "h"
+    s.put(PID, v, record("b5", "merged", text=T.SHARED_ROWS))
+    assert s.counts(PID, v) == {"same": 0, "replaced": 0, "kept": 1, "unchecked": 0, "merged": 1}
+    s.close()
 
 
 # ---- readings are tied to the block they were read for -------------------------------

@@ -129,6 +129,7 @@ function tablesLine(t) {
   if (t.replaced) parts.push(`${t.replaced} corrected`);
   if (t.same) parts.push(`${t.same} already right`);
   if (t.unchecked) parts.push(`${t.unchecked} not checkable`);
+  if (t.merged) parts.push(`${t.merged} shown with the table above`);
   if (t.kept) parts.push(`${t.kept} kept as parsed${t.kept_why?.length ? ": " + t.kept_why.join(", ") : ""}`);
   return `Tables: ${t.total} read from pictures (${parts.join(", ")})`;
 }

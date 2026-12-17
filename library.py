@@ -220,7 +220,8 @@ class Library:
 
     def _readings(self, pid, version, data):
         """{block id: text} of the table readings to apply: those the picture reading corrected (`replaced`) or
-        could not check (`unchecked`). `same` and `kept` leave the parser's text alone. Nothing when no reading
+        could not check (`unchecked`), and the pointer of a block whose rows are in another block's reading
+        (`merged`). `same` and `kept` leave the parser's text alone. Nothing when no reading
         was applied to this paper or the cache cannot be read: the parser's text is always a valid paper. A reading
         made for another text of its block (the paper was parsed again since) is not applied."""
         store = self.tables() if self.tables else None
@@ -232,7 +233,7 @@ class Library:
             recs = store.get(pid, version, hashes)
         except (ValueError, TypeError, sqlite3.Error):
             return {}
-        return {b: r["text"] for b, r in recs.items() if r["status"] in ("replaced", "unchecked") and r["text"].strip()}
+        return {b: r["text"] for b, r in recs.items() if r["status"] in ("replaced", "unchecked", "merged") and r["text"].strip()}
 
     def mark_tables(self, pid, version):
         """Say that every table of this paper has a reading for this reader version, so load_paper applies them
