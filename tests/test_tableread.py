@@ -606,3 +606,39 @@ def test_kept_reasons_counts_only_the_kept_tables(store):
     store.put(PID, "0123456789abcdef", record("b4", "replaced"))
     assert store.kept_reasons(PID, "0123456789abcdef") == {"length": 2, "unknown": 1}
     assert store.kept_reasons(PID, "fedcba9876543210") == {}
+
+
+# ---- readings are tied to the block they were read for -------------------------------
+def test_a_file_from_the_first_version_is_migrated_and_its_readings_are_read_again(tmp_path):
+    path = tmp_path / T.DB_NAME
+    old = sqlite3.connect(path)
+    T._v1(old)
+    old.execute("PRAGMA user_version = 1")
+    v = T.reader_version("m")
+    old.execute("INSERT INTO readings (paper, block, version, status, text, raw, created) VALUES (?, 'b3', ?, 'replaced', '- x', '', 'now')",
+                (PID, v))
+    old.commit()
+    old.close()
+    s = T.Store(path)
+    assert s.recovered is None and set(s.get(PID, v)) == {"b3"}               # the row survived the migration
+    assert s.get(PID, v)["b3"]["jobhash"] == ""
+    assert s.get(PID, v, {"b3": "abc"}) == {} and s.pending(PID, ["b3"], v, {"b3": "abc"}) == ["b3"]   # but it never matches
+    s.close()
+
+
+def test_a_reading_counts_only_for_the_block_it_was_made_for(store):
+    v = T.reader_version("m")
+    store.put(PID, v, record("b3", jobhash="aaa"))
+    store.put(PID, v, record("b4", jobhash="bbb", status="kept", reason="lost_numbers"))
+    now = {"b3": "aaa", "b4": "changed"}
+    assert store.pending(PID, ["b3", "b4"], v, now) == ["b4"] and set(store.get(PID, v, now)) == {"b3"}
+    assert store.counts(PID, v, now)["replaced"] == 1 and store.counts(PID, v, now)["kept"] == 0
+    assert store.kept_reasons(PID, v, now) == {} and store.kept_reasons(PID, v) == {"lost_numbers": 1}
+    assert store.pending(PID, ["b3", "b4"], v) == []    # without hashes the old question is unchanged
+
+
+def test_block_hash_follows_text_page_and_box_only():
+    b = {"id": "b3", "type": "table", "page": 2, "bbox": [10.01, 20, 30, 40], "text": "- a = 1"}
+    h = T.block_hash(b)
+    assert h == T.block_hash({**b, "id": "other", "bbox": [10.02, 20, 30, 40]})   # a hundredth of a point is not a change
+    assert len({h, T.block_hash({**b, "text": "- a = 2"}), T.block_hash({**b, "page": 3}), T.block_hash({**b, "bbox": [11, 20, 30, 40]})}) == 4

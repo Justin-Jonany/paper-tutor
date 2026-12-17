@@ -1,5 +1,7 @@
 """library.py applying table readings (tableread.Store records): once per paper, only after meta.json says every table
 has one, untrusted like all paper text. Synthetic blocks only."""
+import json
+
 import pytest
 
 import library
@@ -26,8 +28,9 @@ def blocks():
 
 
 def rec(block, status, text, **kw):
+    mine = next(b for b in blocks()["blocks"] if b["id"] == block)
     return {"block": block, "status": status, "text": text, "raw": "", "reason": None, "unverified": [], "missing": [],
-            "fallback": False, "seconds": 1.0, **kw}
+            "fallback": False, "seconds": 1.0, "jobhash": T.block_hash(mine), **kw}
 
 
 @pytest.fixture
@@ -100,8 +103,21 @@ def test_without_a_store_or_with_a_broken_one_the_parsers_text_is_used(tmp_path)
     assert "Item A" in "\n".join(s["text"] for s in plain.load_paper(PID)["sections"])
 
     class Broken:
-        def get(self, pid, version):
+        def get(self, pid, version, hashes=None):
             raise ValueError("bad reader version")
     broken = library.Library(tmp_path / "library", tables=lambda: Broken())
     assert "Item A" in "\n".join(s["text"] for s in broken.load_paper(PID)["sections"])
     assert plain.mark_tables("no-such-paper", VERSION) is False
+
+
+def test_a_reading_made_for_another_text_of_its_block_is_not_applied(lib):
+    store_of(lib).put(PID, VERSION, rec("b3", "replaced", "- Item = Item B; Count = 5"))
+    lib.mark_tables(PID, VERSION)
+    assert "Item B" in text(lib)
+    changed = blocks()
+    changed["blocks"][2]["text"] = "- Item = Item A; Count = 40"   # the paper was parsed again and the table reads differently
+    (lib.root / PID / "blocks.json").write_text(json.dumps(changed), encoding="utf-8")
+    t = text(lib)
+    assert "Count = 40" in t and "Item B" not in t
+    store_of(lib).put(PID, VERSION, {**rec("b3", "replaced", "- Item = Item B; Count = 5"), "jobhash": ""})   # a row from before the hash
+    assert "Item B" not in text(lib)

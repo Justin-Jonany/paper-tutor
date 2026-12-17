@@ -266,6 +266,19 @@ def make_table_queue(mode="auto", idle=tablequeue.IDLE):
         forget=lambda: (c := paper_cache()) and c.forget(), idle=idle)
 
 
+def discard_tables(pid):
+    """A deleted paper's readings go, whether or not the queue runs (the same PDF added again has the same id, and
+    must not meet its old readings). With the queue running it also drops a reading still on its way back from the
+    engine. Never creates the file just to delete from it."""
+    try:
+        if TABLEQ is not None:
+            TABLEQ.discard(pid)
+        elif (store := table_store()) is not None:
+            store.delete_paper(pid)
+    except (sqlite3.Error, ValueError) as e:   # the paper is already gone; a stale reading is skipped by its hash anyway
+        print(f"[tutor] could not delete the table readings of {pid}: {e}", file=sys.stderr, flush=True)
+
+
 def yield_tables():
     """Before a question, a switch or a delete takes the question lock: the table queue lets go of it (at once, the
     table in flight is cut off and read again later)."""
@@ -1584,8 +1597,7 @@ class Handler(BaseHTTPRequestHandler):
                 if e.status != 404 or not (summary["chats"] or summary["highlights"]):
                     raise
             n, h = chat_store().delete_paper(pid)
-            if TABLEQ is not None:
-                TABLEQ.discard(pid)   # its readings go, and one still on its way back from the engine is dropped
+            discard_tables(pid)
         except library.LibraryError as e:
             return self._send(e.status, {"error": str(e)})
         except (chats.ChatsError, sqlite3.Error) as e:

@@ -1,6 +1,7 @@
 """tablequeue.py on the fake engine: which tables are read and when, giving way to chat, failures, restarts, deleting a
 paper. Synthetic papers (tests/tablepaper.py); no model. The tests wait on conditions with generous timeouts and never
 race a clock: a held read is released by the test."""
+import json
 import os
 import subprocess
 import sys
@@ -46,6 +47,10 @@ class Rig:
     def start(self, **kw):
         self.make(**kw).start()
         return self.queue
+
+    def hash(self, pid, block):
+        data = json.loads(self.lib.blocks_path(pid).read_text(encoding="utf-8"))
+        return T.block_hash(next(b for b in data["blocks"] if b["id"] == block))
 
     @property
     def version(self):
@@ -339,7 +344,8 @@ def test_a_paper_whose_last_record_was_stored_but_not_marked_is_marked_without_r
     data, tables = rig.paper("p", 2)
     for t in tables:
         rig.store.put("p", rig.version, {"block": t, "status": "same", "text": "- x", "raw": "", "reason": None,
-                                         "unverified": [], "missing": [], "fallback": False, "seconds": 1})
+                                         "unverified": [], "missing": [], "fallback": False, "seconds": 1,
+                                         "jobhash": rig.hash("p", t)})
     rig.start()
     assert wait_for(lambda: rig.marked("p"), LONG)
     assert engine.chat_requests() == []
@@ -402,3 +408,26 @@ def pid_alive(pid):
     except ProcessLookupError:
         return False
     return True
+
+
+# ---- readings are tied to the table they were read for -----------------------------------------
+def test_a_reading_made_for_another_parse_is_read_again_and_the_paper_is_applied_afresh(rig, engine):
+    data, tables = rig.paper("p", 1)
+    engine.tables = [right(0)]
+    rig.start()
+    assert wait_for(lambda: rig.marked("p"), LONG)
+    rig.queue.stop()
+    bp = rig.lib.blocks_path("p")
+    doc = json.loads(bp.read_text(encoding="utf-8"))
+    block = next(b for b in doc["blocks"] if b["id"] == tables[0])
+    block["text"] += "\n- Item = Item Z; Group 1 = 1.5"   # a new parse of the same table: the stored reading no longer fits it
+    bp.write_text(json.dumps(doc), encoding="utf-8")
+    held = threading.Event()
+    engine.table_log.clear()
+    engine.tables = [TableReply(text=markdown(rows_of(0)), gate=held)]
+    rig.start()
+    assert wait_for(lambda: rig.queue._holding, LONG)
+    assert not rig.marked("p") and rig.state("p")["done"] == 0      # pending again, and nothing stale is applied meanwhile
+    held.set()
+    assert wait_for(lambda: rig.marked("p"), LONG)
+    assert engine.table_log[:2] == ["start", "done"] and rig.records("p")[tables[0]]["jobhash"] == rig.hash("p", tables[0])

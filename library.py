@@ -44,6 +44,7 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 import pdfparse
+import tableread
 from chats import defuse_markers
 
 MAX_PDF = 200 * 1024 * 1024
@@ -208,8 +209,8 @@ class Library:
             key = (path.stat().st_mtime, version)
             hit = self._cache.get(pid)
             if not hit or hit[0] != key:
-                hit = (key, paper_from_blocks(json.loads(path.read_text(encoding="utf-8")), pid,
-                                              self._readings(pid, version)))
+                data = json.loads(path.read_text(encoding="utf-8"))
+                hit = (key, paper_from_blocks(data, pid, self._readings(pid, version, data)))
                 self._cache[pid] = hit
         except (OSError, ValueError):
             return None
@@ -217,16 +218,19 @@ class Library:
             return {**hit[1], "title": meta["title"]}
         return hit[1]
 
-    def _readings(self, pid, version):
+    def _readings(self, pid, version, data):
         """{block id: text} of the table readings to apply: those the picture reading corrected (`replaced`) or
         could not check (`unchecked`). `same` and `kept` leave the parser's text alone. Nothing when no reading
-        was applied to this paper or the cache cannot be read: the parser's text is always a valid paper."""
+        was applied to this paper or the cache cannot be read: the parser's text is always a valid paper. A reading
+        made for another text of its block (the paper was parsed again since) is not applied."""
         store = self.tables() if self.tables else None
         if not version or store is None:
             return {}
         try:
-            recs = store.get(pid, version)
-        except (ValueError, sqlite3.Error):
+            hashes = {b["id"]: tableread.block_hash(b) for b in data.get("blocks") or []
+                      if isinstance(b, dict) and isinstance(b.get("id"), str) and b.get("type") in ("table", "caption")}
+            recs = store.get(pid, version, hashes)
+        except (ValueError, TypeError, sqlite3.Error):
             return {}
         return {b: r["text"] for b, r in recs.items() if r["status"] in ("replaced", "unchecked") and r["text"].strip()}
 

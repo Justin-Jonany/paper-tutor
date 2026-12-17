@@ -202,9 +202,10 @@ class TableQueue:
         if version is None:
             return {**empty, "state": "off", "total": len(ids), "why": "the reading model's files cannot be read"}
         try:
-            pending = len(self.store.pending(pid, ids, version))
-            counts = self.store.counts(pid, version)
-            reasons = self.store.kept_reasons(pid, version)
+            hashes = {j["block"]: j["hash"] for j in plan["jobs"]}
+            pending = len(self.store.pending(pid, ids, version, hashes))
+            counts = self.store.counts(pid, version, hashes)
+            reasons = self.store.kept_reasons(pid, version, hashes)
         except Exception as e:   # a cache that cannot be read must not break the library list
             return {**empty, "state": "off", "total": len(ids), "why": f"the table cache cannot be read ({one_line(e)})"}
         out = {**empty, **{k: counts[k] for k in tableread.STATUSES}, "done": len(ids) - pending, "total": len(ids),
@@ -271,7 +272,8 @@ class TableQueue:
         ok = (isinstance(jobs, list) and all(
             isinstance(j, dict) and isinstance(j.get("block"), str) and isinstance(j.get("page"), int)
             and isinstance(j.get("box"), list) and len(j["box"]) == 4 and isinstance(j.get("words"), list)
-            and isinstance(j.get("text"), str) and isinstance(j.get("fallback"), bool) for j in jobs))
+            and isinstance(j.get("text"), str) and isinstance(j.get("fallback"), bool) and isinstance(j.get("hash"), str)
+            for j in jobs))
         if not ok:
             raise ChildFailed("the PDF reader's answer had the wrong shape")
         return [j for j in jobs if tableread.BLOCK_RX.fullmatch(j["block"])]
@@ -356,7 +358,10 @@ class TableQueue:
             jobs = self._jobs(m)
             if not jobs or version is None:
                 continue
-            pending = set(self.store.pending(m["id"], [j["block"] for j in jobs], version))
+            pending = set(self.store.pending(m["id"], [j["block"] for j in jobs], version, {j["block"]: j["hash"] for j in jobs}))
+            if pending and m.get("tables_version") == version:
+                # a reading went stale (the paper was parsed again): readings apply all together or not at all
+                self.lib.mark_tables(m["id"], None)
             if not pending:
                 if m.get("tables_version") != version:   # a stop between the last record and the mark, or a new reader
                     self.lib.mark_tables(m["id"], version)
@@ -446,10 +451,11 @@ class TableQueue:
             cur = self.lib.get(pid)
             if cur is None or cur.get("sha256") != m.get("sha256") or cur.get("state") != "ready":
                 return
-            self.store.put(pid, version, rec)
+            self.store.put(pid, version, {**rec, "jobhash": job["hash"]})
             self._failures.pop((pid, job["block"]), None)
             plan = self._plans.get(pid)
-            if plan and plan["jobs"] is not None and not self.store.pending(pid, [j["block"] for j in plan["jobs"]], version):
+            if plan and plan["jobs"] is not None and not self.store.pending(
+                    pid, [j["block"] for j in plan["jobs"]], version, {j["block"]: j["hash"] for j in plan["jobs"]}):
                 self.lib.mark_tables(pid, version)
 
     def discard(self, pid):

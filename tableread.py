@@ -157,10 +157,19 @@ def _caption_box(blocks, cap, above, page_h):
     return [c[0] - MARGIN, prv + 1, c[2] + MARGIN, c[1] - 0.5]
 
 
+def block_hash(b):
+    """Short hash of what a reading was made for: the parser's text of the block, its page and its box (rounded
+    to a tenth of a point). A re-parse that changes any of them makes the stored reading stale. Library and
+    queue both compute it from blocks.json's own block, so neither needs the PDF."""
+    box = [round(float(v), 1) for v in b.get("bbox") or []]
+    return hashlib.sha256(json.dumps([b.get("text") or "", b.get("page"), box]).encode()).hexdigest()[:12]
+
+
 def table_jobs(pdf_path, blocks):
     """One job per table block, plus a fallback job for each "Table N" caption the parser left without a
     table block. `blocks` is blocks.json's dict (or just its block list). A job:
-    {block, page, box, words (text-layer words inside the box), text (the parser's rows), fallback}."""
+    {block, page, box, words (text-layer words inside the box), text (the parser's rows), fallback, hash
+    (block_hash of the block the job was made for)}."""
     blocks = blocks["blocks"] if isinstance(blocks, dict) else blocks
     by_id = {b["id"]: b for b in blocks}
     taken, capof = set(), {}
@@ -206,7 +215,7 @@ def table_jobs(pdf_path, blocks):
                 continue
             inside = [w[4] for w in words if box[0] <= (w[0] + w[2]) / 2 <= box[2] and box[1] <= (w[1] + w[3]) / 2 <= box[3]]
             jobs.append({"block": b["id"], "page": b["page"], "box": [round(v, 2) for v in box], "words": inside,
-                         "text": "" if fallback else b.get("text") or "", "fallback": fallback})
+                         "text": "" if fallback else b.get("text") or "", "fallback": fallback, "hash": block_hash(b)})
     return jobs
 
 
@@ -416,7 +425,12 @@ def _v1(db):
     )""")
 
 
-MIGRATIONS = [_v1]
+def _v2(db):
+    # the hash of the block a reading was made for (block_hash); a row from before has '' and never matches
+    db.execute("ALTER TABLE readings ADD COLUMN jobhash TEXT NOT NULL DEFAULT ''")
+
+
+MIGRATIONS = [_v1, _v2]
 
 
 def _ids(pid, blocks=(), version=None):
@@ -490,49 +504,54 @@ class Store:
         with self._lock:
             self.db.execute(
                 "INSERT OR REPLACE INTO readings (paper, block, version, status, text, raw, reason, unverified, missing,"
-                " fallback, seconds, created) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " fallback, seconds, created, jobhash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (pid, record["block"], version, record["status"], record["text"], record.get("raw") or "",
                  record.get("reason"), json.dumps(record.get("unverified") or []), json.dumps(record.get("missing") or []),
                  1 if record.get("fallback") else 0, float(record.get("seconds") or 0),
-                 datetime.now(timezone.utc).isoformat(timespec="seconds")))
+                 datetime.now(timezone.utc).isoformat(timespec="seconds"), record.get("jobhash") or ""))
 
-    def get(self, pid, version):
-        """{block id: record} for a paper."""
+    def get(self, pid, version, hashes=None):
+        """{block id: record} for a paper. With `hashes` ({block id: block_hash of the block now}) only the readings
+        made for that very block are returned: a stale one (its block's text, page or box changed) is left out."""
         _ids(pid, (), version)
         with self._lock:
             rows = self.db.execute("SELECT * FROM readings WHERE paper = ? AND version = ?", (pid, version)).fetchall()
         return {r["block"]: {"block": r["block"], "status": r["status"], "text": r["text"], "raw": r["raw"],
                              "reason": r["reason"], "unverified": json.loads(r["unverified"]),
                              "missing": json.loads(r["missing"]), "fallback": bool(r["fallback"]),
-                             "seconds": r["seconds"], "created": r["created"]} for r in rows}
+                             "seconds": r["seconds"], "created": r["created"], "jobhash": r["jobhash"]}
+                for r in rows if hashes is None or (r["jobhash"] and r["jobhash"] == hashes.get(r["block"]))}
 
-    def pending(self, pid, block_ids, version):
-        """The block ids (in order) that have no reading yet for this reader version."""
+    def pending(self, pid, block_ids, version, hashes=None):
+        """The block ids (in order) that have no reading yet for this reader version (and, with `hashes`, none
+        made for the block as it is now: a stale reading is read again)."""
         block_ids = list(block_ids)
         _ids(pid, block_ids, version)
         with self._lock:
-            done = {r[0] for r in self.db.execute("SELECT block FROM readings WHERE paper = ? AND version = ?", (pid, version))}
+            rows = self.db.execute("SELECT block, jobhash FROM readings WHERE paper = ? AND version = ?", (pid, version)).fetchall()
+        done = {r[0] for r in rows if hashes is None or (r[1] and r[1] == hashes.get(r[0]))}
         return [b for b in block_ids if b not in done]
 
-    def kept_reasons(self, pid, version):
+    def kept_reasons(self, pid, version, hashes=None):
         """{reason: number of tables} of the readings whose table kept the parser's text."""
         _ids(pid, (), version)
         with self._lock:
-            rows = self.db.execute("SELECT reason, count(*) FROM readings WHERE paper = ? AND version = ? AND status = 'kept' "
-                                   "GROUP BY reason", (pid, version)).fetchall()
-        return {r[0] or "unknown": r[1] for r in rows}
+            rows = self.db.execute("SELECT reason, block, jobhash FROM readings WHERE paper = ? AND version = ? AND status = 'kept'",
+                                   (pid, version)).fetchall()
+        out = Counter(r[0] or "unknown" for r in rows if hashes is None or (r[2] and r[2] == hashes.get(r[1])))
+        return dict(out)
 
     def delete_paper(self, pid):
         _ids(pid)
         with self._lock:
             self.db.execute("DELETE FROM readings WHERE paper = ?", (pid,))
 
-    def counts(self, pid, version):
+    def counts(self, pid, version, hashes=None):
         """{status: number of tables}, every status present."""
         _ids(pid, (), version)
         with self._lock:
-            got = dict(self.db.execute("SELECT status, count(*) FROM readings WHERE paper = ? AND version = ? GROUP BY status",
-                                       (pid, version)).fetchall())
+            rows = self.db.execute("SELECT status, block, jobhash FROM readings WHERE paper = ? AND version = ?", (pid, version)).fetchall()
+        got = Counter(r[0] for r in rows if hashes is None or (r[2] and r[2] == hashes.get(r[1])))
         return {s: got.get(s, 0) for s in STATUSES}
 
 
