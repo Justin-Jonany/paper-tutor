@@ -748,6 +748,40 @@ def test_a_reading_without_a_usable_separator_is_written_as_the_parser_would():
     assert T.to_block_text([["Item", "A"], ["x", "1.5"]]) == "- Item = x; A = 1.5"   # plain lists too
 
 
+def test_a_continuation_row_joins_the_row_above_it_not_the_row_below():
+    md = ("| Model | Notes | Score | Rank |\n|---|---|---|---|\n| m1 | wraps over | 12.5 | 3 |\n| | | (0.3) | |\n"
+          "| m2 | short | 2.5 | 4 |")
+    assert text_of(md).split("\n") == ["- Model = m1; Notes = wraps over; Score = 12.5 (0.3); Rank = 3",
+                                      "- Model = m2; Notes = short; Score = 2.5; Rank = 4"]
+    md = "| Model | Notes | Score | Rank |\n|---|---|---|---|\n| m1 | wraps over | 1.5 | 3 |\n| | two lines | | |\n| m2 | short | 2.5 | 4 |"
+    assert text_of(md).split("\n") == ["- Model = m1; Notes = wraps over two lines; Score = 1.5; Rank = 3",
+                                      "- Model = m2; Notes = short; Score = 2.5; Rank = 4"]
+    # without a separator, from the third row on
+    rows = [["Model", "Notes", "Score", "Rank"], ["m1", "wraps over", "1.5", "3"], ["", "two lines", "", ""], ["m2", "short", "2.5", "4"]]
+    assert T.to_block_text(rows).split("\n")[0] == "- Model = m1; Notes = wraps over two lines; Score = 1.5; Rank = 3"
+
+
+def test_a_group_heading_still_heads_the_rows_below_it():
+    md = ("| Model | Notes | Score |\n|---|---|---|\n| Trained | | |\n| m1 | wraps over | 1.5 |\n| | two lines | |\n"
+          "| Frozen | | |\n| m2 | short | 2.5 |")
+    assert text_of(md).split("\n") == ["- [Trained] Model = m1; Notes = wraps over two lines; Score = 1.5",
+                                      "- [Frozen] Model = m2; Notes = short; Score = 2.5"]
+
+
+@pytest.mark.parametrize("rows", [
+    [["m1", "a", "1.5"], ["", "", "2.5"], ["m2", "b", "3.5"]],                # a number under a number: another value, not a wrapped line
+    [["Trained", "", ""], ["", "two lines", ""], ["m2", "b", "3.5"]],         # under a group heading
+    [["m1", "a", "1.5", "7"], ["", "b", "c", ""], ["m2", "d", "3.5", "8"]],     # more than a third of the cells
+    [["m1", "", "1.5"], ["", "wraps", ""], ["m2", "d", "3.5"]],               # nothing above the cell to continue
+    [["m1", "a", "1.5"], ["m1b", "wraps", ""], ["m2", "d", "3.5"]],           # it has a label of its own
+])
+def test_what_is_not_a_continuation_row_is_written_as_before(rows):
+    md = "| N | A | B |\n|---|---|---|\n" + "\n".join("| " + " | ".join(r) + " |" for r in rows)
+    md = md.replace("| N | A | B |\n|---|---|---|", "| N | A | B | C |\n|---|---|---|---|" if len(rows[0]) == 4 else "| N | A | B |\n|---|---|---|")
+    rows_read = T.parse_reading(reply(md))[0]
+    assert T._merge_continuations(rows_read[rows_read.head:]) == [[c.strip() for c in r] for r in rows_read[rows_read.head:]]
+
+
 def test_a_reading_with_its_separator_reads_as_the_parser_writes_an_ordinary_table():
     for rows in ([HEAD] + ROWS,
                  [["Item", "Count"], ["Item A", "4"], ["Trained", ""], ["Item B", "5"]],

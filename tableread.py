@@ -749,6 +749,38 @@ def check_columns(rows, words, spans, work=None):
 
 
 # ---- the decision ------------------------------------------------------------
+# A cell that wraps over several lines is sometimes written by the model as a row of its own under the row it belongs
+# to. Such a continuation row has no label (its first cell is empty), only a few cells (at most CONTINUATION_SHARE of
+# the others, and at least one), each of them under a cell of the row above that has text (a wrapped cell's first line
+# is never empty) and is not a plain number under a plain number (two series, not two lines of one cell). A group
+# heading (its label filled, the others empty) is never one, nor is a row under a group heading or the header.
+CONTINUATION_SHARE = 1 / 3
+_PLAIN_NUMBER = re.compile(r"[-+\u2212]?\d[\d.,]*%?$")
+
+
+def _continues(above, row):
+    cells = [c for c in range(1, len(row)) if row[c].strip()]
+    if row[0].strip() or not cells or len(cells) > max(1, int(CONTINUATION_SHARE * (len(row) - 1))):
+        return False
+    if sum(1 for c in above if c.strip()) < 2:    # the row above is a group heading (or empty), not a row of values
+        return False
+    return all(above[c].strip() and not (_PLAIN_NUMBER.match(row[c].strip()) and _PLAIN_NUMBER.match(above[c].strip()))
+               for c in cells)
+
+
+def _merge_continuations(rows, first=0):
+    """The rows with every continuation row folded into the row above it, cell by cell, joined with a space. The first
+    `first` rows are never folded (when the header is not known, the second row may be a second header row)."""
+    out = []
+    for i, row in enumerate(rows):
+        row = [c.strip() for c in row]
+        if i >= first and out and _continues(out[-1], row):
+            out[-1] = [f"{a} {b}" if b else a for a, b in zip(out[-1], row)]
+        else:
+            out.append(row)
+    return out
+
+
 def _written(head_rows, data_rows):
     """The parser's table text (pdfparse.table_text) for a table whose header rows are known: the rows above the
     separator are the header, the rest is data. table_text has to guess where the header ends, which a reading does not
@@ -761,7 +793,7 @@ def _written(head_rows, data_rows):
         return None
     width = max(len(r) for r in head + data)
     head = [r + [""] * (width - len(r)) for r in head]
-    data = [r + [""] * (width - len(r)) for r in data]
+    data = _merge_continuations([r + [""] * (width - len(r)) for r in data])
     for row in head[:-1]:                          # a group header spans the columns to its right
         for c in range(2, width):
             if not row[c] and row[c - 1]:
@@ -780,7 +812,7 @@ def _written(head_rows, data_rows):
 
 def to_block_text(rows):
     """The reading as the parser writes a table block: '- Col = value; Col = value' lines, a lone value
-    row as the '[group]' of the rows after it. A reading that has its separator line has its header rows
+    row as the '[group]' of the rows after it, a continuation row (see `_continues`) part of the row above it. A reading that has its separator line has its header rows
     (those above it) and is written by `_written`; one without it goes through the parser's own function,
     which finds the header rows itself. Either way nothing downstream sees a difference in shape."""
     head = getattr(rows, "head", None)
@@ -788,7 +820,7 @@ def to_block_text(rows):
         text = _written(rows[:head], rows[head:])
         if text is not None:
             return text
-    return table_text([list(r) for r in rows])
+    return table_text(_merge_continuations(rows, 2))
 
 
 def _norm(text):
