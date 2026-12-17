@@ -224,6 +224,75 @@ def test_crops_that_overlap_less_than_the_threshold_or_lie_on_other_pages_are_tw
     assert [j["shares"] for j in T.table_jobs(two, blocks + [other_page])] == [None, None]
 
 
+def test_a_chain_of_overlapping_crops_is_one_picture_and_the_first_reads_the_union(pdf):
+    blocks = paper_blocks(pdf)
+    whole = blocks[2]["bbox"]
+    # each crop is shifted down from the last by a few points: the third overlaps the first by less than the threshold
+    # (15 of 60 points are out) but overlaps the union of the two before it by more
+    for n, dy in ((5, 8), (6, 16)):
+        blocks.insert(3 + n - 5, block(n, "table", [whole[0], whole[1] + dy, whole[2], whole[3] + dy], f"- x{n}"))
+    jobs = {j["block"]: j for j in T.table_jobs(pdf, blocks)}
+    assert jobs["b3"]["shares"] is None and jobs["b5"]["shares"] == "b3" and jobs["b6"]["shares"] == "b3"
+    assert jobs["b3"]["box"][3] >= whole[3] + 16 and jobs["b3"]["box"][3] >= jobs["b6"]["box"][3] - 1e-6
+
+
+@pytest.mark.parametrize("boxes, expected", [
+    ([[0, 0, 100, 100], [0, 15, 100, 115], [0, 30, 100, 130]], {1: 0, 2: 0}),                  # a chain of 85% overlaps
+    ([[0, 0, 100, 100], [0, 15, 100, 115], [0, 30, 100, 130], [0, 45, 100, 145]], {1: 0, 2: 0, 3: 0}),
+    ([[0, 0, 100, 100]] * 3, {1: 0, 2: 0}),
+    ([[0, 0, 100, 200], [0, 0, 100, 90], [0, 100, 100, 200]], {1: 0, 2: 0}),                  # two pieces inside the whole
+    ([[0, 0, 100, 100], [0, 98, 100, 200]], {}),                                                # two tables touching at the margins
+    ([[0, 0, 100, 100], [50, 50, 50, 50]], {}),                                                 # no area
+    ([[0, 0, 100, 100], [0, 15, 100, 115], [0, 30, 100, 130], [0, 45, 100, 145], [0, 60, 100, 160]],
+     {1: 0, 2: 0, 3: 0}),                                                                       # the union is bounded: a fifth stacked table is another
+])
+def test_shared_groups_chain_while_the_union_stays_one_table(boxes, expected):
+    assert T._shared([(1, b) for b in boxes]) == expected
+
+
+def test_crops_on_other_pages_never_share_whatever_their_areas():
+    assert T._shared([(1, [0, 0, 100, 100]), (2, [0, 0, 100, 100]), (2, [0, 0, 0, 0])]) == {}
+    assert T._shared([(1, [0, 0, 100, 100]), (2, [0, 0, 100, 100]), (1, [0, 5, 100, 105])]) == {2: 0}
+
+
+def test_a_change_of_the_link_changes_the_hash_of_both_blocks_that_were_linked(pdf):
+    def hashes(second_box):
+        blocks = paper_blocks(pdf)
+        whole = blocks[2]["bbox"]
+        blocks.insert(3, block(5, "table", second_box(whole), "- x"))
+        return {j["block"]: j for j in T.table_jobs(pdf, blocks)}
+    linked = hashes(lambda w: [w[0], w[1] + 4, w[2], w[3] + 10])
+    assert linked["b5"]["shares"] == "b3"
+    # only the second block's box changes, so that it no longer overlaps the first: its own hash would say so alone, but
+    # the first block's reading holds both blocks' rows and must be read again too
+    apart = hashes(lambda w: [w[0], w[3] + 30, w[2], w[3] + 60])
+    assert apart["b5"]["shares"] is None and apart["b3"]["shares"] is None
+    assert apart["b3"]["hash"] != linked["b3"]["hash"] and apart["b5"]["hash"] != linked["b5"]["hash"]
+    # the same link again: the same hashes; both start with the block's own hash
+    again = hashes(lambda w: [w[0], w[1] + 4, w[2], w[3] + 10])
+    assert [again[k]["hash"] for k in ("b3", "b5")] == [linked[k]["hash"] for k in ("b3", "b5")]
+    assert linked["b3"]["hash"].startswith(T.block_hash(paper_blocks(pdf)[2]) + ":") and ":" not in apart["b3"]["hash"]
+    # a third block joining the group changes the first's hash too
+    blocks = paper_blocks(pdf)
+    whole = blocks[2]["bbox"]
+    blocks.insert(3, block(5, "table", [whole[0], whole[1] + 4, whole[2], whole[3] + 10], "- x"))
+    blocks.insert(4, block(6, "table", [whole[0], whole[1] + 6, whole[2], whole[3] + 12], "- y"))
+    three = {j["block"]: j for j in T.table_jobs(pdf, blocks)}
+    assert three["b6"]["shares"] == "b3" and three["b3"]["hash"] != linked["b3"]["hash"]
+
+
+def test_a_stored_reading_made_with_a_link_is_stale_when_the_link_is_gone_and_the_library_still_accepts_it(store):
+    v = T.reader_version("m")
+    block_hash = "0123456789ab"
+    store.put(PID, v, record("b3", jobhash=block_hash + ":aaaaaaaa"))
+    linked, alone = {"b3": block_hash + ":aaaaaaaa"}, {"b3": block_hash}
+    assert store.pending(PID, ["b3"], v, linked) == [] and set(store.get(PID, v, linked)) == {"b3"}
+    assert store.pending(PID, ["b3"], v, alone) == ["b3"] and store.get(PID, v, alone) == {}      # the queue sees the change
+    assert store.pending(PID, ["b3"], v, {"b3": block_hash + ":bbbbbbbb"}) == ["b3"]
+    assert set(store.get(PID, v, alone, plain=True)) == {"b3"}                       # the library has only the block
+    assert store.get(PID, v, {"b3": "ffffffffffff"}, plain=True) == {}               # but not a reading made for another block
+
+
 def test_a_shared_table_records_follow_the_reading_of_the_first():
     job = {"block": "b5", "text": "- parser", "fallback": False}
     for status in ("replaced", "same", "unchecked"):
@@ -465,7 +534,7 @@ def test_underlined_and_emphasised_cells_keep_their_numbers():
     table = "| Item | v |\n|---|---|\n| a | <u>12.5</u> |\n| b | <b>7.25</b> <i>x</i>|\n| c | <sup>2</sup>9 |"
     rows, _ = T.parse_reading(reply(table))
     assert rows == [["Item", "v"], ["a", "12.5"], ["b", "7.25 x"], ["c", "29"]]
-    assert T.RULES_VERSION == 8
+    assert T.RULES_VERSION == 9
 
 
 # ---- the same number in another written form -------------------------------------------
@@ -845,6 +914,110 @@ def test_what_is_not_a_continuation_row_is_written_as_before(rows):
     md = md.replace("| N | A | B |\n|---|---|---|", "| N | A | B | C |\n|---|---|---|---|" if len(rows[0]) == 4 else "| N | A | B |\n|---|---|---|")
     rows_read = T.parse_reading(reply(md))[0]
     assert T._merge_continuations(rows_read[rows_read.head:]) == [[c.strip() for c in r] for r in rows_read[rows_read.head:]]
+
+
+def test_the_first_data_rows_of_a_table_of_words_are_rows_not_column_names():
+    md = "| Method | Pretrain | Aug |\n|---|---|---|\n| Baseline | yes | no |\n| Ours | yes | yes |\n| Ours+ | 3.5 | 4.1 |"
+    assert text_of(md).split("\n") == ["- Method = Baseline; Pretrain = yes; Aug = no", "- Method = Ours; Pretrain = yes; Aug = yes",
+                                       "- Method = Ours+; Pretrain = 3.5; Aug = 4.1"]
+    # a blank corner is not a group header: nothing spans anything
+    md = "| | Pretrain | Aug |\n|---|---|---|\n| Baseline | yes | no |\n| Ours | yes | yes |\n| Ours+ | 3.5 | 4.1 |"
+    assert text_of(md).split("\n") == ["- Baseline; Pretrain = yes; Aug = no", "- Ours; Pretrain = yes; Aug = yes",
+                                       "- Ours+; Pretrain = 3.5; Aug = 4.1"]
+
+
+def test_a_group_header_that_names_its_label_column_has_data_rows_with_labels_below_it():
+    md = ("| Model | Training | | Eval | |\n|---|---|---|---|---|\n| | data | aug | in | out |\n"
+          "| Baseline | yes | no | yes | no |\n| Ours | yes | yes | yes | yes |\n| Ours+ | 3.5 | 4.1 | 5.5 | 6.1 |")
+    assert text_of(md).split("\n") == [
+        "- Model = Baseline; Training / data = yes; Training / aug = no; Eval / in = yes; Eval / out = no",
+        "- Model = Ours; Training / data = yes; Training / aug = yes; Eval / in = yes; Eval / out = yes",
+        "- Model = Ours+; Training / data = 3.5; Training / aug = 4.1; Eval / in = 5.5; Eval / out = 6.1"]
+
+
+def test_the_name_of_the_label_column_under_a_title_row_is_still_header():
+    # a title over the whole table above the separator, the column names below it
+    md = ("| (a) Panel title | | |\n|---|---|---|\n| Item | Left | Right |\n| x | 1.5 | 2.5 |\n| y | 3.5 | 4.5 |")
+    assert text_of(md).split("\n") == ["- (a) Panel title / Item = x; Left = 1.5; Right = 2.5",
+                                       "- (a) Panel title / Item = y; Left = 3.5; Right = 4.5"]
+    # the label column's name is written once: a second name is the name of a row
+    md = ("| (a) Panel title | | |\n|---|---|---|\n| Item | Left | Right |\n| Other | up | down |\n| x | 1.5 | 2.5 |")
+    assert text_of(md).split("\n")[0] == "- (a) Panel title / Item = Other; Left = up; Right = down"
+
+
+def test_a_lone_number_in_a_row_with_no_label_is_a_value_not_the_group_of_the_next_row():
+    md = "| Model | A | B |\n|---|---|---|\n| X | 1 | 2 |\n| | 7 | |\n| Y | 3 | 4 |"
+    assert text_of(md).split("\n") == ["- Model = X; A = 1; B = 2", "- A = 7", "- Model = Y; A = 3; B = 4"]
+    for lone in ("-0.5", "+2", ".5", "0", "\u22123"):
+        assert text_of(f"| Model | A | B |\n|---|---|---|\n| X | 1 | 2 |\n| | {lone} | |\n| Y | 3 | 4 |").split("\n")[1] == f"- A = {lone}"
+    # a word is still a group's (here nothing above it to continue)
+    assert text_of("| Model | A | B |\n|---|---|---|\n| X | | 2 |\n| | Frozen | |\n| Y | 3 | 4 |").split("\n") == [
+        "- Model = X; B = 2", "- [Frozen] Model = Y; A = 3; B = 4"]
+
+
+def test_no_cell_of_a_reading_is_dropped_when_group_rows_follow_each_other_or_end_the_table():
+    md = "| Model | A |\n|---|---|\n| Trained | |\n| Frozen | |\n| X | 1.5 |\n| Y | 2.5 |\n| Last | |"
+    assert text_of(md).split("\n") == ["- [Trained / Frozen] Model = X; A = 1.5", "- [Trained / Frozen] Model = Y; A = 2.5",
+                                       "- Model = Last"]
+    # a new group after rows replaces the old one: that is a new section, not a loss
+    md = "| Model | A |\n|---|---|\n| Trained | |\n| X | 1.5 |\n| Frozen | |\n| Y | 2.5 |"
+    assert text_of(md).split("\n") == ["- [Trained] Model = X; A = 1.5", "- [Frozen] Model = Y; A = 2.5"]
+
+
+def test_a_value_with_its_error_under_another_is_a_value_of_its_own_not_a_continuation():
+    md = ("| Model | A | B | C | D | E | F |\n|---|---|---|---|---|---|---|\n| m1 | 12.5 \u00b1 0.3 | 1.0 | 2.0 | 3.0 | 4.0 | 5.0 |\n"
+          "| | 13.1 \u00b1 0.2 | | | | | |\n| m2 | 9.5 \u00b1 0.3 | 1.5 | 2.5 | 3.5 | 4.5 | 5.5 |")
+    assert text_of(md).split("\n") == ["- Model = m1; A = 12.5 \u00b1 0.3; B = 1.0; C = 2.0; D = 3.0; E = 4.0; F = 5.0", "- A = 13.1 \u00b1 0.2",
+                                       "- Model = m2; A = 9.5 \u00b1 0.3; B = 1.5; C = 2.5; D = 3.5; E = 4.5; F = 5.5"]
+    for above, under in (("-3.5 (a)", "+0.2 (b)"), (".5x", "12 y"), ("\u22121.5%", "2.5%"), ("1e-3", "2e-3")):
+        assert not T._continues(["m", above, "x", "y"], ["", under, "", ""])
+    assert T._continues(["m", "wraps over", "x", "y"], ["", "two lines", "", ""])
+    assert T._continues(["m", "12.5", "x", "y"], ["", "(0.3)", "", ""])           # a bracket is no value start: the error of the cell above
+
+
+ODD_READINGS = [
+    "| Model | A | B |\n" + "".join(f"| m{i} | 1.0 | 2.0 |\n" for i in range(11)) + "| | | | 9 |",     # one row a cell longer
+    "| Model | A | B |\n" + "".join(f"| m{i} | 1.0 | 2.0 |\n" for i in range(11)) + "| m | 1.0 |",       # one row a cell shorter
+    "| Model | A | B |\n" + "".join(f"| m{i} | 1.0 | 2.0 |\n" for i in range(11)) + "| | | | | 9 |",    # two cells longer
+    "| a |\n| b |",                                                                                        # single cells
+    "| a | b |\n| c |",
+    "|---|---|\n|---|---|",                                                                                # only separators
+    "| |\n|---|\n| |",
+    "| a | b |\n|---|---|\n|---|---|\n| 1 | 2 |",
+    "| | | | 9 |\n| | | | |\n| 1 | 2 | 3 | 4 |",
+]
+
+
+@pytest.mark.parametrize("md", ODD_READINGS)
+@pytest.mark.parametrize("separator", [True, False])
+def test_no_reading_shape_raises_when_written_or_decided(md, separator):
+    if not separator:
+        md = "\n".join(l for l in md.split("\n") if not T._SEP.match(l))
+    rows, why = T.parse_reading(reply(md))
+    assert (rows is None) == (why is not None)
+    if rows is None:
+        return
+    assert isinstance(T.to_block_text(rows), str)
+    check = T.check_numbers(rows, ["1.0", "2.0", "9"])
+    assert T.decide({"text": "- Model = m0; A = 1.0"}, rows, check)["status"] in T.STATUSES
+
+
+def test_no_random_reading_raises_when_written_or_decided():
+    import random
+    rng = random.Random(20261217)
+    cells = ["", "", "x", "Model", "1.5", "-2", "12 \u00b1 3", "(0.3)", "yes", ".5", "Trained", "\u2020"]
+    for _ in range(400):
+        width = rng.randint(1, 5)
+        lines = []
+        for _ in range(rng.randint(2, 9)):
+            n = width + rng.choice((0, 0, 0, 0, 1, -1))
+            lines.append("| " + " | ".join(rng.choice(cells) for _ in range(max(n, 1))) + " |")
+        if rng.random() < 0.8:
+            lines.insert(rng.randint(0, len(lines)), "|" + "---|" * width)
+        rows, why = T.parse_reading(reply("\n".join(lines)))
+        if rows is not None:
+            assert isinstance(T.to_block_text(rows), str)
+            T.decide({"text": "- a = 1"}, rows, T.check_numbers(rows, ["1.5", "2"]))
 
 
 def test_a_reading_with_its_separator_reads_as_the_parser_writes_an_ordinary_table():

@@ -31,9 +31,10 @@ import pymupdf
 from pdfparse import ROW, cell_text, is_number, table_text   # the reading is written in the parser's own row shape
 
 DB_NAME = "tables.db"
-RULES_VERSION = 8          # bump when the box rules, the number check or decide's thresholds change
+RULES_VERSION = 9          # bump when the box rules, the number check or decide's thresholds change
 MARGIN = 4.0               # pt added around the parser's table box (the trial's v1)
 SHARED_OVERLAP = 0.8       # two crops on a page that overlap by more than this share of the smaller one are one picture
+MAX_UNION = 1.5            # ...and the union of a chain of them is at most this many times the largest crop (see _shared)
 # Trial: every crop was sent at 300 dpi; the largest table crop it read well was 3.9 Mpx (2.7k tokens of
 # context at most for one table), so a bigger crop is rendered at a lower dpi.
 DPI = 300
@@ -186,7 +187,8 @@ def table_jobs(pdf_path, blocks):
     """One job per table block, plus a fallback job for each "Table N" caption the parser left without a
     table block. `blocks` is blocks.json's dict (or just its block list). A job:
     {block, page, box, words (text-layer words inside the box), text (the parser's rows), fallback, hash
-    (block_hash of the block the job was made for), shares (the block id of the earlier job whose picture this one
+    (block_hash of the block the job was made for, followed by ":" and a tag of the group when the block shares a
+    picture, as the first of the group or as one of the others), shares (the block id of the earlier job whose picture this one
     shares, None for a job that is read; the box of that earlier job covers both)}."""
     blocks = blocks["blocks"] if isinstance(blocks, dict) else blocks
     by_id = {b["id"]: b for b in blocks}
@@ -237,13 +239,22 @@ def table_jobs(pdf_path, blocks):
             both = [planned[k][2]] + [planned[i][2] for i, r in shares.items() if r == k]
             planned[k] = (*planned[k][:2], _fit(page, cache[planned[k][0]["page"]], [min(v[0] for v in both), min(v[1] for v in both),
                                                                                    max(v[2] for v in both), max(v[3] for v in both)]))
+        # The first block's reading holds the rows of every block that shares its picture, and the others' records are
+        # made from it, so a change of the link (a block that joins, leaves, or moves its box) makes every reading of
+        # the group stale, the first block's too: the group's identity goes into each member's hash.
+        link = {}
+        for k in set(shares.values()):
+            members = [k] + [i for i, r in shares.items() if r == k]
+            tag = hashlib.sha256(json.dumps(sorted((planned[m][0]["id"], block_hash(planned[m][0])) for m in members)).encode()).hexdigest()[:8]
+            link.update({m: tag for m in members})
         for i, (b, fallback, box) in enumerate(planned):
             page, words = doc[b["page"] - 1], cache[b["page"]]
             ins = [w for w in words if box[0] <= (w[0] + w[2]) / 2 <= box[2] and box[1] <= (w[1] + w[3]) / 2 <= box[3]]
             turn = _text_dir(page, pymupdf.Rect(*box) & page.rect) if ins else (1, 0)
             jobs.append({"block": b["id"], "page": b["page"], "box": [round(v, 2) for v in box], "words": [w[4] for w in ins],
                          "spans": [_upright(w[:4], turn) for w in ins],
-                         "text": "" if fallback else b.get("text") or "", "fallback": fallback, "hash": block_hash(b),
+                         "text": "" if fallback else b.get("text") or "", "fallback": fallback,
+                         "hash": block_hash(b) + (f":{link[i]}" if i in link else ""),
                          "shares": planned[shares[i]][0]["id"] if i in shares else None})
     return jobs
 
@@ -256,17 +267,27 @@ def _fit(page, words, box):
 
 
 def _shared(boxes):
-    """{index: index of the picture it shares} for [(page, box)]: a box that overlaps an earlier one that shares with no
-    other (a "first") on the same page by more than SHARED_OVERLAP of the smaller of the two is a second look at it."""
-    firsts, out = [], {}
+    """{index: index of the first box of its picture} for [(page, box)]: a box joins the first earlier group on its page
+    whose union (the bounding box of everything in it so far) it overlaps by more than SHARED_OVERLAP of the smaller of
+    the two, so a chain (B over A, C over B and not over A) is one picture. The union may not grow past MAX_UNION times
+    the largest box in the group: each link alone passes the rule, so without a bound a column of stacked tables, each
+    shifted a little from the last, would grow into one crop. Two boxes that pass the rule never union to more than
+    1.25 times the larger (searched at random), so a pair is never refused by the bound; a chain of boxes that each
+    overlap the last by 85% reaches 1.5 at the fifth, so a printed table cut into up to four pieces is one picture."""
+    groups, out = [], {}   # a group: [index of its first box, page, union box, area of its largest box]
     for i, (page, box) in enumerate(boxes):
-        for k in firsts:
-            small = min(_area(box), _area(boxes[k][1]))
-            if boxes[k][0] == page and small > 0 and _area(_inter(box, boxes[k][1])) > SHARED_OVERLAP * small:
-                out[i] = k
+        for g in groups:
+            if g[1] != page:
+                continue
+            small = min(_area(box), _area(g[2]))
+            union = [min(box[0], g[2][0]), min(box[1], g[2][1]), max(box[2], g[2][2]), max(box[3], g[2][3])]
+            if (small > 0 and _area(_inter(box, g[2])) > SHARED_OVERLAP * small
+                    and _area(union) <= MAX_UNION * max(g[3], _area(box))):
+                out[i] = g[0]
+                g[2], g[3] = union, max(g[3], _area(box))
                 break
         else:
-            firsts.append(i)
+            groups.append([i, page, list(box), _area(box)])
     return out
 
 
@@ -799,6 +820,10 @@ def check_columns(rows, words, spans, work=None):
 # end of a line joined with its continuation. Allowed for, and no more: a word the layer garbled (more than half of
 # its letters not ASCII) and a word the reading has with a character or two different (HEADER_EDITS). Switched off by
 # CHECK_LOST_HEADER, which is off by default.
+# Not bounded yet: `_present` runs `_differ` (the product of two word lengths) for every word of the header area against
+# every word of the reading, and `_header_units` looks through the whole area for each hyphenated word, so the work
+# grows with the square of the words and a crop full of text has no limit (the column check's twin search has
+# MAX_WORK). A work bound must be added before this is switched on, because it would run under the question lock.
 CHECK_LOST_HEADER = False   # off: measured on unseen papers it rejected 4 bad and 10 good readings (see DECISIONS.md)
 HEADER_MIN_LETTERS = 3
 HEADER_EDITS = ((8, 2), (4, 1))    # a word of at least this many letters may differ by this many characters
@@ -881,10 +906,12 @@ def lost_header(rows, words, spans, anywhere=False):
 # A cell that wraps over several lines is sometimes written by the model as a row of its own under the row it belongs
 # to. Such a continuation row has no label (its first cell is empty), only a few cells (at most CONTINUATION_SHARE of
 # the others, and at least one), each of them under a cell of the row above that has text (a wrapped cell's first line
-# is never empty) and is not a plain number under a plain number (two series, not two lines of one cell). A group
-# heading (its label filled, the others empty) is never one, nor is a row under a group heading or the header.
+# is never empty) and is not a value under a value (two series, not two lines of one cell: a cell that starts with a
+# digit, a sign or a decimal point under one that does is a value of its own, whatever follows it, '13.1 ± 0.2' under
+# '12.5 ± 0.3' included). A group heading (its label filled, the others empty) is never one, nor is a row under a
+# group heading or the header.
 CONTINUATION_SHARE = 1 / 3
-_PLAIN_NUMBER = re.compile(r"[-+\u2212]?\d[\d.,]*%?$")
+_VALUE_START = re.compile(r"[\d+\-\u2212.]")
 
 
 def _continues(above, row):
@@ -893,16 +920,19 @@ def _continues(above, row):
         return False
     if sum(1 for c in above if c.strip()) < 2:    # the row above is a group heading (or empty), not a row of values
         return False
-    return all(above[c].strip() and not (_PLAIN_NUMBER.match(row[c].strip()) and _PLAIN_NUMBER.match(above[c].strip()))
+    return all(above[c].strip() and not (_VALUE_START.match(row[c].strip()) and _VALUE_START.match(above[c].strip()))
                for c in cells)
 
 
 def _merge_continuations(rows, first=0):
     """The rows with every continuation row folded into the row above it, cell by cell, joined with a space. The first
-    `first` rows are never folded (when the header is not known, the second row may be a second header row)."""
+    `first` rows are never folded (when the header is not known, the second row may be a second header row). The rows
+    are padded to the longest first: a reading may have one row a cell longer than the rest, and `_continues` reads
+    the row above at every cell the row fills."""
+    width = max((len(r) for r in rows), default=0)
     out = []
     for i, row in enumerate(rows):
-        row = [c.strip() for c in row]
+        row = [c.strip() for c in row] + [""] * (width - len(row))
         if i >= first and out and _continues(out[-1], row):
             out[-1] = [f"{a} {b}" if b else a for a, b in zip(out[-1], row)]
         else:
@@ -913,16 +943,26 @@ def _merge_continuations(rows, first=0):
 MAX_HEADER_ROWS = 4    # as the parser's own guess: a header is never taller than this
 
 
-def _below_separator(head, data):
+def _below_separator(head, data, grouped):
     """How many rows at the top of `data` are really header rows. A markdown table has one header line above its
     separator, so a table with two header rows (groups of columns over their sub-columns) is written with the second
     below it. Those rows are the ones between the separator and the first row with a number in a column after the
     first, and only when the reading has such a row at all: an all-text table has nothing to say where its header
-    ends, so its header is what is above the separator. A row with one value only is a group heading, data."""
+    ends, so its header is what is above the separator. A row with one value only is a group heading, data.
+    A row with text in its label cell is a second header row only when the header above is a group header (`grouped`:
+    a cell after the first is empty, a group spanning its columns or a title over the whole table) and does not name
+    the label column yet: the column's name is written once, so a second label is a row's name, and the first data
+    rows of a table of words (flags, yes and no) are not column names. A row with no label (a sub-header, a row of
+    units) is a header row as before."""
     first = next((i for i, r in enumerate(data) if any(is_number(c) for c in r[1:])), None)
+    named = any(r[0] and any(r[1:]) for r in head)
     n = 0
     while (first is not None and n < first and len(head) + n < MAX_HEADER_ROWS and n < len(data) - 1
            and len({c for c in data[n] if c}) > 1):
+        if data[n][0]:
+            if named or not grouped:
+                break
+            named = True
         n += 1
     return n
 
@@ -932,31 +972,40 @@ def _written(head_rows, data_rows):
     separator are the header, and so are the text-only rows right below it (`_below_separator`); the rest is data.
     table_text has to guess where the header ends, which a reading mostly does not need (it took data rows of an
     all-text table for column names, and a second header row for data), so its second half is written out here with the
-    header given; the row shape is the same, a lone value is a '[group]' of the rows below it. None when either part
-    is empty (the caller then lets table_text decide)."""
+    header given; the row shape is the same, a lone value is a '[group]' of the rows below it. Unlike table_text, no
+    cell of the reading is dropped: a lone value in a row with no label that starts like a number is a value, so a row
+    is written for it; group rows that follow each other are all kept (joined with ' / '); a group row with no row
+    after it is written as a row. None when either part is empty (the caller then lets table_text decide)."""
     head = [r for r in ([cell_text(c) for c in row] for row in head_rows) if any(r)]
     data = [r for r in ([cell_text(c) for c in row] for row in data_rows) if any(r)]
     if not head or not data:
         return None
+    grouped = any(not c for r in head for c in r[1:])
     width = max(len(r) for r in head + data)
     head = [r + [""] * (width - len(r)) for r in head]
     data = _merge_continuations([r + [""] * (width - len(r)) for r in data])
-    extra = _below_separator(head, data)
+    extra = _below_separator(head, data, grouped)
     head, data = head + data[:extra], data[extra:]
     for row in head[:-1]:                          # a group header spans the columns to its right
         for c in range(2, width):
             if not row[c] and row[c - 1]:
                 row[c] = row[c - 1]
     names = [" / ".join(dict.fromkeys(row[c] for row in head if row[c])) for c in range(width)]
-    lines, group = [], ""
+    lines, group, waiting = [], "", []
     for row in data:
         filled = [(h, v) for h, v in zip(names, row) if v]
-        if len({v for _, v in filled}) == 1:       # a lone value is a group label such as "Trained"
-            group = filled[0][1]
-            continue
         pairs = "; ".join(f"{h} = {v}" if h else v for h, v in filled)
+        lone = len({v for _, v in filled}) == 1 and not (not row[0] and _VALUE_START.match(filled[0][1]))
+        if lone:                                   # a lone value is a group label such as "Trained"
+            if waiting:                            # right after another one: both stay, the group is "A / B"
+                group = f"{group} / {filled[0][1]}"
+            else:
+                group = filled[0][1]
+            waiting.append(f"{ROW}{pairs}")
+            continue
+        waiting = []
         lines.append(f"{ROW}[{group}] {pairs}" if group else f"{ROW}{pairs}")
-    return "\n".join(lines)
+    return "\n".join(lines + waiting)
 
 
 def to_block_text(rows):
@@ -1180,9 +1229,12 @@ class Store:
                  1 if record.get("fallback") else 0, float(record.get("seconds") or 0),
                  datetime.now(timezone.utc).isoformat(timespec="seconds"), record.get("jobhash") or ""))
 
-    def get(self, pid, version, hashes=None):
+    def get(self, pid, version, hashes=None, plain=False):
         """{block id: record} for a paper. With `hashes` ({block id: block_hash of the block now}) only the readings
-        made for that very block are returned: a stale one (its block's text, page or box changed) is left out."""
+        made for that very block are returned: a stale one (its block's text, page or box changed) is left out. A job's
+        hash ends with the tag of its group of blocks over one picture (table_jobs); a caller that has only the
+        blocks (`plain`: the library) cannot know the tag and compares the block's part alone, the queue (which does)
+        compares the whole and so also sees a change of the link."""
         _ids(pid, (), version)
         with self._lock:
             rows = self.db.execute("SELECT * FROM readings WHERE paper = ? AND version = ?", (pid, version)).fetchall()
@@ -1190,7 +1242,8 @@ class Store:
                              "reason": r["reason"], "unverified": json.loads(r["unverified"]),
                              "missing": json.loads(r["missing"]), "fallback": bool(r["fallback"]),
                              "seconds": r["seconds"], "created": r["created"], "jobhash": r["jobhash"]}
-                for r in rows if hashes is None or (r["jobhash"] and r["jobhash"] == hashes.get(r["block"]))}
+                for r in rows if hashes is None or (r["jobhash"] and (r["jobhash"] == hashes.get(r["block"])
+                                                                      or plain and r["jobhash"].split(":")[0] == hashes.get(r["block"])))}
 
     def pending(self, pid, block_ids, version, hashes=None):
         """The block ids (in order) that have no reading yet for this reader version (and, with `hashes`, none

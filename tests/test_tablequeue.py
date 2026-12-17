@@ -461,6 +461,31 @@ def test_a_shared_table_is_stored_again_when_its_first_is_read_again(rig, engine
     assert rig.records("p")[twin]["text"] == TWIN_TEXT and rig.records("p")[twin]["reason"] == "ragged"
 
 
+def test_a_change_of_the_link_alone_makes_the_first_block_be_read_again(rig, engine):
+    data, tables = rig.paper("p", 1, twins=(0,))
+    twin = "t" + tables[0]
+    engine.tables = [right(0)]
+    rig.start()
+    assert wait_for(lambda: rig.marked("p"), LONG)
+    assert rig.records("p")[twin]["status"] == "merged" and len(engine.chat_requests()) == 1
+    rig.queue.stop()
+    # a new parse moves only the second block, below the first: they no longer share a picture, the first block's own text,
+    # page and box are as they were, and its stored reading (of the union) must still not be taken for its own
+    bp = rig.lib.blocks_path("p")
+    doc = json.loads(bp.read_text(encoding="utf-8"))
+    first = next(b for b in doc["blocks"] if b["id"] == tables[0])
+    second = next(b for b in doc["blocks"] if b["id"] == twin)
+    second["bbox"] = [first["bbox"][0], first["bbox"][3] + 40, first["bbox"][2], first["bbox"][3] + 70]
+    bp.write_text(json.dumps(doc), encoding="utf-8")
+    engine.tables = [right(0), right(0)]
+    rig.start()
+    assert wait_for(lambda: rig.marked("p") and len(engine.chat_requests()) == 3, LONG), rig.state("p")
+    jobs = {j["block"]: j for j in rig.queue._plans["p"]["jobs"]}
+    assert jobs[tables[0]]["shares"] is None and jobs[twin]["shares"] is None
+    assert rig.records("p")[tables[0]]["jobhash"] == jobs[tables[0]]["hash"] == rig.hash("p", tables[0])
+    assert rig.records("p")[twin]["status"] != "merged"
+
+
 def test_deleting_a_paper_with_a_shared_table_removes_both_records_and_adding_it_again_reads_it_again(rig, engine):
     rig.paper("p", 1, twins=(0,))
     engine.tables = [right(0), right(0)]
