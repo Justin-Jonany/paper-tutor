@@ -7,65 +7,95 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'">
 <title>Paper tutor</title>
 <link rel="stylesheet" href="vendor/katex.min.css">
-<style>
-:root{--bg:#fafaf8;--fg:#1d1d1b;--mut:#6b6b66;--line:#dcdcd5;--card:#fff;--acc:#2c5d8f;--bad:#b3261e;--warn:#9a6700;--ok:#2a7a3b}
-@media (prefers-color-scheme:dark){:root{--bg:#161614;--fg:#e8e8e2;--mut:#9a9a92;--line:#34342f;--card:#1f1f1c;--acc:#7fb0e6;--bad:#ff8a80;--warn:#e0b050;--ok:#7fcf8f}}
-*{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 -apple-system,system-ui,sans-serif;height:100vh;display:flex;flex-direction:column}
-header{display:flex;gap:10px;align-items:center;padding:8px 14px;border-bottom:1px solid var(--line);flex-wrap:wrap}
-header h1{font-size:15px;margin:0 8px 0 0}
-select,button,textarea{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:6px;padding:5px 10px}
-button{cursor:pointer}button:disabled{opacity:.45;cursor:default}
-#engine{margin-left:auto;font-size:12px;color:var(--mut)}
-main{flex:1;display:flex;min-height:0}
-#chat{flex:1 1 55%;display:flex;flex-direction:column;min-width:0}
-#log{flex:1;overflow:auto;padding:14px}
-.msg{max-width:760px;margin:0 0 14px;padding:10px 14px;border-radius:10px;border:1px solid var(--line);background:var(--card);overflow-wrap:anywhere}
-.msg.user{background:transparent;border-style:dashed}
-.msg.note{font-size:13px;color:var(--warn);border-color:var(--warn);background:transparent}
-.msg.err{color:var(--bad);border-color:var(--bad)}
-.msg p:first-child{margin-top:0}.msg p:last-child{margin-bottom:0}
-.msg table{border-collapse:collapse;font-size:13px}.msg td,.msg th{border:1px solid var(--line);padding:3px 8px}
-.msg pre{overflow:auto;background:var(--bg);padding:8px;border-radius:6px}
-.chip{display:inline-block;font-size:12px;color:var(--mut);border:1px solid var(--line);border-radius:10px;padding:1px 8px;margin:0 4px 6px 0}
-u.unv{text-decoration:underline wavy var(--bad);text-underline-offset:3px}
-.cut{color:var(--warn);font-size:12px}
-form{display:flex;gap:8px;padding:10px 14px;border-top:1px solid var(--line)}
-textarea{flex:1;resize:vertical;min-height:44px;max-height:200px}
-aside{flex:1 1 45%;max-width:560px;border-left:1px solid var(--line);overflow:auto;padding:12px 14px;font-size:13px;background:var(--card)}
-aside h2{font-size:14px;margin:0 0 6px}aside h3{font-size:13px;margin:14px 0 4px}
-table.f{width:100%;border-collapse:collapse}table.f td{padding:2px 4px;border-bottom:1px solid var(--line)}
-td.n{text-align:right;font-variant-numeric:tabular-nums}
-.missing{color:var(--bad);font-weight:600}.dropped{color:var(--warn)}.so{color:var(--mut)}
-.bar{height:8px;background:var(--line);border-radius:4px;overflow:hidden;margin:3px 0}.bar i{display:block;height:100%;background:var(--acc)}
-.bar.over i{background:var(--bad)}
-details{border:1px solid var(--line);border-radius:6px;padding:4px 8px;margin:4px 0}
-details pre{white-space:pre-wrap;max-height:260px;overflow:auto;margin:6px 0 2px;font-size:12px}
-.mut{color:var(--mut)}
-@media (max-width:800px){main{flex-direction:column}aside{max-width:none;border-left:0;border-top:1px solid var(--line);max-height:45vh}}
-</style>
+<link rel="stylesheet" href="vendor/pdfjs/web/pdf_viewer.css">
+<link rel="stylesheet" href="style.css">
 </head>
 <body>
-<header>
+<header id="top">
   <h1>Paper tutor</h1>
-  <label>Paper <select id="paper"></select></label>
-  <button id="new">New chat</button>
-  <button id="stop" disabled>Stop</button>
+  <button id="toggle-lib" type="button" aria-pressed="true" title="Show or hide the library (Alt+1)">Library</button>
+  <button id="toggle-chat" type="button" aria-pressed="true" title="Show or hide the chat (Alt+2)">Chat</button>
   <span id="engine">engine: checking</span>
 </header>
-<main>
-  <section id="chat">
-    <div id="log"></div>
+<main id="app">
+  <aside id="library" aria-label="Library">
+    <div class="side-head"><h2>Library</h2></div>
+    <div class="adders">
+      <button id="pick" type="button">Add PDFs...</button>
+      <input id="file" type="file" accept=".pdf,application/pdf" multiple hidden>
+      <span class="mut">or drop PDF files here</span>
+      <form id="arxiv-form">
+        <textarea id="arxiv-ids" rows="2" aria-label="arXiv ids or links" placeholder="arXiv ids or links, separated by spaces, commas or new lines"></textarea>
+        <button id="arxiv-add" type="submit">Add from arXiv</button>
+      </form>
+      <ul id="results" aria-live="polite"></ul>
+      <button id="clear-results" type="button" hidden>Clear messages</button>
+    </div>
+    <div id="libnote" class="mut"></div>
+    <ul id="papers"></ul>
+    <!-- Room for the saved-chats list a later change adds under the papers. -->
+  </aside>
+  <div id="div-lib" class="divider" role="separator" aria-orientation="vertical" aria-label="Resize the library" aria-valuenow="0" tabindex="0" title="Drag to resize, double-click to reset"></div>
+  <section id="reader" aria-label="PDF">
+    <div id="vbar" role="toolbar" aria-label="PDF controls">
+      <button id="v-outline" type="button" hidden aria-pressed="false" title="Outline of the paper">Outline</button>
+      <button id="v-prev" type="button" aria-label="Previous page" title="Previous page (p)" disabled>&lsaquo;</button>
+      <input id="v-page" type="number" min="1" aria-label="Page number" disabled>
+      <span id="v-pages">/ 0</span>
+      <button id="v-next" type="button" aria-label="Next page" title="Next page (n)" disabled>&rsaquo;</button>
+      <span class="sep"></span>
+      <button id="v-zout" type="button" aria-label="Zoom out" title="Zoom out (-)" disabled>&minus;</button>
+      <select id="v-zoom" aria-label="Zoom" disabled></select>
+      <button id="v-zin" type="button" aria-label="Zoom in" title="Zoom in (+)" disabled>+</button>
+      <button id="v-fit" type="button" title="Fit to width (0)" disabled>Fit width</button>
+      <button id="v-find-toggle" type="button" aria-pressed="false" title="Find in the paper (Ctrl+F)" disabled>Find</button>
+    </div>
+    <form id="vfind" hidden>
+      <input id="v-q" type="search" aria-label="Find in the paper" placeholder="Find in the paper" autocomplete="off">
+      <button id="v-fprev" type="button" aria-label="Previous match" title="Previous match (Shift+Enter)">&uarr;</button>
+      <button id="v-fnext" type="button" aria-label="Next match" title="Next match (Enter)">&darr;</button>
+      <label><input id="v-hl" type="checkbox" checked> Highlight all</label>
+      <span id="v-count" aria-live="polite"></span>
+      <button id="v-fclose" type="button" aria-label="Close find" title="Close (Esc)">&times;</button>
+    </form>
+    <div id="vbody">
+      <nav id="voutline" aria-label="Outline" hidden></nav>
+      <div id="vwrap">
+        <div id="vcontainer" tabindex="0"><div id="viewer" class="pdfViewer"></div></div>
+        <div id="vempty" class="vmsg">Open a paper from the library to read it here.</div>
+        <div id="vmsg" class="vmsg" role="status" hidden></div>
+      </div>
+    </div>
+  </section>
+  <div id="div-chat" class="divider" role="separator" aria-orientation="vertical" aria-label="Resize the chat" aria-valuenow="0" tabindex="0" title="Drag to resize, double-click to reset"></div>
+  <section id="chat" aria-label="Chat">
+    <div class="chat-head">
+      <span id="chat-title" class="mut"></span>
+      <span class="tabs">
+        <button id="tab-chat" type="button" aria-pressed="true">Chat</button>
+        <button id="tab-ctx" type="button" aria-pressed="false" title="What the model sees">Context</button>
+      </span>
+      <button id="new" type="button" disabled>New chat</button>
+      <button id="stop" type="button" disabled>Stop</button>
+    </div>
+    <div class="logwrap">
+      <div id="log"></div>
+      <button id="jump" type="button" hidden>Jump to latest</button>
+      <div id="panel" hidden></div>
+    </div>
+    <div id="chat-reason" class="reason" role="status" hidden></div>
     <form id="form">
-      <textarea id="q" rows="2" placeholder="Ask about the paper. Enter sends, Shift+Enter adds a line."></textarea>
+      <div class="qwrap">
+        <div id="q-grip" role="separator" aria-orientation="horizontal" title="Drag to make the box taller, double-click to reset"></div>
+        <textarea id="q" rows="2" placeholder="Ask about the paper. Enter sends, Shift+Enter adds a line."></textarea>
+      </div>
       <button id="send" type="submit">Send</button>
     </form>
   </section>
-  <aside id="panel"><h2>What Qwen sees</h2><div class="mut">Ask a question to load the context.</div></aside>
 </main>
 <script src="vendor/marked.min.js"></script>
 <script src="vendor/purify.min.js"></script>
 <script src="vendor/katex.min.js"></script>
-<script src="app.js"></script>
+<script type="module" src="app.js"></script>
 </body>
 </html>

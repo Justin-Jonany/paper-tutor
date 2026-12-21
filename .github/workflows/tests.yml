@@ -23,7 +23,7 @@ jobs:
       - uses: astral-sh/setup-uv@v5
         with:
           enable-cache: true
-          python-version: "3.13"   # what the suite is developed on; the app itself needs >=3.10
+          python-version: "3.13"   # what the suite is developed on; the app itself needs >=3.11
       - uses: actions/cache@v4
         with:
           path: ~/.cache/ms-playwright

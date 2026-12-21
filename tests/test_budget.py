@@ -1,7 +1,7 @@
 """Prompt budget: what tutor.chat_turn sends to the engine, measured with the fake engine's tokenizer."""
 import pytest
 
-from conftest import ask, ev, run_turn
+from conftest import PAPER_ID, ask, ev, run_turn
 from fake_engine import Turn, call, calls, say
 
 FILLER = "alpha beta gamma delta " * 150   # about 600 tokens
@@ -27,7 +27,7 @@ def set_cfg(app, engine, **kw):
 
 def full_fixed_tokens(app):
     app.CFG["fixed_limit"] = 10**9
-    return app.build_fixed("main")[3]
+    return app.build_fixed(PAPER_ID)[3]
 
 
 def test_fixed_prompt_never_above_its_limit(app, engine):
@@ -35,7 +35,7 @@ def test_fixed_prompt_never_above_its_limit(app, engine):
     for frac in (0.95, 0.8, 0.6, 0.45):
         limit = int(total * frac)
         app.CFG["fixed_limit"] = limit
-        text, items, dropped, measured = app.build_fixed("main")
+        text, items, dropped, measured = app.build_fixed(PAPER_ID)
         assert measured <= limit
         assert engine.count(text) == measured   # what is reported is what the engine would count
         assert dropped, f"limit {limit} of {total} should have dropped something"
@@ -44,7 +44,7 @@ def test_fixed_prompt_never_above_its_limit(app, engine):
 def test_nothing_dropped_when_it_fits(app):
     total = full_fixed_tokens(app)
     app.CFG["fixed_limit"] = total
-    _, items, dropped, measured = app.build_fixed("main")
+    _, items, dropped, measured = app.build_fixed(PAPER_ID)
     assert dropped == [] and measured <= total
     assert not any(i["status"] == "dropped" for i in items)
 
@@ -64,6 +64,25 @@ def test_drops_are_visible_to_the_page_and_to_the_model(app, engine):
         assert n in system.split("=== LOADING NOTICE ===")[1]   # the model is told, by name, what is missing
         assert f"## {n}\n" not in system                        # and the text really is gone
     assert engine.count(system) <= context["fixed_limit"]
+
+
+def test_last_resort_keeps_the_method_after_the_sections_around_it(app):
+    # Once the DROP_ORDER sections are gone, a section that is not a method or results section
+    # (3.1, 3.2 here) is dropped before the method is.
+    total = full_fixed_tokens(app)
+    between = {"3.1 Plot layout", "3.2 Estimator"}
+    kept_alone = False
+    for limit in range(total, 0, -1):
+        app.CFG["fixed_limit"] = limit
+        try:
+            names = {d["name"].replace("paper: ", "") for d in app.build_fixed(PAPER_ID)[2]}
+        except app.EngineError:
+            break
+        if "3 Method" in names:
+            assert between <= names, f"the method was dropped at limit {limit} while {between - names} were kept"
+        elif between <= names:
+            kept_alone = True
+    assert kept_alone, "no limit dropped the sections around the method while keeping it"
 
 
 def test_missing_notes_are_reported_not_fatal(app, engine):
@@ -212,25 +231,24 @@ def test_four_small_parallel_results_fit(app, engine):
     assert engine.overflows == 0 and ev(events, "done")[0]["tool_calls"] == 4
 
 
-def test_app_runs_with_the_notes_lists_as_shipped(engine, papers_dir, tmp_path, monkeypatch):
-    # Every other test swaps in test notes lists, so this is the only one that would catch
-    # a change that breaks an empty list.
+def test_app_runs_with_no_notes_as_shipped(engine, data_dir, tmp_path, monkeypatch):
+    # Every other test gives the paper a notes entry, so this is the only one that would catch
+    # a change that breaks a paper without one.
     import tutor
     from collections import Counter
     from conftest import ROOT
     ctx_dir = tmp_path / "context"
     ctx_dir.mkdir()
     (ctx_dir / "system.md").write_text((ROOT / "context" / "system.md").read_text())
-    monkeypatch.setattr(tutor, "CFG", {**tutor.CFG, "engine": engine.url, "papers_dir": papers_dir,
+    monkeypatch.setattr(tutor, "CFG", {**tutor.CFG, "engine": engine.url, "data_dir": data_dir,
                                        "context_dir": ctx_dir})
     monkeypatch.setattr(tutor, "_tok_cache", {})
-    monkeypatch.setattr(tutor, "_paper_cache", {})
+    monkeypatch.setattr(tutor, "_lib", None)
     monkeypatch.setattr(tutor, "_index", {"sig": None, "docs": [], "df": Counter(), "avg": 1})
-    assert tutor.ALWAYS == ["system.md"]
-    assert tutor.PAPERS["main"]["loaded"] == [] and tutor.PAPERS["main"]["search_only"] == []
+    assert tutor.ALWAYS == ["system.md"] and tutor.NOTES == {}
 
-    main = next(p for p in tutor.papers_info() if p["key"] == "main")
-    assert main["files"] == [{"name": "system.md", "status": "ok"}]
+    entry = next(p for p in tutor.papers_info() if p["id"] == PAPER_ID)
+    assert entry["files"] == [{"name": "system.md", "status": "ok"}]
 
     engine.script(say("Quadrat is a sampling frame."))
     events = run_turn(tutor, ask("What is Quadrat?"))
