@@ -1,0 +1,125 @@
+{
+ "id": "2608.26762",
+ "title": "Quadrat: Estimating Mussel Density With Few Plots",
+ "sections": [
+  {
+   "title": "Abstract",
+   "text": "We present Quadrat, a sampling design that estimates the number of freshwater mussels in a river reach from 48 plots per site. On the invented Creek-9 benchmark it reaches a relative error of 2.7% while a full census needs 310 times more effort.",
+   "appendix": false
+  },
+  {
+   "title": "1 Introduction",
+   "text": "Conservation teams survey mussel beds every summer. Counting every mussel is simple in a pond but costly in a river reach with 16 kilometres of bank.\n\nOur contribution is the Quadrat design, which places one small plot per stratum and reuses plots between years. We show that the estimate is unbiased up to a factor of $1+\\epsilon$.",
+   "appendix": false
+  },
+  {
+   "title": "2 Related Work",
+   "text": "Earlier survey designs, such as the Transect walk and the Snorkel count, trade accuracy for effort. Neither supports reusing plots between years, which Quadrat needs for long-term monitoring.",
+   "appendix": false
+  },
+  {
+   "title": "3 Method",
+   "text": "Quadrat divides each reach into $q$ strata and counts the mussels in one plot per stratum.",
+   "appendix": false
+  },
+  {
+   "title": "3.1 Plot layout",
+   "text": "Each plot is a one-metre square. With q = 48 plots per site the survey takes 3 field days, which fits the team budget.",
+   "appendix": false
+  },
+  {
+   "title": "3.2 Estimator",
+   "text": "The estimate scales the plot counts up to the whole reach:\n\n$$\\hat{N}=\\frac{A}{q}\\sum_{j=1}^{q}c_{j}$$\n\nwhere $c_{j}$ is the count in plot j and the area A is 0.72 hectares per site for our setting.",
+   "appendix": false
+  },
+  {
+   "title": "4 Experimental Setup",
+   "text": "We use the Creek-9 benchmark, nine simulated reaches of 1.5 million mussels each, and compare against the Full census, the Transect walk and Quadrat. Every method is run five times with different seeds.",
+   "appendix": false
+  },
+  {
+   "title": "5 Results",
+   "text": "Table 1 summarizes accuracy and effort. Quadrat reaches 2.7% relative error with 3 field days, close to the Transect walk but with a quarter of its effort.\n\nTable 1: Relative error and effort on Creek-9 (mean of five seeds).\n- Method = Full census; Accuracy / Error (%) = 0.0; Accuracy / Coverage (%) = 100.0; Effort (days) = 930.0\n- Method = Transect walk; Accuracy / Error (%) = 2.4; Accuracy / Coverage (%) = 94.1; Effort (days) = 12.0\n- Method = Quadrat; Accuracy / Error (%) = 2.7; Accuracy / Coverage (%) = 95.3; Effort (days) = 3.0\n\nThe error grows as the reach gets smaller, which Table 2 quantifies.\n\nTable 2: Quadrat error by reach size.\n- Mussels = 10,000; Error (%) = 6.8\n- Mussels = 100,000; Error (%) = 3.9\n- Mussels = 1,500,000; Error (%) = 2.7",
+   "appendix": false
+  },
+  {
+   "title": "6 Conclusion",
+   "text": "Quadrat gives small, repeatable density estimates. Future work will test it on real rivers.",
+   "appendix": false
+  },
+  {
+   "title": "Acknowledgments",
+   "text": "The authors thank the imaginary river warden for lending a quiet bank.",
+   "appendix": false
+  },
+  {
+   "title": "Appendix A Proof of the estimator",
+   "text": "We sketch why the scaled sum is unbiased. Let $X_{j}=c_{j}/a$ and note that the expected value is 0.31 for a plot that held one mussel.",
+   "appendix": true
+  },
+  {
+   "title": "A.1 Variance bound",
+   "text": "The variance of the estimate is at most $0.11^{2}/q$, so 48 plots give a standard error near 1.6%.",
+   "appendix": true
+  },
+  {
+   "title": "Appendix B Extra results",
+   "text": "Table B.1 lists the per-reach errors that Table 1 averages.\n\nTable B.1: Per-reach Quadrat error on Creek-9.\n- [Dry year] Reach = Reach A; Error (%) = 1.9\n- [Dry year] Reach = Reach B; Error (%) = 2.2\n- [Flood year] Reach = Reach C; Error (%) = 3.8",
+   "appendix": true
+  }
+ ],
+ "chunks": [
+  {
+   "section": "Abstract",
+   "text": "We present Quadrat, a sampling design that estimates the number of freshwater mussels in a river reach from 48 plots per site. On the invented Creek-9 benchmark it reaches a relative error of 2.7% while a full census needs 310 times more effort."
+  },
+  {
+   "section": "1 Introduction",
+   "text": "Conservation teams survey mussel beds every summer. Counting every mussel is simple in a pond but costly in a river reach with 16 kilometres of bank.\n\nOur contribution is the Quadrat design, which places one small plot per stratum and reuses plots between years. We show that the estimate is unbiased up to a factor of $1+\\epsilon$."
+  },
+  {
+   "section": "2 Related Work",
+   "text": "Earlier survey designs, such as the Transect walk and the Snorkel count, trade accuracy for effort. Neither supports reusing plots between years, which Quadrat needs for long-term monitoring."
+  },
+  {
+   "section": "3 Method",
+   "text": "Quadrat divides each reach into $q$ strata and counts the mussels in one plot per stratum."
+  },
+  {
+   "section": "3.1 Plot layout",
+   "text": "Each plot is a one-metre square. With q = 48 plots per site the survey takes 3 field days, which fits the team budget."
+  },
+  {
+   "section": "3.2 Estimator",
+   "text": "The estimate scales the plot counts up to the whole reach:\n\n$$\\hat{N}=\\frac{A}{q}\\sum_{j=1}^{q}c_{j}$$\n\nwhere $c_{j}$ is the count in plot j and the area A is 0.72 hectares per site for our setting."
+  },
+  {
+   "section": "4 Experimental Setup",
+   "text": "We use the Creek-9 benchmark, nine simulated reaches of 1.5 million mussels each, and compare against the Full census, the Transect walk and Quadrat. Every method is run five times with different seeds."
+  },
+  {
+   "section": "5 Results",
+   "text": "Table 1 summarizes accuracy and effort. Quadrat reaches 2.7% relative error with 3 field days, close to the Transect walk but with a quarter of its effort.\n\nTable 1: Relative error and effort on Creek-9 (mean of five seeds).\n- Method = Full census; Accuracy / Error (%) = 0.0; Accuracy / Coverage (%) = 100.0; Effort (days) = 930.0\n- Method = Transect walk; Accuracy / Error (%) = 2.4; Accuracy / Coverage (%) = 94.1; Effort (days) = 12.0\n- Method = Quadrat; Accuracy / Error (%) = 2.7; Accuracy / Coverage (%) = 95.3; Effort (days) = 3.0\n\nThe error grows as the reach gets smaller, which Table 2 quantifies.\n\nTable 2: Quadrat error by reach size.\n- Mussels = 10,000; Error (%) = 6.8\n- Mussels = 100,000; Error (%) = 3.9\n- Mussels = 1,500,000; Error (%) = 2.7"
+  },
+  {
+   "section": "6 Conclusion",
+   "text": "Quadrat gives small, repeatable density estimates. Future work will test it on real rivers."
+  },
+  {
+   "section": "Acknowledgments",
+   "text": "The authors thank the imaginary river warden for lending a quiet bank."
+  },
+  {
+   "section": "Appendix A Proof of the estimator",
+   "text": "We sketch why the scaled sum is unbiased. Let $X_{j}=c_{j}/a$ and note that the expected value is 0.31 for a plot that held one mussel."
+  },
+  {
+   "section": "A.1 Variance bound",
+   "text": "The variance of the estimate is at most $0.11^{2}/q$, so 48 plots give a standard error near 1.6%."
+  },
+  {
+   "section": "Appendix B Extra results",
+   "text": "Table B.1 lists the per-reach errors that Table 1 averages.\n\nTable B.1: Per-reach Quadrat error on Creek-9.\n- [Dry year] Reach = Reach A; Error (%) = 1.9\n- [Dry year] Reach = Reach B; Error (%) = 2.2\n- [Flood year] Reach = Reach C; Error (%) = 3.8"
+  }
+ ]
+}

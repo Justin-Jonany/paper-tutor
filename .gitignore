@@ -9,3 +9,6 @@ data
 context/justin.md
 context/accesspoint.md
 context/ranker.md
+.venv/
+.pytest_cache/
+test-results/

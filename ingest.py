@@ -8,6 +8,7 @@
     uv run ingest.py 2608.26762      download that paper from arXiv first
 """
 import json
+import os
 import re
 import sys
 import urllib.request
@@ -15,7 +16,7 @@ from pathlib import Path
 
 from bs4 import BeautifulSoup, NavigableString
 
-PAPERS = Path(__file__).parent / "papers"
+PAPERS = Path(os.environ.get("PAPERS_DIR") or Path(__file__).parent / "papers")
 CHUNK_WORDS = 220   # target when packing small paragraphs together
 MAX_WORDS = 350     # hard ceiling for any chunk
 ROW = "- "          # table rows are the lines of a block that start with this
@@ -24,6 +25,7 @@ ROW = "- "          # table rows are the lines of a block that start with this
 def download(pid):
     if not re.fullmatch(r"\d{4}\.\d{4,5}(v\d+)?", pid):
         sys.exit(f"not an arXiv id: {pid}")
+    PAPERS.mkdir(parents=True, exist_ok=True)   # PAPERS_DIR may point at a folder that does not exist yet
     for kind, suffix in (("html", "html"), ("pdf", "pdf")):
         with urllib.request.urlopen(f"https://arxiv.org/{kind}/{pid}", timeout=60) as r:
             (PAPERS / f"{pid}.{suffix}").write_bytes(r.read())

@@ -1,0 +1,212 @@
+"""Prompt budget: what tutor.chat_turn sends to the engine, measured with the fake engine's tokenizer."""
+import pytest
+
+from conftest import ask, ev, run_turn
+from fake_engine import Turn, call, calls, say
+
+FILLER = "alpha beta gamma delta " * 150   # about 600 tokens
+
+
+def pairs(n, size=FILLER):
+    out = []
+    for i in range(n):
+        out.append({"role": "user", "content": f"TURNQ{i} {size}"})
+        out.append({"role": "assistant", "content": f"TURNA{i} {size}"})
+    return out
+
+
+def sent_messages(engine, n=0):
+    return engine.chat_requests()[n]["body"]["messages"]
+
+
+def set_cfg(app, engine, **kw):
+    app.CFG.update(kw)
+    if "ctx" in kw:
+        engine.n_ctx = kw["ctx"]
+
+
+def full_fixed_tokens(app):
+    app.CFG["fixed_limit"] = 10**9
+    return app.build_fixed("main")[3]
+
+
+def test_fixed_prompt_never_above_its_limit(app, engine):
+    total = full_fixed_tokens(app)
+    for frac in (0.95, 0.8, 0.6, 0.45):
+        limit = int(total * frac)
+        app.CFG["fixed_limit"] = limit
+        text, items, dropped, measured = app.build_fixed("main")
+        assert measured <= limit
+        assert engine.count(text) == measured   # what is reported is what the engine would count
+        assert dropped, f"limit {limit} of {total} should have dropped something"
+
+
+def test_nothing_dropped_when_it_fits(app):
+    total = full_fixed_tokens(app)
+    app.CFG["fixed_limit"] = total
+    _, items, dropped, measured = app.build_fixed("main")
+    assert dropped == [] and measured <= total
+    assert not any(i["status"] == "dropped" for i in items)
+
+
+def test_drops_are_visible_to_the_page_and_to_the_model(app, engine):
+    total = full_fixed_tokens(app)
+    set_cfg(app, engine, fixed_limit=int(total * 0.8), ctx=12000, max_gen=100)
+    events = run_turn(app, ask("What is Quadrat?"))
+    context = ev(events, "context")[0]
+    assert context["dropped"], "the panel needs a list of what was dropped"
+    names = [d["name"].replace("paper: ", "") for d in context["dropped"]]
+    assert names[0] == "2 Related Work"            # DROP_ORDER: related work goes first
+    assert {i["name"] for i in context["items"] if i["status"] == "dropped"} >= {f"paper: {n}" for n in names}
+    system = sent_messages(engine)[0]["content"]
+    assert "=== LOADING NOTICE ===" in system
+    for n in names:
+        assert n in system.split("=== LOADING NOTICE ===")[1]   # the model is told, by name, what is missing
+        assert f"## {n}\n" not in system                        # and the text really is gone
+    assert engine.count(system) <= context["fixed_limit"]
+
+
+def test_missing_notes_are_reported_not_fatal(app, engine):
+    set_cfg(app, engine, ctx=12000, max_gen=100)
+    events = run_turn(app, ask("hi"))
+    items = {i["name"]: i["status"] for i in ev(events, "context")[0]["items"]}
+    assert items["justin.md"] == "missing"            # personal profile files are absent in CI
+    assert items["main/map.md"] == "loaded"
+    assert items["main/qa.md"] == "search-only"
+    assert "justin.md" in sent_messages(engine)[0]["content"].split("=== LOADING NOTICE ===")[1]
+    assert ev(events, "done")
+
+
+def test_impossible_fixed_limit_is_a_clear_error(app, engine):
+    set_cfg(app, engine, fixed_limit=20, ctx=12000, max_gen=100)
+    events = run_turn(app, ask("hi"))
+    assert ev(events, "error") and "fixed prompt is" in ev(events, "error")[0]["message"]
+    assert engine.chat_requests() == []   # nothing was sent to the model
+
+
+@pytest.mark.parametrize("ctx", [7000, 9000, 20000])
+def test_whole_request_never_above_context(app, engine, ctx):
+    set_cfg(app, engine, ctx=ctx, max_gen=100)
+    events = run_turn(app, ask("Final question?", pairs(12)))
+    assert ev(events, "done"), events
+    body = engine.chat_requests()[0]["body"]
+    assert engine.prompt_tokens(body) + app.CFG["max_gen"] <= ctx
+    assert engine.overflows == 0
+
+
+def test_oldest_turns_drop_whole_and_are_reported(app, engine):
+    set_cfg(app, engine, ctx=9000, max_gen=100)
+    events = run_turn(app, ask("Final question?", pairs(8)))
+    context = ev(events, "context")[0]
+    gone = context["dropped_turns"]   # one entry per whole question-and-answer turn
+    assert gone and all(g["role"] == "user" for g in gone)
+    assert gone[0]["preview"].startswith("TURNQ0")
+    msgs = sent_messages(engine)[1:]   # after the system message
+    texts = " ".join(m["content"] for m in msgs)
+    for i in range(len(gone)):
+        assert f"TURNQ{i} " not in texts and f"TURNA{i} " not in texts   # the answer goes with its question
+    assert msgs[0]["role"] == "user" and msgs[0]["content"].startswith(f"TURNQ{len(gone)} ")   # oldest survivor is next in line
+    assert msgs[-1]["content"] == "Final question?"
+    assert [m["role"] for m in msgs] == ["user", "assistant"] * ((len(msgs) - 1) // 2) + ["user"]
+    assert context["kept_messages"] == len(msgs)
+
+
+def test_nothing_dropped_when_history_fits(app, engine):
+    set_cfg(app, engine, ctx=40000, max_gen=100)
+    events = run_turn(app, ask("Final question?", pairs(3)))
+    assert ev(events, "context")[0]["dropped_turns"] == []
+    assert len(sent_messages(engine)) == 1 + 6 + 1
+
+
+def test_question_too_big_is_a_clear_error(app, engine):
+    set_cfg(app, engine, ctx=9000, max_gen=100)
+    events = run_turn(app, ask("word " * 9000))
+    assert "does not fit" in ev(events, "error")[0]["message"]
+    assert engine.chat_requests() == []
+
+
+def test_engine_with_smaller_context_wins_over_the_flag(app, engine):
+    set_cfg(app, engine, ctx=40000, max_gen=100)
+    engine.n_ctx = 9000   # llama-server started with a smaller -c than the page was told
+    events = run_turn(app, ask("Final question?", pairs(10)))
+    assert ev(events, "context")[0]["ctx"] == 9000
+    assert engine.prompt_tokens(engine.chat_requests()[0]["body"]) + 100 <= 9000
+
+
+def test_one_tool_result_is_capped(big_app, engine):
+    set_cfg(big_app, engine, ctx=20000, max_gen=100, tool_cap=400)
+    engine.script(call("read_section", section="Appendix C"), say("done"))
+    events = run_turn(big_app, ask("Read appendix C"))
+    tool = ev(events, "tool_call")[0]
+    assert tool["tokens"] <= 400 and engine.count(tool["result"]) <= 400
+    assert "[Part 1 of" in tool["result"]   # a long section comes in parts; the model is told how to get the next
+
+
+def test_capped_cuts_and_says_so(app, engine):
+    set_cfg(app, engine, tool_cap=300)
+    text, tokens, cut = app.capped("mussel count " * 2000)
+    assert cut and tokens <= 300 and engine.count(text) == tokens
+    assert "OUTPUT CUT" in text
+    assert app.capped("short")[2] is False
+
+
+def test_one_tool_result_never_overflows_a_full_context(big_app, engine):
+    # History fills the budget, so the room left for the result is the 2500 reserved for it.
+    ctx = 12000
+    set_cfg(big_app, engine, ctx=ctx, max_gen=100)
+    engine.script(call("read_section", section="Appendix C"), say("done"))
+    events = run_turn(big_app, ask("Read appendix C", pairs(8)))
+    assert ev(events, "tool_call")[0]["tokens"] > 1000, "the test needs a big result"
+    assert ev(events, "done") and not ev(events, "error")
+    for r in engine.chat_requests():
+        assert engine.prompt_tokens(r["body"]) + big_app.CFG["max_gen"] <= ctx
+    assert engine.overflows == 0
+
+
+def test_result_is_shrunk_when_the_window_is_nearly_full(big_app, engine):
+    ctx = 12000
+    set_cfg(big_app, engine, ctx=ctx, max_gen=100)
+    # The engine reports a prompt that leaves only ~200 tokens for the result.
+    engine.script(
+        Turn(tool_calls=[("read_section", {"section": "Appendix C"})],
+             usage={"prompt_tokens": ctx - 100 - 300 - 200, "completion_tokens": 0}),
+        say("done"))
+    events = run_turn(big_app, ask("Read appendix C"))
+    tool = ev(events, "tool_call")[0]
+    assert tool["cut"] and tool["tokens"] <= 200 + 60   # room plus the notice
+    assert "context window is nearly full" in tool["result"]
+
+
+def test_result_is_withheld_when_no_room_is_left(big_app, engine):
+    ctx = 12000
+    set_cfg(big_app, engine, ctx=ctx, max_gen=100)
+    engine.script(
+        Turn(tool_calls=[("read_section", {"section": "Appendix C"})], usage={"prompt_tokens": ctx, "completion_tokens": 0}),
+        say("done"))
+    tool = ev(run_turn(big_app, ask("Read appendix C")), "tool_call")[0]
+    assert "context window full" in tool["result"] and tool["tokens"] == 0
+
+
+@pytest.mark.xfail(strict=True, reason="Each parallel result is sized against the same stale usage, so four "
+                   "results of 2500 tokens can overflow the window together (room is not reduced per result).")
+def test_four_parallel_tool_results_never_overflow(big_app, engine):
+    ctx = 9000
+    set_cfg(big_app, engine, ctx=ctx, max_gen=100)
+    four = calls(*[("read_section", {"section": "Appendix C", "part": i}) for i in (1, 2, 3, 4)])
+    engine.script(four, say("done"))
+    events = run_turn(big_app, ask("Read appendix C in four parts"))
+    assert len(ev(events, "tool_call")) == 4
+    assert not ev(events, "error"), events[-1]
+    for r in engine.chat_requests():
+        assert engine.prompt_tokens(r["body"]) + big_app.CFG["max_gen"] <= ctx
+    assert engine.overflows == 0
+
+
+def test_four_small_parallel_results_fit(app, engine):
+    set_cfg(app, engine, ctx=12000, max_gen=100)
+    four = calls(*[("get_table", {"number": "1"}), ("get_table", {"number": "2"}),
+                   ("read_section", {"section": "3.2"}), ("search", {"query": "scaled sum"})])
+    engine.script(four, say("done"))
+    events = run_turn(app, ask("Look at several things"))
+    assert [t["n"] for t in ev(events, "tool_call")] == [1, 2, 3, 4]
+    assert engine.overflows == 0 and ev(events, "done")[0]["tool_calls"] == 4

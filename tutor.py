@@ -12,6 +12,7 @@ import hashlib
 import http.client
 import json
 import math
+import os
 import re
 import sys
 import threading
@@ -30,7 +31,8 @@ HERE = Path(__file__).parent
 CFG = {
     "engine": "http://127.0.0.1:8080",
     "context_dir": HERE / "context",
-    "papers_dir": HERE / "papers",
+    "papers_dir": Path(os.environ.get("PAPERS_DIR") or HERE / "papers"),
+    "data_dir": Path(os.environ.get("DATA_DIR") or HERE / "data"),   # reserved for saved chats; not read yet
     "ctx": 40960,
     "fixed_limit": 28000,
     "tool_cap": 2500,
@@ -920,13 +922,14 @@ def main():
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--context-dir", default=str(CFG["context_dir"]))
     ap.add_argument("--papers-dir", default=str(CFG["papers_dir"]))
+    ap.add_argument("--data-dir", default=str(CFG["data_dir"]))
     ap.add_argument("--ctx", type=int, default=CFG["ctx"], help="context size the engine runs with")
     ap.add_argument("--fixed-limit", type=int, default=CFG["fixed_limit"])
     ap.add_argument("--temperature", type=float, default=CFG["temperature"])
     ap.add_argument("--quiet", action="store_true")
     a = ap.parse_args()
     CFG.update(engine=a.engine.rstrip("/"), context_dir=Path(a.context_dir), papers_dir=Path(a.papers_dir),
-               ctx=a.ctx, fixed_limit=a.fixed_limit, temperature=a.temperature)
+               data_dir=Path(a.data_dir), ctx=a.ctx, fixed_limit=a.fixed_limit, temperature=a.temperature)
     srv = ThreadingHTTPServer(("127.0.0.1", a.port), Handler)
     srv.daemon_threads = True
     print(f"tutor on http://127.0.0.1:{a.port}  engine {CFG['engine']}  context {CFG['context_dir']}", flush=True)
