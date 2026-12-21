@@ -1,0 +1,408 @@
+#!/usr/bin/env python3
+"""Run golden questions against a running paper-tutor and record every answer.
+
+    python3 evals/run.py --tutor http://127.0.0.1:8765 --model-label qwen-a --goldens evals/goldens/data/2611.32917.json --out results/run1 --pilot
+    python3 evals/run.py --tutor ... --model-label qwen-a --out results/run1            # full dev run, after the pilot
+    python3 evals/run.py ... --split heldout --final-run                                 # held-out, once, at the very end
+
+Each call goes through POST /api/chat as the web page sends it ({paper, messages}), plus a seed
+(base + repeat) and, with --temperature, a temperature. A call whose GET /api/health has no
+temperature is recorded as an error ("no health") and retried on the next start, so no call is ever
+answered at the app's own sampling by accident; seed_sent / temperature_sent in each result line
+say what was sent.
+A two-turn follow-up sends turn 1, then turn 2 with turn 1's real answer in the history.
+One JSON line per finished call is appended to <out>/results.jsonl and fsynced. A call that
+finished (no error) is never repeated; a call with an error is retried on the next start.
+
+Exit code: 0 all calls fine, 1 at least one call failed, 2 refused to start (bad arguments,
+held-out guard, no pilot, another runner on the same folder).
+Logs print item ids only, never question or answer text.
+"""
+import argparse
+import fcntl
+import http.client
+import json
+import sys
+import time
+import urllib.parse
+from datetime import datetime, timezone
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import common  # noqa: E402
+
+RUNNER_VERSION = 1
+REPO_ROOT = common.HERE.parent   # the folder that contains evals/
+SAFE = str.maketrans({c: "_" for c in '/\\ :*?"<>|'})
+
+
+# ------------------------------------------------------------ one chat call
+
+def parse_sse(resp):
+    """Yield the JSON events of the app's event stream; a torn event raises ValueError."""
+    for raw in resp:
+        line = raw.decode("utf-8", "replace").strip()
+        if line.startswith("data:"):
+            yield json.loads(line[5:])
+
+
+def chat_turn(tutor_url, paper_key, messages, timeout, sampling=None):
+    """One POST /api/chat. Returns the turn dict; never raises for app or network trouble.
+    `sampling` ({temperature, seed}, either optional) goes into the request body as given."""
+    u = urllib.parse.urlparse(tutor_url)
+    out = {"answer": "", "tool_calls": [], "context": None, "done": None, "error": "", "error_kind": "",
+           "ttft_s": None, "total_s": None}
+    t0 = time.monotonic()
+    cur = ""
+    conn = http.client.HTTPConnection(u.hostname, u.port or 80, timeout=timeout)
+    try:
+        body = json.dumps({"paper": paper_key, "messages": messages, **(sampling or {})})
+        conn.request("POST", "/api/chat", body, {"Content-Type": "application/json"})
+        resp = conn.getresponse()
+        if resp.status != 200:
+            out["error_kind"] = f"http {resp.status}"
+            out["error"] = f"HTTP {resp.status}: {resp.read()[:300].decode('utf-8', 'replace')}"
+            out["total_s"] = time.monotonic() - t0
+            return out
+        for ev in parse_sse(resp):
+            t = ev.get("type")
+            if t == "context":
+                out["context"] = {k: v for k, v in ev.items() if k != "type"}
+            elif t == "token":
+                if out["ttft_s"] is None:
+                    out["ttft_s"] = time.monotonic() - t0
+                cur += ev.get("text", "")
+            elif t == "tool_break":
+                cur = ""   # the web page also drops the remark made before a tool call
+            elif t == "replace":
+                cur = ev.get("text", "")
+            elif t == "tool_call":
+                out["tool_calls"].append({k: ev.get(k) for k in ("n", "name", "args", "result", "tokens", "cut")})
+            elif t == "error":
+                out["error_kind"], out["error"] = "app error", str(ev.get("message", ""))
+                break
+            elif t == "done":
+                out["done"] = {k: v for k, v in ev.items() if k != "type"}
+                break
+        if not out["error"]:
+            if out["done"] is None:
+                out["error_kind"], out["error"] = "stream ended early", "the stream ended without a done event"
+            elif out["done"].get("finish") is None:
+                # The engine stream stopped without a finish reason: the answer may be cut mid-way.
+                out["error_kind"], out["error"] = "stream ended early", "the engine stream ended without a finish reason"
+    except (OSError, http.client.HTTPException) as e:
+        out["error_kind"], out["error"] = "connection", f"{type(e).__name__}: {e}"
+    except ValueError as e:   # a torn or non-JSON event
+        out["error_kind"], out["error"] = "bad stream", f"unreadable event: {e}"
+    finally:
+        conn.close()
+    out["answer"] = cur
+    out["total_s"] = time.monotonic() - t0
+    return out
+
+
+def app_papers(tutor_url, timeout=30):
+    """{arXiv id: app key} from GET /api/papers."""
+    u = urllib.parse.urlparse(tutor_url)
+    conn = http.client.HTTPConnection(u.hostname, u.port or 80, timeout=timeout)
+    try:
+        conn.request("GET", "/api/papers")
+        r = conn.getresponse()
+        data = r.read()
+        if r.status != 200:
+            raise OSError(f"HTTP {r.status}")
+        return {p["id"]: p["key"] for p in json.loads(data) if p.get("paper_json")}
+    finally:
+        conn.close()
+
+
+def app_health(tutor_url, timeout=30):
+    """GET /api/health as a dict, or {} when the app cannot be reached or does not answer sensibly."""
+    u = urllib.parse.urlparse(tutor_url)
+    conn = http.client.HTTPConnection(u.hostname, u.port or 80, timeout=timeout)
+    try:
+        conn.request("GET", "/api/health")
+        r = conn.getresponse()
+        data = json.loads(r.read())
+        return data if r.status == 200 and isinstance(data, dict) else {}
+    except (OSError, ValueError, http.client.HTTPException):
+        return {}
+    finally:
+        conn.close()
+
+
+def failed_fields(kind, message, t0):
+    return {"answer": "", "tool_calls": [], "context": None, "error": message, "error_kind": kind,
+            "ttft_s": None, "total_s": None, "prompt_tokens": None, "completion_tokens": None, "finish": None,
+            "prompt_tokens_total": None, "completion_tokens_total": None, "gen_seconds": None, "engine_calls": None,
+            "truncated": None, "unverified": None, "cap_hit": False, "wall_s": time.monotonic() - t0, "turns": [],
+            "model": None, "seed_sent": False, "temperature_sent": False, "temperature": None}, False
+
+
+def run_call(tutor_url, keys, item, timeout, seed=None, temperature=None):
+    """Run every turn of an item. Returns (fields of the record, ok).
+
+    /api/health must report a temperature: that is how this runner knows the app takes the seed and
+    the temperature fields. Without it the call is not sent, because it would be answered at the
+    app's own sampling with no seed and then recorded as finished for good."""
+    t0 = time.monotonic()
+    health = keys.get("health")
+    if not health:   # an app whose engine was ok once is not asked again; any other reply is retried
+        health = app_health(tutor_url)
+        # Without the model name (the app's lookup gave up after 2 s) the reply is not kept: caching it would
+        # record "model": null for the whole run.
+        if health.get("engine") == "ok" and health.get("model"):
+            keys["health"] = health
+    if "temperature" not in health:
+        return failed_fields("no health", "/api/health gave no temperature (app unreachable, or too old)", t0)
+    sampling = {}
+    if seed is not None:
+        sampling["seed"] = seed
+    if temperature is not None:
+        sampling["temperature"] = temperature
+    try:
+        if not keys.get("map"):
+            keys["map"] = app_papers(tutor_url)
+        key = keys["map"].get(item["paper"])
+    except (OSError, ValueError, http.client.HTTPException) as e:
+        return failed_fields("connection", f"cannot list papers: {type(e).__name__}: {e}", t0)
+    if key is None:
+        return failed_fields("unknown paper", "the app has no parsed paper with this id", t0)
+    messages, turns, last = [], [], None
+    for q in item["turns"]:
+        messages.append({"role": "user", "content": q})
+        last = chat_turn(tutor_url, key, list(messages), timeout, sampling)
+        turns.append(last)
+        if last["error"]:
+            break
+        messages.append({"role": "assistant", "content": last["answer"]})
+    done = last["done"] or {}
+    rec = {"answer": last["answer"], "tool_calls": last["tool_calls"], "context": last["context"],
+           "error": last["error"], "error_kind": last["error_kind"],
+           "ttft_s": last["ttft_s"], "total_s": last["total_s"],
+           "prompt_tokens": done.get("prompt_tokens"), "completion_tokens": done.get("completion_tokens"),
+           "prompt_tokens_total": done.get("prompt_tokens_total"),
+           "completion_tokens_total": done.get("completion_tokens_total"),
+           "gen_seconds": done.get("gen_seconds"), "engine_calls": done.get("engine_calls"),
+           "finish": done.get("finish"), "truncated": done.get("truncated"),
+           "unverified": done.get("unverified"),
+           # older apps send no cap_hit: fall back to the refusal text the model was shown
+           "cap_hit": done["cap_hit"] if "cap_hit" in done else
+           any(str(c.get("result") or "").startswith("NOT RUN: the limit") for c in last["tool_calls"]),
+           "model": health.get("model"), "seed_sent": "seed" in sampling,
+           "temperature_sent": "temperature" in sampling,
+           "temperature": sampling["temperature"] if "temperature" in sampling else health["temperature"],
+           "wall_s": time.monotonic() - t0,
+           "turns": [{"answer": t["answer"], "error": t["error"], "ttft_s": t["ttft_s"], "total_s": t["total_s"],
+                      "tool_calls": len(t["tool_calls"])} for t in turns]}
+    return rec, not last["error"]
+
+
+# ------------------------------------------------------------------ planning
+
+def plan(items, condition, repeats):
+    """Calls in the order they run: by paper, then condition, then repeat, so the engine's
+    prompt cache for one paper's fixed prompt is reused for as long as possible."""
+    return sorted(((it, r) for it in items for r in range(repeats)),
+                  key=lambda ir: (ir[0]["paper"], condition, ir[1], ir[0]["kind"] != "question", ir[0]["id"]))
+
+
+def seed_for(base, repeat):
+    return base + repeat
+
+
+def now():
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def pilot_path(out_dir, label, condition):
+    return out_dir / f"pilot-{label.translate(SAFE)}-{condition.translate(SAFE)}.json"
+
+
+def fmt_dur(s):
+    s = int(round(s))
+    return f"{s // 3600}h{s % 3600 // 60:02d}m{s % 60:02d}s" if s >= 3600 else f"{s // 60}m{s % 60:02d}s"
+
+
+def out_dir_for(out, split):
+    p = Path(out)
+    if split == "heldout":
+        # Always the git-ignored results/ of this repo, whatever --out says, so held-out answers cannot be committed.
+        return REPO_ROOT / "results" / "heldout" / p.name
+    return p
+
+
+def collect_goldens(paths, split):
+    """Load the goldens files for a split. Refuses a file whose paper belongs to the other split."""
+    if not paths:
+        paths = [common.DATA_DIR / f"{p}.json" for p in common.papers_of(split)]
+    items = []
+    for p in map(Path, paths):
+        # By file name first, so a held-out file is not even opened by a dev run.
+        if split == "dev" and p.stem in common.HELDOUT_PAPERS:
+            raise SystemExit(f"refusing: {p.name} is a held-out paper; use --split heldout --final-run")
+        if split == "heldout" and p.stem in common.DEV_PAPERS:
+            raise SystemExit(f"refusing: {p.name} is a dev paper, not held out")
+        try:
+            paper, its = common.load_goldens(p)
+        except (OSError, ValueError, KeyError) as e:
+            raise SystemExit(f"cannot read goldens file {p.name}: {type(e).__name__}: {e}")
+        if common.split_of(paper) != split:
+            raise SystemExit(f"refusing: the paper in {p.name} belongs to the {common.split_of(paper)} split")
+        items.extend(its)
+    return items
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--tutor", required=True, help="URL of the running tutor, e.g. http://127.0.0.1:8765")
+    ap.add_argument("--model-label", required=True, help="your label for the model behind the tutor (the engine's own name is recorded as 'model')")
+    ap.add_argument("--condition", default="A", help="label of the prompt/context condition the app runs with")
+    ap.add_argument("--goldens", nargs="*", help="goldens files (default: every file of the split)")
+    ap.add_argument("--split", choices=["dev", "heldout"], default="dev")
+    ap.add_argument("--final-run", action="store_true", help="required for --split heldout")
+    ap.add_argument("--repeats", type=int, default=1)
+    ap.add_argument("--seed", type=int, default=0, help="base seed; call seed = base + repeat (sent when the app accepts it)")
+    ap.add_argument("--temperature", type=float, help="temperature to send with every call, 0 to 2 "
+                    "(default: not sent, the app's own is used and recorded from /api/health)")
+    ap.add_argument("--out", required=True, help="results folder, e.g. results/run1 (held-out runs: only its last "
+                    "name is used, the folder is always results/heldout/<name> in the repo)")
+    ap.add_argument("--pilot", nargs="?", type=int, const=10, default=None, metavar="N",
+                    help="run N calls (default 10), print seconds per call and the full-run estimate, stop")
+    ap.add_argument("--no-pilot", action="store_true", help="allow a full run without a completed pilot")
+    ap.add_argument("--only", help="comma-separated item ids to run")
+    ap.add_argument("--limit", type=int, help="run at most this many calls")
+    ap.add_argument("--timeout", type=float, default=900, help="seconds the stream may stay silent")
+    ap.add_argument("--max-consecutive-errors", type=int, default=20,
+                    help="stop after this many failed calls in a row (the app is probably down); 0 = never")
+    a = ap.parse_args(argv)
+
+    if a.split == "heldout":
+        if not a.final_run:
+            print("REFUSED: --split heldout needs --final-run. Held-out questions are run once, at the very end, "
+                  "never while tuning.", file=sys.stderr)
+            return 2
+        print("WARNING: HELD-OUT RUN. These questions must not be used to tune prompts, retrieval or models. "
+              "Results go to a separate folder.", file=sys.stderr)
+    elif a.final_run:
+        print("--final-run only applies to --split heldout", file=sys.stderr)
+        return 2
+    if a.repeats < 1 or (a.pilot is not None and a.pilot < 1):
+        print("--repeats and --pilot must be at least 1", file=sys.stderr)
+        return 2
+    if a.temperature is not None and not 0 <= a.temperature <= 2:
+        print("--temperature must be from 0 to 2", file=sys.stderr)
+        return 2
+    if a.seed < 0:
+        print("--seed must be 0 or more (llama.cpp reads a negative seed as random)", file=sys.stderr)
+        return 2
+    if a.seed + a.repeats - 1 > 2 ** 32 - 1:
+        print("--seed + repeats - 1 must be at most 2**32 - 1: the engine rejects a larger seed with a 400", file=sys.stderr)
+        return 2
+    if a.split == "heldout" and Path(a.out).name in ("", ".", ".."):
+        print("--out needs a folder name, e.g. --out run1", file=sys.stderr)
+        return 2
+    if a.split == "dev" and "heldout" in Path(a.out).parts:
+        print("REFUSED: a dev run may not write into a heldout folder", file=sys.stderr)
+        return 2
+    try:
+        items = collect_goldens(a.goldens, a.split)
+    except SystemExit as e:
+        print(e, file=sys.stderr)
+        return 2
+    if a.only:
+        want = set(a.only.split(","))
+        items = [i for i in items if i["id"] in want]
+    if not items:
+        print("no items selected", file=sys.stderr)
+        return 2
+
+    out_dir = out_dir_for(a.out, a.split)
+    if a.split == "heldout":
+        print(f"held-out results go to {out_dir}")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    lock = open(out_dir / ".lock", "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        print("REFUSED: another runner is writing to this folder", file=sys.stderr)
+        return 2
+
+    results = out_dir / "results.jsonl"
+    recs, bad = common.read_jsonl(results)
+    if bad:
+        print(f"note: ignored {bad} unreadable line(s) in results.jsonl (a torn last line after a kill)")
+    finished = {common.call_key(r) for r in recs if not r.get("error")}
+    calls = plan(items, a.condition, a.repeats)
+    todo = [(it, r) for it, r in calls
+            if (a.model_label, a.condition, it["id"], r) not in finished]
+    total_calls = len(calls)
+    print(f"{total_calls - len(todo)}/{total_calls} calls "
+          f"already finished, {len(todo)} to run  (model {a.model_label}, condition {a.condition}, split {a.split})")
+
+    if a.pilot is not None:
+        n = min(a.pilot, len(todo))
+        todo = [todo[int(i * len(todo) / n)] for i in range(n)] if n else []   # spread over the whole list
+    else:
+        pf = pilot_path(out_dir, a.model_label, a.condition)
+        ok_pilot = False
+        if pf.exists():
+            try:
+                p = json.loads(pf.read_text())
+                ok_pilot = (p.get("model_label") == a.model_label and p.get("condition") == a.condition
+                            and p.get("ok") == p.get("n") and p.get("n", 0) >= 1)
+            except ValueError:
+                pass
+        if not ok_pilot and not a.no_pilot and todo:
+            print(f"REFUSED: no completed pilot for model label {a.model_label!r}, condition {a.condition!r} in {out_dir}. "
+                  "Run with --pilot first, or pass --no-pilot.", file=sys.stderr)
+            return 2
+    if a.limit is not None:
+        todo = todo[:a.limit]
+
+    writer = common.JsonlAppender(results)
+    keys, failed, streak, walls = {}, 0, 0, []
+    try:
+        for i, (it, rep) in enumerate(todo, 1):
+            started = now()
+            fields, ok = run_call(a.tutor, keys, it, a.timeout, seed_for(a.seed, rep), a.temperature)
+            rec = {"runner_version": RUNNER_VERSION, "id": it["id"], "paper": it["paper"], "split": a.split,
+                   "category": it["category"], "kind": it["kind"], "repeat": rep, "condition": a.condition,
+                   "model_label": a.model_label, "seed": seed_for(a.seed, rep),
+                   "temperature_note": "temperature is the value sent, else the app's own setting from /api/health; "
+                                       "*_sent says which",
+                   "started": started, **fields}
+            writer.append(rec)
+            if ok:
+                streak = 0
+                walls.append(fields["wall_s"])
+                print(f"[{i}/{len(todo)}] {it['id']} r{rep} ok {fields['wall_s']:.1f}s", flush=True)
+            else:
+                failed += 1
+                streak += 1
+                print(f"[{i}/{len(todo)}] {it['id']} r{rep} ERROR ({fields['error_kind']})", flush=True)
+                if a.max_consecutive_errors and streak >= a.max_consecutive_errors:
+                    print(f"stopping: {streak} failed calls in a row; the app or engine looks down. "
+                          "Failed calls are retried on the next start.", file=sys.stderr)
+                    break
+    finally:
+        writer.close()
+
+    if a.pilot is not None:
+        if walls:
+            per = sum(walls) / len(walls)
+            print(f"pilot: {len(walls)} ok call(s), {per:.1f} s per call; full run of {total_calls} calls "
+                  f"~ {fmt_dur(per * total_calls)} (calls already done are not repeated)")
+        complete = bool(todo) and len(walls) == len(todo)
+        if complete:
+            pilot_path(out_dir, a.model_label, a.condition).write_text(json.dumps(
+                {"model_label": a.model_label, "condition": a.condition, "n": len(todo), "ok": len(walls),
+                 "seconds_per_call": sum(walls) / len(walls), "total_calls": total_calls, "finished": now()}))
+        else:
+            print("pilot not completed: a full run stays blocked until a pilot finishes without errors")
+    print(f"done: {len(walls)} ok, {failed} failed")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

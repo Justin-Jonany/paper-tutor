@@ -50,7 +50,8 @@ def test_papers_endpoint_reports_what_exists(tutor_server):
 def test_health_reports_the_engine(tutor_server, engine):
     engine.n_ctx = 12345
     status, body = tutor_server.get("/api/health")
-    assert json.loads(body) == {"engine": "ok", "url": engine.url, "ctx": 12345}
+    assert json.loads(body) == {"engine": "ok", "url": engine.url, "ctx": 12345, "model": "fake-model-q4",
+                                "temperature": 0.2, "max_gen": 2048, "max_tool_calls": 4, "tool_cap": 2500}
     engine.health_status = 503
     assert json.loads(tutor_server.get("/api/health")[1])["engine"] == "down"
 
@@ -59,6 +60,9 @@ def test_health_when_the_engine_is_down(tutor_server, engine):
     engine.stop()
     status, body = tutor_server.get("/api/health")
     assert status == 200 and json.loads(body)["engine"] == "down" and "not reachable" in json.loads(body)["error"]
+    # the app's own settings do not depend on the engine
+    assert {k: json.loads(body)[k] for k in ("temperature", "max_gen", "max_tool_calls", "tool_cap")} == \
+        {"temperature": 0.2, "max_gen": 2048, "max_tool_calls": 4, "tool_cap": 2500}
 
 
 # ---- a normal chat ----------------------------------------------------------
@@ -306,3 +310,20 @@ def test_a_second_tab_gets_a_409_if_the_first_stays_busy(start_tutor, engine):
         gate.set()
         first.join(30)
     assert srv.chat(ask("third"))[1][-1]["type"] == "done"
+
+
+# ---- sampling fields over HTTP ----------------------------------------------
+def test_chat_passes_temperature_and_seed_and_reports_totals(tutor_server, engine):
+    engine.script(say("fine"))
+    events = tutor_server.chat({**ask("x"), "temperature": 0.7, "seed": 42})[1]
+    body = engine.chat_requests()[0]["body"]
+    assert body["temperature"] == 0.7 and body["seed"] == 42
+    done = events[-1]
+    assert done["type"] == "done" and done["engine_calls"] == 1 and done["cap_hit"] is False
+    assert done["prompt_tokens_total"] == done["prompt_tokens"] and done["completion_tokens_total"] == done["completion_tokens"]
+
+
+def test_chat_with_a_bad_seed_is_an_error_event_and_the_server_carries_on(tutor_server, engine):
+    events = tutor_server.chat({**ask("x"), "seed": "abc"})[1]
+    assert events[-1]["type"] == "error" and "seed" in events[-1]["message"]
+    assert tutor_server.chat(ask("again"))[1][-1]["type"] == "done"

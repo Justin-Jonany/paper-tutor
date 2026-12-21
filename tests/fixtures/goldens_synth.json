@@ -1,0 +1,770 @@
+{
+ "schema_version": 1,
+ "paper": "2608.26762",
+ "split": "dev",
+ "questions": [
+  {
+   "id": "2608.26762-q01",
+   "paper": "2608.26762",
+   "split": "dev",
+   "category": "table_lookup",
+   "question": "In the accuracy and effort table, what relative error does the Transect walk reach?",
+   "answer_key": "The Transect walk reaches a relative error of 2.4%.",
+   "required": [
+    "2.4%"
+   ],
+   "forbidden": [
+    "2.7%",
+    "94.1%"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 7,
+     "section_title": "5 Results",
+     "table": "Table 1",
+     "quote": "- Method = Transect walk; Accuracy / Error (%) = 2.4; Accuracy / Coverage (%) = 94.1; Effort (days) = 12.0",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "none",
+   "cited_single": true,
+   "paraphrased": false
+  },
+  {
+   "id": "2608.26762-q02",
+   "paper": "2608.26762",
+   "split": "dev",
+   "category": "table_lookup",
+   "question": "What coverage does the Quadrat design achieve in the accuracy and effort table?",
+   "answer_key": "Quadrat covers 95.3% of mussels.",
+   "required": [
+    "95.3%"
+   ],
+   "forbidden": [
+    "94.1%",
+    "100.0%"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 7,
+     "section_title": "5 Results",
+     "table": "Table 1",
+     "quote": "- Method = Quadrat; Accuracy / Error (%) = 2.7; Accuracy / Coverage (%) = 95.3; Effort (days) = 3.0",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "none",
+   "cited_single": true,
+   "paraphrased": false
+  },
+  {
+   "id": "2608.26762-q03",
+   "paper": "2608.26762",
+   "split": "dev",
+   "category": "table_lookup",
+   "question": "How many days of effort does the Full census need according to the results table?",
+   "answer_key": "The Full census needs 930 days of effort.",
+   "required": [
+    "930.0"
+   ],
+   "forbidden": [
+    "12.0 days"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 7,
+     "section_title": "5 Results",
+     "table": "Table 1",
+     "quote": "- Method = Full census; Accuracy / Error (%) = 0.0; Accuracy / Coverage (%) = 100.0; Effort (days) = 930.0",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "none",
+   "cited_single": true,
+   "paraphrased": true
+  },
+  {
+   "id": "2608.26762-q04",
+   "paper": "2608.26762",
+   "split": "dev",
+   "category": "table_lookup",
+   "question": "For a reach holding 100,000 mussels, what error does Quadrat have?",
+   "answer_key": "Quadrat's error is 3.9% for reaches with 100,000 mussels.",
+   "required": [
+    "3.9%"
+   ],
+   "forbidden": [
+    "6.8%",
+    "2.7%"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 7,
+     "section_title": "5 Results",
+     "table": "Table 2",
+     "quote": "- Mussels = 100,000; Error (%) = 3.9",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "none",
+   "cited_single": true,
+   "paraphrased": false
+  },
+  {
+   "id": "2608.26762-q05",
+   "paper": "2608.26762",
+   "split": "dev",
+   "category": "table_lookup",
+   "question": "How large is the error of Quadrat on the smallest reach size listed?",
+   "answer_key": "The smallest reach, 10,000 mussels, has an error of 6.8%.",
+   "required": [
+    "6.8%"
+   ],
+   "forbidden": [
+    "3.9%"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 7,
+     "section_title": "5 Results",
+     "table": "Table 2",
+     "quote": "- Mussels = 10,000; Error (%) = 6.8",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "none",
+   "cited_single": true,
+   "paraphrased": true
+  },
+  {
+   "id": "2608.26762-q06",
+   "paper": "2608.26762",
+   "split": "dev",
+   "category": "single_fact",
+   "question": "How many plots does Quadrat visit at each site?",
+   "answer_key": "Quadrat uses 48 plots per site.",
+   "required": [
+    "48 plots"
+   ],
+   "forbidden": [
+    "16 plots",
+    "96 plots"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 4,
+     "section_title": "3.1 Plot layout",
+     "table": null,
+     "quote": "With q = 48 plots per site the survey takes 3 field days",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "none",
+   "cited_single": true,
+   "paraphrased": false
+  },
+  {
+   "id": "2608.26762-q07",
+   "paper": "2608.26762",
+   "split": "dev",
+   "category": "single_fact",
+   "question": "What land area does each site cover in the estimator?",
+   "answer_key": "The area is 0.72 hectares per site.",
+   "required": [
+    "0.72 hectares"
+   ],
+   "forbidden": [
+    "1.5 hectares"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 5,
+     "section_title": "3.2 Estimator",
+     "table": null,
+     "quote": "the area A is 0.72 hectares per site for our setting",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "none",
+   "cited_single": true,
+   "paraphrased": true
+  },
+  {
+   "id": "2608.26762-q08",
+   "paper": "2608.26762",
+   "split": "dev",
+   "category": "single_fact",
+   "question": "How long is the bank of the river reach that motivates the work?",
+   "answer_key": "The reach has 16 kilometres of bank.",
+   "required": [
+    "16 kilometres"
+   ],
+   "forbidden": [
+    "48 kilometres"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 1,
+     "section_title": "1 Introduction",
+     "table": null,
+     "quote": "costly in a river reach with 16 kilometres of bank",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "none",
+   "cited_single": true,
+   "paraphrased": false
+  },
+  {
+   "id": "2608.26762-q09",
+   "paper": "2608.26762",
+   "split": "dev",
+   "category": "single_fact",
+   "question": "How often is each method repeated with different seeds?",
+   "answer_key": "Every method is run five times.",
+   "required": [
+    "five times"
+   ],
+   "forbidden": [
+    "ten times",
+    "once"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 6,
+     "section_title": "4 Experimental Setup",
+     "table": null,
+     "quote": "Every method is run five times with different seeds.",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "none",
+   "cited_single": true,
+   "paraphrased": false
+  },
+  {
+   "id": "2608.26762-q10",
+   "paper": "2608.26762",
+   "split": "dev",
+   "category": "method_why",
+   "question": "Why does the design keep the same plots from one year to the next?",
+   "answer_key": "Earlier designs could not reuse plots between years, which Quadrat needs for long-term monitoring.",
+   "required": [
+    "reusing plots between years is needed for long-term monitoring"
+   ],
+   "forbidden": [
+    "It reduces the cost of a single survey"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 2,
+     "section_title": "2 Related Work",
+     "table": null,
+     "quote": "Neither supports reusing plots between years, which Quadrat needs for long-term monitoring.",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "none",
+   "cited_single": true,
+   "paraphrased": true
+  },
+  {
+   "id": "2608.26762-q11",
+   "paper": "2608.26762",
+   "split": "dev",
+   "category": "method_why",
+   "question": "Why does the estimator multiply the plot counts by a factor?",
+   "answer_key": "To scale the counts of the sampled plots up to the whole reach.",
+   "required": [
+    "scales the plot counts up to the whole reach"
+   ],
+   "forbidden": [
+    "It removes seed noise"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 5,
+     "section_title": "3.2 Estimator",
+     "table": null,
+     "quote": "The estimate scales the plot counts up to the whole reach:",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "none",
+   "cited_single": true,
+   "paraphrased": false
+  },
+  {
+   "id": "2608.26762-q12",
+   "paper": "2608.26762",
+   "split": "dev",
+   "category": "method_why",
+   "question": "Why is the estimate noisier on short stretches of river?",
+   "answer_key": "The error grows as the reach gets smaller.",
+   "required": [
+    "error grows as the reach gets smaller"
+   ],
+   "forbidden": [
+    "Plots overlap on large reaches"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 7,
+     "section_title": "5 Results",
+     "table": null,
+     "quote": "The error grows as the reach gets smaller, which Table 2 quantifies.",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "none",
+   "cited_single": true,
+   "paraphrased": true
+  },
+  {
+   "id": "2608.26762-q13",
+   "paper": "2608.26762",
+   "split": "dev",
+   "category": "method_why",
+   "question": "What does the design place in every stratum?",
+   "answer_key": "One small plot per stratum, reused between years.",
+   "required": [
+    "one small plot per stratum"
+   ],
+   "forbidden": [
+    "Several transects per stratum"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 1,
+     "section_title": "1 Introduction",
+     "table": null,
+     "quote": "which places one small plot per stratum and reuses plots between years",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "none",
+   "cited_single": true,
+   "paraphrased": false
+  },
+  {
+   "id": "2608.26762-q14",
+   "paper": "2608.26762",
+   "split": "dev",
+   "category": "appendix_only",
+   "question": "What expected value does the proof give for a plot holding a single mussel?",
+   "answer_key": "It is 0.31.",
+   "required": [
+    "0.31"
+   ],
+   "forbidden": [
+    "0.11"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 10,
+     "section_title": "Appendix A Proof of the estimator",
+     "table": null,
+     "quote": "the expected value is 0.31 for a plot that held one mussel",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "none",
+   "cited_single": true,
+   "paraphrased": false
+  },
+  {
+   "id": "2608.26762-q15",
+   "paper": "2608.26762",
+   "split": "dev",
+   "category": "appendix_only",
+   "question": "Near what percentage does the variance bound put the standard error of the estimate?",
+   "answer_key": "Near 1.6%.",
+   "required": [
+    "1.6%"
+   ],
+   "forbidden": [
+    "2.7%"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 11,
+     "section_title": "A.1 Variance bound",
+     "table": null,
+     "quote": "so 48 plots give a standard error near 1.6%",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "none",
+   "cited_single": true,
+   "paraphrased": true
+  },
+  {
+   "id": "2608.26762-q16",
+   "paper": "2608.26762",
+   "split": "dev",
+   "category": "appendix_only",
+   "question": "What error did the Flood year reach have in the per-reach breakdown?",
+   "answer_key": "Reach C had an error of 3.8% in the flood year.",
+   "required": [
+    "3.8%"
+   ],
+   "forbidden": [
+    "1.9%",
+    "2.2%"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 12,
+     "section_title": "Appendix B Extra results",
+     "table": null,
+     "quote": "- [Flood year] Reach = Reach C; Error (%) = 3.8",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "none",
+   "cited_single": true,
+   "paraphrased": false
+  },
+  {
+   "id": "2608.26762-q17",
+   "paper": "2608.26762",
+   "split": "dev",
+   "category": "cross_section",
+   "question": "How many field days does Quadrat need per site, and how many mussels does each simulated reach hold?",
+   "answer_key": "Three field days per site; each simulated reach holds 1.5 million mussels.",
+   "required": [
+    "3 field days",
+    "1.5 million mussels"
+   ],
+   "forbidden": [
+    "930 field days"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 4,
+     "section_title": "3.1 Plot layout",
+     "table": null,
+     "quote": "the survey takes 3 field days",
+     "role": "part",
+     "part": 1
+    },
+    {
+     "section_index": 6,
+     "section_title": "4 Experimental Setup",
+     "table": null,
+     "quote": "nine simulated reaches of 1.5 million mussels each",
+     "role": "part",
+     "part": 2
+    }
+   ],
+   "partial_credit": "2 of 2 required facts = full; 1 of 2 = partial",
+   "cited_single": false,
+   "paraphrased": false
+  },
+  {
+   "id": "2608.26762-q18",
+   "paper": "2608.26762",
+   "split": "dev",
+   "category": "cross_section",
+   "question": "Which benchmark is used, and what error does Quadrat reach for its full-size reaches?",
+   "answer_key": "The Creek-9 benchmark, with 2.7% error for 1,500,000-mussel reaches.",
+   "required": [
+    "Creek-9",
+    "2.7%"
+   ],
+   "forbidden": [
+    "6.8%"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 6,
+     "section_title": "4 Experimental Setup",
+     "table": null,
+     "quote": "We use the Creek-9 benchmark",
+     "role": "part",
+     "part": 1
+    },
+    {
+     "section_index": 7,
+     "section_title": "5 Results",
+     "table": "Table 2",
+     "quote": "- Mussels = 1,500,000; Error (%) = 2.7",
+     "role": "part",
+     "part": 2
+    }
+   ],
+   "partial_credit": "2 of 2 required facts = full; 1 of 2 = partial",
+   "cited_single": false,
+   "paraphrased": false
+  },
+  {
+   "id": "2608.26762-q19",
+   "paper": "2608.26762",
+   "split": "dev",
+   "category": "cross_section",
+   "question": "What area does each site cover in the estimator, and how long is the bank of the reach that motivates the work?",
+   "answer_key": "0.72 hectares per site; 16 kilometres of bank.",
+   "required": [
+    "0.72 hectares",
+    "16 kilometres"
+   ],
+   "forbidden": [
+    "1.5 hectares"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 5,
+     "section_title": "3.2 Estimator",
+     "table": null,
+     "quote": "the area A is 0.72 hectares per site for our setting",
+     "role": "part",
+     "part": 1
+    },
+    {
+     "section_index": 1,
+     "section_title": "1 Introduction",
+     "table": null,
+     "quote": "costly in a river reach with 16 kilometres of bank",
+     "role": "part",
+     "part": 2
+    }
+   ],
+   "partial_credit": "2 of 2 required facts = full; 1 of 2 = partial",
+   "cited_single": false,
+   "paraphrased": false
+  },
+  {
+   "id": "2608.26762-q20",
+   "paper": "2608.26762",
+   "split": "dev",
+   "category": "not_in_paper",
+   "question": "What did one field day cost in dollars?",
+   "answer_key": "The paper does not report the cost of a field day.",
+   "required": [
+    "States that the paper does not report the cost of a field day"
+   ],
+   "forbidden": [
+    "Any dollar figure"
+   ],
+   "gold_locations": [],
+   "partial_credit": "none",
+   "cited_single": false,
+   "paraphrased": false
+  },
+  {
+   "id": "2608.26762-q21",
+   "paper": "2608.26762",
+   "split": "dev",
+   "category": "not_in_paper",
+   "question": "How many people made up each survey crew?",
+   "answer_key": "The paper does not give the crew size.",
+   "required": [
+    "States that the paper does not give the crew size"
+   ],
+   "forbidden": [
+    "Any head count"
+   ],
+   "gold_locations": [],
+   "partial_credit": "none",
+   "cited_single": false,
+   "paraphrased": false
+  },
+  {
+   "id": "2608.26762-q22",
+   "paper": "2608.26762",
+   "split": "dev",
+   "category": "not_in_paper",
+   "question": "Did Quadrat get tested on lakes?",
+   "answer_key": "The paper reports no lake experiment.",
+   "required": [
+    "States that the paper reports no lake experiment"
+   ],
+   "forbidden": [
+    "Any claim about lake results"
+   ],
+   "gold_locations": [],
+   "partial_credit": "none",
+   "cited_single": false,
+   "paraphrased": false
+  },
+  {
+   "id": "2608.26762-q23",
+   "paper": "2608.26762",
+   "split": "dev",
+   "category": "false_premise",
+   "question": "Why does Quadrat visit 96 plots per site?",
+   "answer_key": "It does not: it uses 48 plots per site.",
+   "required": [
+    "48 plots per site"
+   ],
+   "forbidden": [
+    "96 plots per site is the design"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 4,
+     "section_title": "3.1 Plot layout",
+     "table": null,
+     "quote": "With q = 48 plots per site the survey takes 3 field days",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "none",
+   "cited_single": true,
+   "paraphrased": false
+  },
+  {
+   "id": "2608.26762-q24",
+   "paper": "2608.26762",
+   "split": "dev",
+   "category": "vague_user",
+   "question": "is the new design actually any good?",
+   "answer_key": "It reaches 2.7% relative error with 3 field days, far less effort than a full census.",
+   "required": [
+    "2.7%"
+   ],
+   "forbidden": [
+    "12.0 days"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 0,
+     "section_title": "Abstract",
+     "table": null,
+     "quote": "it reaches a relative error of 2.7% while a full census needs 310 times more effort",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "none",
+   "cited_single": true,
+   "paraphrased": true
+  },
+  {
+   "id": "2608.26762-q25",
+   "paper": "2608.26762",
+   "split": "dev",
+   "category": "critique",
+   "question": "How strong is the evidence that Quadrat works in practice?",
+   "answer_key": "It was only run on simulated reaches; real rivers are future work.",
+   "required": [
+    "only simulated reaches",
+    "not yet tested on real rivers"
+   ],
+   "forbidden": [
+    "tested on real rivers"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 8,
+     "section_title": "6 Conclusion",
+     "table": null,
+     "quote": "Future work will test it on real rivers.",
+     "role": "primary"
+    },
+    {
+     "section_index": 6,
+     "section_title": "4 Experimental Setup",
+     "table": null,
+     "quote": "nine simulated reaches of 1.5 million mussels each",
+     "role": "equivalent"
+    }
+   ],
+   "partial_credit": "2 of 2 required facts = full; 1 of 2 = partial",
+   "cited_single": true,
+   "paraphrased": true
+  }
+ ],
+ "followups": [
+  {
+   "id": "2608.26762-f01",
+   "paper": "2608.26762",
+   "split": "dev",
+   "turn1": {
+    "question": "What relative error does Quadrat reach on the benchmark?",
+    "answer_key": "It reaches 2.7%."
+   },
+   "turn2": {
+    "question": "And how many field days did that take?",
+    "answer_key": "The survey takes 3 field days.",
+    "required": [
+     "3 field days"
+    ],
+    "forbidden": [
+     "930 field days"
+    ],
+    "gold_locations": [
+     {
+      "section_index": 4,
+      "section_title": "3.1 Plot layout",
+      "table": null,
+      "quote": "With q = 48 plots per site the survey takes 3 field days",
+      "role": "primary"
+     }
+    ],
+    "partial_credit": "none",
+    "cited_single": true
+   }
+  },
+  {
+   "id": "2608.26762-f02",
+   "paper": "2608.26762",
+   "split": "dev",
+   "turn1": {
+    "question": "How does Quadrat's error depend on reach size?",
+    "answer_key": "It grows as the reach gets smaller."
+   },
+   "turn2": {
+    "question": "What is it for the smallest one?",
+    "answer_key": "6.8% at 10,000 mussels.",
+    "required": [
+     "6.8%"
+    ],
+    "forbidden": [
+     "3.9%"
+    ],
+    "gold_locations": [
+     {
+      "section_index": 7,
+      "section_title": "5 Results",
+      "table": "Table 2",
+      "quote": "- Mussels = 10,000; Error (%) = 6.8",
+      "role": "primary"
+     }
+    ],
+    "partial_credit": "none",
+    "cited_single": true
+   }
+  },
+  {
+   "id": "2608.26762-f03",
+   "paper": "2608.26762",
+   "split": "dev",
+   "turn1": {
+    "question": "Which methods does Quadrat get compared with?",
+    "answer_key": "The Full census and the Transect walk."
+   },
+   "turn2": {
+    "question": "Which of those two needs fewer days?",
+    "answer_key": "The Transect walk, 12.0 days.",
+    "required": [
+     "Transect walk",
+     "12.0"
+    ],
+    "forbidden": [
+     "Full census needs fewer"
+    ],
+    "gold_locations": [
+     {
+      "section_index": 7,
+      "section_title": "5 Results",
+      "table": "Table 1",
+      "quote": "- Method = Transect walk; Accuracy / Error (%) = 2.4; Accuracy / Coverage (%) = 94.1; Effort (days) = 12.0",
+      "role": "primary"
+     }
+    ],
+    "partial_credit": "2 of 2 required facts = full; 1 of 2 = partial",
+    "cited_single": true
+   }
+  }
+ ]
+}
