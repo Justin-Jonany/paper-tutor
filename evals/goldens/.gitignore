@@ -1,0 +1,2 @@
+# the root .gitignore ignores every directory named data; the goldens must be tracked
+!data
