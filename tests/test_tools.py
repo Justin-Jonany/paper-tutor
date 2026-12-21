@@ -106,10 +106,54 @@ def test_get_table_appendix_number_and_group_label(app):
     assert "- [Flood year] Reach = Reach C; Error (%) = 3.8" in out
 
 
-def test_get_table_row_filter(app):
+def test_get_table_row_filter_on_a_table_that_fits_returns_the_whole_table(app):
+    # The wanted value may sit in a row that does not repeat the name, so a small table is never cut down.
     out = app.tool_get_table({"number": "1", "rows": "transect"}, PAPER_ID)
-    assert "Transect walk" in out and "Quadrat;" not in out and "Table 1:" in out   # caption stays
-    assert "No row contains 'zzz'" in app.tool_get_table({"number": "1", "rows": "zzz"}, PAPER_ID)
+    for method in ("Full census", "Transect walk", "Quadrat"):
+        assert f"Method = {method};" in out
+    assert "Table 1:" in out and "whole table is shown" in out and "'transect' was not applied" in out
+    out = app.tool_get_table({"number": "1", "rows": "zzz"}, PAPER_ID)   # no match, still the whole table
+    assert "Method = Quadrat;" in out and "whole table is shown" in out
+
+
+def test_get_table_row_filter_on_a_big_table_adds_the_rows_that_continue_the_match(big_app, engine):
+    big_app.CFG["tool_cap"] = 500
+    out = big_app.tool_get_table({"number": "8", "rows": "m07"}, PAPER_ID)
+    assert engine.count(out) <= 500
+    assert out.splitlines()[1].startswith("Table 8: Scores")
+    assert re.findall(r"^- .*$", out, re.M) == ["- Model = M07; Setting = base; Score = 7.1",
+                                                  "- Setting = tuned; Score = 7.2", "- Setting = full; Score = 7.3"]
+    assert "117 other row(s) of 120 left out" in out
+    # A match in a continuation row brings the row that names its entry, once, and its own followers.
+    two = big_app.tool_get_table({"number": "8", "rows": "score = 3.2"}, PAPER_ID)
+    assert re.findall(r"^- .*$", two, re.M) == ["- Model = M03; Setting = base; Score = 3.1",
+                                                  "- Setting = tuned; Score = 3.2", "- Setting = full; Score = 3.3"]
+    # Matches in two rows of one entry still bring its head once.
+    twice = big_app.tool_get_table({"number": "8", "rows": "score = 3."}, PAPER_ID)
+    assert re.findall(r"^- .*$", twice, re.M).count("- Model = M03; Setting = base; Score = 3.1") == 1
+    # Two entries that both match come back in table order, each once.
+    big_app.CFG["tool_cap"] = 1200   # room for all thirty rows, still less than the table
+    both = big_app.tool_get_table({"number": "8", "rows": "m1"}, PAPER_ID)   # M10..M19
+    assert len(re.findall(r"^- ", both, re.M)) == 30 and both.index("M10") < both.index("M19")
+    assert "No row contains 'zzz'" in big_app.tool_get_table({"number": "8", "rows": "zzz"}, PAPER_ID)
+
+
+def test_get_table_row_filter_when_the_first_column_has_no_heading_stays_on_the_matching_entry(big_app, engine):
+    # pdfparse writes such a cell as a bare value, so a row's text before its first ' = ' must not be read as a key.
+    big_app.CFG["tool_cap"] = 500
+    out = big_app.tool_get_table({"number": "9", "rows": "m07"}, PAPER_ID)
+    assert re.findall(r"^- .*$", out, re.M) == ["- M07; Setting = base; Score = 7.1", "- Setting = tuned; Score = 7.2"]
+    assert "78 other row(s) of 80 left out" in out
+    # A match in the continuation row finds the bare head above it.
+    out = big_app.tool_get_table({"number": "9", "rows": "score = 12.2"}, PAPER_ID)
+    assert re.findall(r"^- .*$", out, re.M) == ["- M12; Setting = base; Score = 12.1", "- Setting = tuned; Score = 12.2"]
+
+
+def test_matching_rows_reads_a_bare_first_value_as_an_entry_head(app):
+    rows = ["- [Group A] Method X; 4.1; Set P = 7.7", "- Set Q = 1.0; Set P = 2.0",
+            "- [Group A] Method Y; 4.2; Set P = 7.8", "- Set Q = 1.1; Set P = 2.1"]
+    assert app.matching_rows(rows, "method y") == rows[2:]
+    assert app.matching_rows(rows, "7.7") == rows[:2]
 
 
 def test_get_table_does_not_confuse_1_with_10(app):
@@ -183,6 +227,60 @@ def test_tool_call_limit_per_question(app, engine):
     results = [t["result"] for t in ev(events, "tool_call")]
     assert len(results) == 6 and ev(events, "done")[0]["tool_calls"] == 4
     assert all(r.startswith("NOT RUN") for r in results[4:]) and not any(r.startswith("NOT RUN") for r in results[:4])
+
+
+def test_an_identical_repeated_call_is_not_run_again_and_the_turn_still_answers(app, engine, monkeypatch):
+    ran = []
+    real = app.run_tool
+    monkeypatch.setattr(app, "run_tool", lambda name, args, pid: ran.append((name, args)) or real(name, args, pid))
+    engine.script(call("get_table", number="1"),
+                  # the same call, spelled differently: another case, extra spacing, an empty option
+                  call("get_table", number=" 1 ", rows=""),
+                  call("search", query="Snorkel  COUNT"), call("search", query="snorkel count"),
+                  say("Quadrat has 2.7% error [Table 1]."))
+    events = run_turn(app, ask("What is the error?"))
+    results = [t["result"] for t in ev(events, "tool_call")]
+    assert len(results) == 4 and len(ran) == 2   # two calls ran, two repeats did not
+    assert results[1] == results[3] == app.REPEATED and "already made" in results[1] and "different arguments" in results[1]
+    assert results[0].startswith("[2608.26762") and "Snorkel" in results[2]
+    done = ev(events, "done")[0]
+    assert done["tool_calls"] == 4 and ev(events, "token")   # repeats count toward the cap; the answer still came
+    assert "".join(t["text"] for t in ev(events, "token")).endswith("[Table 1].")
+    follow = engine.chat_requests()[-1]["body"]["messages"]
+    assert [m["content"] for m in follow if m["role"] == "tool"][-1] == app.REPEATED
+
+
+def test_a_call_rejected_for_its_arguments_is_not_a_made_call_and_a_scope_keeps_its_case(app, engine):
+    # 'Notes' is not a scope, so the first call looked nothing up; the corrected one must run, not be called a repeat.
+    engine.script(call("search", query="quadrat", scope="Notes"), call("search", query="quadrat", scope="notes"),
+                  call("get_table", number=""), call("get_table", number="  "), say("ok"))
+    results = [t["result"] for t in ev(run_turn(app, ask("look")), "tool_call")]
+    assert results[0].startswith("unknown scope 'Notes'")
+    assert results[1] != app.REPEATED and not results[1].startswith("unknown scope")
+    assert results[2] == results[3] == "get_table needs a table number."   # rejected twice, never "already made"
+
+
+def test_only_the_case_of_free_text_arguments_is_ignored_for_a_repeat(app):
+    assert app.call_key("search", {"query": "Snorkel  COUNT"}) == app.call_key("search", {"query": "snorkel count"})
+    assert app.call_key("search", {"query": "a", "scope": "Notes"}) != app.call_key("search", {"query": "a", "scope": "notes"})
+    assert app.call_key("read_section", {"paper": "AbC"}) != app.call_key("read_section", {"paper": "abc"})
+
+
+def test_a_different_argument_is_a_new_call(app, engine):
+    engine.script(call("get_table", number="1"), call("get_table", number="2"), call("search", query="a", scope="notes"),
+                  call("search", query="a", scope="papers"), say("ok"))
+    results = [t["result"] for t in ev(run_turn(app, ask("compare")), "tool_call")]
+    assert app.REPEATED not in results and len(results) == 4
+
+
+def test_repeats_use_up_the_cap_and_the_turn_ends_with_an_answer(app, engine):
+    # Six identical calls in a row, the model never stopping: the cap closes the tools and the loop ends.
+    engine.script(*[call("get_table", number="1") for _ in range(6)])
+    events = run_turn(app, ask("again and again"))
+    done = ev(events, "done")
+    assert done and not ev(events, "error") and done[0]["cap_hit"] is True
+    assert [t["result"] for t in ev(events, "tool_call")][1:4] == [app.REPEATED] * 3
+    assert len(engine.chat_requests()) == 6 and "kept asking for tools" in ev(events, "replace")[-1]["text"]
 
 
 def test_no_tools_offered_after_the_limit(app, engine):

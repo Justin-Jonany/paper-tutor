@@ -141,9 +141,10 @@ def test_enter_sends_and_shift_enter_adds_a_line(page, tutor_server, engine, wat
     assert watched == []
 
 
-@pytest.fixture(scope="module")
-def two_papers(start_tutor, tmp_path_factory):
-    d = tmp_path_factory.mktemp("two_papers")
+@pytest.fixture
+def two_papers(start_tutor, tmp_path):
+    """A fresh data folder per test: the chats are saved now, so a shared one would carry them from test to test."""
+    d = tmp_path
     blocks = json.loads((FIX / "synth" / "blocks.json").read_text())
     make_package(d / "library", PAPER_ID, blocks, title="First paper")
     make_package(d / "library", "second-paper", blocks, title="Second paper")
@@ -187,15 +188,13 @@ def test_switching_papers_during_an_answer_loses_nothing(page, two_papers, engin
     page.fill("#q", "slow one")
     page.press("#q", "Enter")
     expect(page.locator(".msg.bot")).to_contain_text("one two")
-    # Hold on to the answer's element: it leaves the page when the other paper is shown, but keeps being written to.
-    seen = page.evaluate("() => { window.__first = document.querySelector('.msg.bot'); return window.__first.textContent.length; }")
     pick(page, "Second paper")
     expect(page.locator("#log .msg")).to_have_count(0)
     expect(page.locator("#send")).to_be_disabled()   # one answer at a time
     expect(page.locator("#chat-reason")).to_contain_text("Another answer is still being written")
     expect(page.locator("#stop")).to_be_enabled()
-    page.wait_for_function(f"() => window.__first.textContent.length > {seen}")   # more tokens arrived while it was out of sight
-    expect(page.locator("#log .msg")).to_have_count(0)   # and none of them landed in the second paper's log
+    expect(page.locator("#stop")).to_be_disabled(timeout=15000)   # the answer finished while out of sight ...
+    expect(page.locator("#log .msg")).to_have_count(0)   # ... and none of it landed in the second paper's log
     pick(page, "First paper")
     expect(page.locator(".msg.bot")).to_have_text(full, timeout=15000)
     expect(page.locator("#send")).to_be_enabled()
@@ -217,6 +216,28 @@ def test_math_is_added_before_the_sanitiser_runs_so_nothing_slips_past_it(page, 
       .flatMap((e) => e.getAttributeNames()).filter((n) => n.includes('katex'))""") == []
     expect(page.locator(".msg.bot a")).to_have_count(2)
     assert watched == []
+
+
+def test_an_answer_cannot_cover_the_page_with_a_styled_element_even_after_a_reload(page, tutor_server, engine, watched):
+    engine.script(say('Before.\n\n<div id="ovl" class="katex" style="position:fixed;inset:0;z-index:99999">cover</div>\n\n'
+                      '<form><input name=x><button>go</button></form> After $c^2$ and a table:\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n```\ncode here\n```'))
+    open_ready(page, tutor_server)
+    page.fill("#q", "cover it")
+    page.press("#q", "Enter")
+    expect(page.locator(".msg.bot .katex")).to_have_count(1)   # the real math only: the model's own class is gone
+    expect(page.locator("#send")).to_be_enabled()
+    page.reload()   # answers are saved: what is in one comes back whenever its chat opens
+    expect(page.locator(".msg.bot")).to_contain_text("cover")
+    expect(page.locator(".msg.bot .katex")).to_have_count(1)
+    expect(page.locator(".msg.bot table td")).to_have_text(["1", "2"])
+    expect(page.locator(".msg.bot pre")).to_contain_text("code here")
+    expect(page.locator(".msg.bot form, .msg.bot input, .msg.bot button")).to_have_count(0)
+    assert page.evaluate("document.querySelector('.msg.bot [style]:not(.katex *):not(.katex)')") is None   # KaTeX's own styles stay
+    assert page.evaluate("document.getElementById('ovl')") is None
+    assert page.evaluate("document.elementFromPoint(20, 20).closest('.msg.bot')") is None
+    page.click("#stab-chats")
+    expect(page.locator("#pane-chats")).to_be_visible()
+    assert [w for w in watched if "/pdf" not in w] == []   # the reload can cut off the PDF still loading
 
 
 def test_links_in_answers_open_in_a_new_tab(page, tutor_server, engine, watched):
@@ -247,6 +268,37 @@ def test_what_the_reader_types_is_text_and_never_runs(page, tutor_server, engine
     assert watched == []
 
 
+def test_the_draft_of_one_paper_leaves_the_box_at_once_and_cannot_be_sent_into_another_papers_chat(page, two_papers, engine, watched):
+    held, hold = [], []
+
+    def handle(route):
+        if hold:
+            held.append(route)
+        else:
+            route.continue_()
+    page.route("**/api/chats?paper=*", handle)
+    page.goto(two_papers.base)
+    expect(page.locator(".paper")).to_have_count(2)
+    with page.expect_response(lambda r: "paper=second-paper" in r.url and "/api/chats" in r.url):
+        pick(page, "Second paper")
+    page.evaluate("0")   # its chats have arrived: the box is the reader's now
+    page.fill("#q", "a draft for the second paper")
+    hold.append(1)   # the first paper's chats now take their time to arrive
+    pick(page, "First paper")
+    expect(page.locator("#q")).to_have_value("")
+    page.press("#q", "Enter")
+    assert engine.chat_requests() == []
+    hold.clear()
+    for r in held:
+        r.continue_()
+    expect(page.locator("#send")).to_be_enabled()
+    expect(page.locator("#q")).to_have_value("")
+    assert json.loads(two_papers.get("/api/chats")[1])["chats"] == []   # nothing was sent into any chat
+    pick(page, "Second paper")
+    expect(page.locator("#q")).to_have_value("a draft for the second paper")
+    assert [w for w in watched if "/pdf" not in w and "Transport destroyed" not in w] == []   # a PDF still loading is cut off by the switch
+
+
 def test_new_chat_clears_only_the_open_paper(page, two_papers, engine, watched):
     engine.script(say("A answer"), say("B answer"))
     page.goto(two_papers.base)
@@ -263,4 +315,132 @@ def test_new_chat_clears_only_the_open_paper(page, two_papers, engine, watched):
     expect(page.locator("#log .msg")).to_have_count(0)
     pick(page, "First paper")
     expect(page.locator(".msg.bot")).to_have_text("A answer")
+    assert watched == []
+
+
+def hold_chat_lists(page):
+    """Delay every GET /api/chats?paper= until release() is called: the slow machine, made exact."""
+    held, hold = [], [1]
+
+    def handle(route):
+        if hold:
+            held.append(route)
+        else:
+            route.continue_()
+    page.route("**/api/chats?paper=*", handle)
+
+    def release():
+        hold.clear()
+        for r in held:
+            r.continue_()
+        held.clear()
+    return held, release
+
+
+def questions_in(two_papers, paper_id):
+    out = []
+    for c in json.loads(two_papers.get("/api/chats?paper=" + paper_id)[1])["chats"]:
+        view = json.loads(two_papers.get("/api/chats/" + c["id"])[1])
+        out += [m["content"] for m in view["messages"] if m["role"] == "user"]
+    return out
+
+
+def test_what_is_typed_while_the_new_papers_chats_are_loading_stays_in_the_box(page, two_papers, engine, watched):
+    engine.script(say("Answer about the first."), say("Answer about the second."))
+    page.goto(two_papers.base)
+    expect(page.locator(".paper")).to_have_count(2)
+    pick(page, "First paper")
+    page.fill("#q", "question one")
+    page.press("#q", "Enter")
+    expect(page.locator(".msg.bot")).to_have_text("Answer about the first.")
+    held, release = hold_chat_lists(page)
+    pick(page, "Second paper")
+    page.fill("#q", "typed during the load")
+    release()
+    expect(page.locator("#log .msg")).to_have_count(0)
+    page.wait_for_function("() => !document.getElementById('chat-reason').textContent")   # the page has settled
+    expect(page.locator("#q")).to_have_value("typed during the load")   # not wiped when the chats arrived
+    page.press("#q", "Enter")
+    expect(page.locator(".msg.bot")).to_have_text("Answer about the second.")
+    assert questions_in(two_papers, "second-paper") == ["typed during the load"]
+    assert questions_in(two_papers, PAPER_ID) == ["question one"]
+    assert watched == []
+
+
+def test_enter_pressed_while_the_new_papers_chats_are_loading_asks_that_paper_once(page, two_papers, engine, watched):
+    engine.script(say("Answer about the first."), say("Answer about the second."))
+    page.goto(two_papers.base)
+    expect(page.locator(".paper")).to_have_count(2)
+    pick(page, "First paper")
+    page.fill("#q", "question one")
+    page.press("#q", "Enter")
+    expect(page.locator(".msg.bot")).to_have_text("Answer about the first.")
+    held, release = hold_chat_lists(page)
+    pick(page, "Second paper")
+    page.fill("#q", "pressed during the load")
+    page.press("#q", "Enter")
+    page.wait_for_timeout(200)   # the question is waiting for the chats; nothing has been sent anywhere
+    assert engine.chat_requests()[1:] == []
+    release()
+    expect(page.locator(".msg.bot")).to_have_text("Answer about the second.")
+    expect(page.locator("#q")).to_have_value("")
+    assert questions_in(two_papers, "second-paper") == ["pressed during the load"]
+    assert questions_in(two_papers, PAPER_ID) == ["question one"]
+    assert len(engine.chat_requests()) == 2
+    assert watched == []
+
+
+def test_media_and_svg_images_in_an_answer_are_never_requested_but_the_math_s_own_svg_stays(page, tutor_server, engine, watched):
+    remote = "http://203.0.113.9"   # a documentation address: nothing answers there, so any request would also fail
+    reqs = []
+    page.on("request", lambda r: reqs.append(r.url) if "203.0.113.9" in r.url else None)
+    engine.script(say("Start.\n\n"
+                      f'<video poster="{remote}/p.png" src="{remote}/v.mp4"></video>\n\n'
+                      f'<audio src="{remote}/a.mp3"></audio>\n\n'
+                      f'<svg width="20" height="20"><image href="{remote}/i.png" width="10" height="10"/></svg>\n\n'
+                      f'<picture><source srcset="{remote}/s.png"><track src="{remote}/t.vtt"></picture>\n\n'
+                      "A root $\\sqrt{x+1}$ and an arrow $A \\xrightarrow{f} B$. End."))
+    open_ready(page, tutor_server)
+    page.fill("#q", "go")
+    page.press("#q", "Enter")
+    expect(page.locator("#send")).to_be_enabled()
+    expect(page.locator(".msg.bot .katex")).to_have_count(2)
+    expect(page.locator(".msg.bot")).to_contain_text("End.")
+    expect(page.locator(".msg.bot video, .msg.bot audio, .msg.bot source, .msg.bot track, .msg.bot picture, .msg.bot image")).to_have_count(0)
+    assert page.locator(".msg.bot .katex svg").count() >= 2   # KaTeX draws the root sign and the arrow with svg
+    assert page.locator(".msg.bot .katex svg path").count() >= 2
+    assert page.evaluate("document.querySelectorAll('.msg.bot > svg, .msg.bot :not(.katex *) > svg').length") == 0
+    page.reload()   # the saved answer goes through the same sanitiser when its chat opens
+    expect(page.locator(".msg.bot .katex")).to_have_count(2)
+    assert reqs == []
+    assert [w for w in watched if "/pdf" not in w] == []   # no CSP violation was logged
+
+
+def test_the_panel_says_when_a_turn_was_dropped_for_the_passages(page, tutor_server, engine, watched):
+    # The server's side is tested in test_autosearch.py; this is the page showing the reason it sends.
+    reason = "to make room for the passages found for this question"
+
+    def patch(route):
+        real = route.fetch()
+        out = []
+        for line in real.text().split("\n"):
+            if line.startswith("data: ") and json.loads(line[6:]).get("type") == "context":
+                ev = json.loads(line[6:])
+                ev["dropped_turns"] = [{"role": "user", "preview": "the oldest question", "tokens": 321, "reason": reason},
+                                       {"role": "user", "preview": "an older one", "tokens": 99, "reason": ""}]
+                line = "data: " + json.dumps(ev)
+            out.append(line)
+        route.fulfill(response=real, body="\n".join(out))
+
+    engine.script(say("fine"))
+    open_ready(page, tutor_server)
+    page.route("**/api/chat", lambda r: patch(r) if r.request.method == "POST" else r.continue_())
+    page.fill("#q", "a question")
+    page.press("#q", "Enter")
+    expect(page.locator(".msg.bot")).to_have_text("fine")
+    page.click("#tab-ctx")
+    items = page.locator("#panel h3.dropped + ul li")
+    expect(items).to_have_count(2)
+    expect(items.nth(0)).to_contain_text("(321 tokens) — " + reason)
+    assert "—" not in items.nth(1).inner_text()
     assert watched == []

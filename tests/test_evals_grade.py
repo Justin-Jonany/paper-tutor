@@ -459,3 +459,141 @@ def test_judge_items_carry_only_four_things():
     item = grade.blind_item(BY_ID[f"{PAPER}-f01"], "an answer")
     assert set(item) == {"question", "answer_key", "required", "answer"}
     assert BY_ID[f"{PAPER}-f01"]["turns"][0] in item["question"] and BY_ID[f"{PAPER}-f01"]["turns"][1] in item["question"]
+
+
+# ---- --judge-all: the judge grades every answer, code's verdict kept beside it ----------
+ALL = {**JUDGED, f"{PAPER}-q01": None}
+
+
+def judge_calls(j):
+    return [json.loads(l) for l in j["log"].read_text().splitlines()] if j["log"].exists() else []
+
+
+def test_judge_all_sends_every_item_and_keeps_the_code_verdict(judged, capsys):
+    assert run_grade(judged, "--judge-cmd", judged["cmd"], "--run-judge", "--judge-all") == 0
+    assert len(judge_calls(judged)) == 5            # the four undecided items and the one code was certain about
+    by_id = {k[2]: v for k, v in latest(judged).items()}
+    assert set(by_id) == set(ALL)                   # the errored call is not graded
+    assert all(v["graded_by"] == "judge" and not v["needs_judge"] for v in by_id.values())
+    assert {i: by_id[i]["code_outcome"] for i in JUDGED} == {i: "needs_judge" for i in JUDGED}
+    q01 = by_id[f"{PAPER}-q01"]
+    assert q01["code_outcome"] == "correct" and q01["outcome"] == "wrong"     # the stub says wrong without a marker: the judge's word is final
+    assert {i: by_id[i]["outcome"] for i in JUDGED} == JUDGED
+
+
+def test_judge_all_without_run_judge_only_counts(judged, capsys):
+    assert run_grade(judged, "--judge-cmd", judged["cmd"], "--judge-all") == 0
+    assert "judge calls needed: 5" in capsys.readouterr().out and not judged["log"].exists()
+
+
+def test_judge_all_is_resumable_and_never_judges_an_item_twice(judged, capsys):
+    args = ("--judge-cmd", judged["cmd"], "--run-judge", "--judge-all")
+    assert run_grade(judged, *args) == 0
+    assert run_grade(judged, *args) == 0
+    assert len(judge_calls(judged)) == 5
+    assert "judge calls needed: 0" in capsys.readouterr().out
+    # a new call added later is the only one sent
+    recs = [json.loads(l) for l in judged["res"].read_text().splitlines()]
+    extra = {**recs[0], "id": f"{PAPER}-q25", "repeat": 1, "answer": "Another loose reply. LABEL=partial"}
+    judged["res"].write_text(judged["res"].read_text() + json.dumps(extra) + "\n")
+    assert run_grade(judged, *args) == 0
+    assert len(judge_calls(judged)) == 6
+
+
+def test_judge_all_after_a_default_run_judges_only_what_was_not_judged(judged):
+    assert run_grade(judged, "--judge-cmd", judged["cmd"], "--run-judge") == 0
+    assert len(judge_calls(judged)) == 4
+    assert run_grade(judged, "--judge-cmd", judged["cmd"], "--run-judge", "--judge-all") == 0
+    assert len(judge_calls(judged)) == 5            # only q01 was left
+    by_id = {k[2]: v for k, v in latest(judged).items()}
+    assert "code_outcome" not in by_id[f"{PAPER}-q10"] and by_id[f"{PAPER}-q01"]["code_outcome"] == "correct"
+
+
+def test_judge_all_stays_blind(judged):
+    assert run_grade(judged, "--judge-cmd", judged["cmd"], "--run-judge", "--judge-all") == 0
+    for c in judge_calls(judged):
+        assert "secret-model-label" not in c["prompt"] and "Zcond" not in c["prompt"] and "code_outcome" not in c["prompt"]
+        assert c["ls"] == []
+
+
+def test_judge_all_failure_on_one_item_falls_back_and_is_counted(judged, capsys):
+    recs = [json.loads(l) for l in judged["res"].read_text().splitlines()]
+    next(r for r in recs if r["id"] == f"{PAPER}-q01")["answer"] = "It is 2.4%. LABEL=fail"
+    judged["res"].write_text("".join(json.dumps(r) + "\n" for r in recs))
+    stub = judged["tmp"] / "failing.py"
+    stub.write_text(FAILING_STUB)
+    cmd = f"{sys.executable} {stub} {judged['log']}"
+    assert run_grade(judged, "--judge-cmd", cmd, "--run-judge", "--judge-all") == 1
+    assert "4 labelled, 1 failed" in capsys.readouterr().out
+    by_id = {k[2]: v for k, v in latest(judged).items()}
+    q01 = by_id[f"{PAPER}-q01"]
+    assert q01["graded_by"] == "code" and q01["outcome"] == "correct" and "code_outcome" not in q01
+    # the next run tries only that item again
+    judged["log"].unlink()
+    judged["res"].write_text(judged["res"].read_text().replace(" LABEL=fail", " LABEL=correct"))
+    assert run_grade(judged, "--judge-cmd", judged["cmd"], "--run-judge", "--judge-all") == 0
+    assert len(judge_calls(judged)) == 1
+    assert latest(judged)[next(k for k in latest(judged) if k[2] == f"{PAPER}-q01")]["graded_by"] == "judge"
+
+
+def test_without_judge_all_only_undecided_items_are_sent_and_no_code_verdict_is_added(judged):
+    assert run_grade(judged, "--judge-cmd", judged["cmd"], "--run-judge") == 0
+    assert len(judge_calls(judged)) == 4
+    assert all("code_outcome" not in v for v in latest(judged).values())
+    assert {k[2]: v["graded_by"] for k, v in latest(judged).items()}[f"{PAPER}-q01"] == "code"
+
+
+# ---- a kill in the middle of the judge calls keeps the labels already returned ----------
+# Kills the grading process (the stub's parent) during its 4th call, once.
+KILLER = textwrap.dedent('''
+    import json, os, re, signal, sys
+    prompt = sys.stdin.read()
+    log = sys.argv[1]
+    with open(log, "a") as f:
+        f.write("x\\n")
+    n = sum(1 for _ in open(log))
+    if n == 4 and not os.path.exists(log + ".killed"):
+        open(log + ".killed", "w").close()
+        os.kill(os.getppid(), signal.SIGKILL)
+    m = re.search(r"LABEL=(\\w+)", prompt)
+    print(json.dumps({"label": m.group(1) if m else "wrong", "reason": "stub"}))
+''')
+
+
+def test_a_kill_during_judge_all_keeps_the_labels_already_returned(judged):
+    import subprocess
+    stub = judged["tmp"] / "killer.py"
+    stub.write_text(KILLER)
+    log = judged["tmp"] / "kill.log"
+    args = [sys.executable, str(ROOT / "evals" / "grade.py"), "--results", str(judged["res"]), "--goldens", str(GOLDENS),
+            "--out", str(judged["grades"]), "--judge-cmd", f"{sys.executable} {stub} {log}", "--run-judge", "--judge-all"]
+    first = subprocess.run(args, capture_output=True, text=True)
+    assert first.returncode != 0
+    kept = [g for g in common.read_jsonl(judged["grades"])[0] if g.get("graded_by") == "judge"]
+    assert len(kept) == 3                                       # calls 1-3 were written before the kill on call 4
+    before = len(log.read_text().splitlines())
+    assert subprocess.run(args, capture_output=True, text=True).returncode == 0
+    assert len(log.read_text().splitlines()) - before == 2      # only the two unlabelled items are sent again
+    by_id = {k[2]: v for k, v in latest(judged).items()}
+    assert {i: by_id[i]["outcome"] for i in JUDGED} == JUDGED and by_id[f"{PAPER}-q01"]["outcome"] == "wrong"
+
+
+# ---- the judge command may print the CLI's --output-format json envelope ----------------
+def _judge_printing(tmp_path, payload):
+    stub = tmp_path / "env.py"
+    stub.write_text("import sys, json\nsys.stdin.read()\nprint(json.dumps(%r))\n" % (payload,))
+    return grade.CommandJudge(f"{sys.executable} {stub}")
+
+
+ONE_ITEM = [{"question": "q", "answer_key": "k", "required": ["a"], "answer": "x"}]
+
+
+def test_a_json_envelope_from_the_cli_yields_its_label(tmp_path):
+    j = _judge_printing(tmp_path, {"type": "result", "is_error": False,
+                                   "result": '{"label": "partial", "reason": "ok"}'})
+    assert j.judge(ONE_ITEM) == ["partial"] and j.errors == 0
+
+
+def test_an_error_envelope_is_a_failed_call(tmp_path):
+    j = _judge_printing(tmp_path, {"type": "result", "is_error": True, "result": '{"label": "correct"}'})
+    assert j.judge(ONE_ITEM) == [None] and j.errors == 1

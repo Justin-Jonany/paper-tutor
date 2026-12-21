@@ -3,9 +3,16 @@ import { $, fmt, store } from "./util.js";
 import { initLayout } from "./layout.js";
 import { createLibrary } from "./library.js";
 import { closePdf, openPdf } from "./viewer.js";
+import { initSelection } from "./selection.js";
+import { initRegion } from "./region.js";
+import { highlights } from "./highlights.js";
 import { chat, initChat } from "./chat.js";
+import { initSidebar, showSideTab } from "./sidebar.js";
+import { initChatList } from "./chatlist.js";
+import { initModels, models } from "./models.js";
+import { warm } from "./warm.js";
 
-let openId = null, first = true;
+let openId = null, first = true, warmId = null;
 
 function open(entry) {
   if (!entry || entry.id === openId) return;
@@ -13,7 +20,17 @@ function open(entry) {
   store.set("last", entry.id);
   library.select(entry.id);
   openPdf(entry.id);
+  highlights.setPaper(entry.id);
   chat.setPaper(entry);
+  warmUp(entry);
+}
+
+// The app reads the open paper into the model before the first question; a paper still being parsed is asked for once
+// it is ready.
+function warmUp(entry) {
+  if (entry.state !== "ready" || warmId === entry.id) return;
+  warmId = entry.id;
+  warm.open(entry.id);
 }
 
 function onPapers(papers) {
@@ -29,19 +46,21 @@ function onPapers(papers) {
   }
   const entry = papers.find((p) => p.id === openId);
   if (openId && !entry) { closeOpen(); return; }   // removed behind our back
-  if (entry) chat.setPaper(entry);
+  if (entry) { chat.setPaper(entry); warmUp(entry); }
 }
 
 function closeOpen() {
-  openId = null;
+  openId = warmId = null;
   store.del("last");
   closePdf();
+  highlights.setPaper(null);
   chat.setPaper(null);
 }
 
 const library = createLibrary({
   onOpen: open,
   onPapers,
+  onDrop: () => showSideTab("lib"),
   onRemoved(id) { chat.drop(id); if (id === openId) closeOpen(); },
 });
 
@@ -50,13 +69,37 @@ const library = createLibrary({
 for (const ev of ["dragover", "drop"]) window.addEventListener(ev, (e) => { if (!e.target.closest?.("input, textarea")) e.preventDefault(); });
 
 initLayout();
+initSidebar();
 initChat();
+initModels();
+// A model finished loading while a paper is open: the paper has to be read into this one, too.
+let loadedModel = null;
+models.onChange(() => {
+  const now = models.loaded();
+  if (now && now !== loadedModel && openId) warm.open(openId);
+  loadedModel = now;
+});
+initChatList();
+highlights.init();
+initSelection({
+  ask(quotes) { chat.addQuotes(quotes); chat.focus(); },
+  explain: (quotes) => chat.explain(quotes),
+  add: (quotes) => chat.addQuotes(quotes),
+  highlight: (quotes) => highlights.add(quotes),
+});
+initRegion({ onRegion: (r) => chat.addRegion(r), onProblem: (t) => chat.problem(t) });
 library.refresh();
 
 async function health() {
   try {
     const h = await (await fetch("/api/health")).json();
-    $("engine").textContent = h.engine === "ok" ? `engine ${h.url} ok, context ${fmt(h.ctx)}` : `engine DOWN (${h.url})`;
+    $("engine").textContent = h.engine === "ok" ? `engine ${h.url} ok, context ${fmt(h.ctx)}`
+      : h.loading ? `engine starting (${h.url})` : `engine DOWN (${h.url})`;
+    // One plain line when the saved chats are not as the reader left them.
+    const c = h.chats, note = $("health-note");
+    note.textContent = !c ? "" : !c.ok ? `Saved chats are unavailable: ${c.error}`
+      : c.recovered ? `The saved-chats file could not be read and was set aside${c.recovered.moved_to ? " as " + c.recovered.moved_to : ""}; chats start empty again.` : "";
+    note.hidden = !note.textContent;
   } catch { $("engine").textContent = "tutor server not reachable"; }
 }
 health(); setInterval(health, 15000);

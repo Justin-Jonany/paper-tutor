@@ -56,7 +56,10 @@ def test_drops_are_visible_to_the_page_and_to_the_model(app, engine):
     context = ev(events, "context")[0]
     assert context["dropped"], "the panel needs a list of what was dropped"
     names = [d["name"].replace("paper: ", "") for d in context["dropped"]]
-    assert names[0] == "2 Related Work"            # DROP_ORDER: related work goes first
+    appendix = {x["title"] for x in app.load_paper(PAPER_ID)["sections"] if x["appendix"]}
+    main_names = [n for n in names if n not in appendix]
+    assert names[:len(names) - len(main_names)] == [n for n in names if n in appendix]   # the appendix goes before any main text
+    assert main_names[0] == "2 Related Work"       # then DROP_ORDER: related work goes first
     assert {i["name"] for i in context["items"] if i["status"] == "dropped"} >= {f"paper: {n}" for n in names}
     system = sent_messages(engine)[0]["content"]
     assert "=== LOADING NOTICE ===" in system
@@ -64,6 +67,21 @@ def test_drops_are_visible_to_the_page_and_to_the_model(app, engine):
         assert n in system.split("=== LOADING NOTICE ===")[1]   # the model is told, by name, what is missing
         assert f"## {n}\n" not in system                        # and the text really is gone
     assert engine.count(system) <= context["fixed_limit"]
+
+
+def test_a_prompt_that_measures_over_the_limit_after_the_first_drops_goes_on_in_the_same_order(app):
+    # The loading notice is not part of the per-section sum the first pass uses, so a limit that the main text just
+    # fits is still exceeded once the appendix is gone; what goes next must be what the order says, not the end.
+    total = full_fixed_tokens(app)
+    appendix = {x["title"] for x in app.load_paper(PAPER_ID)["sections"] if x["appendix"]}
+    for limit in range(total - 1, 0, -1):   # the largest limit at which that second pass reaches the main text
+        app.CFG["fixed_limit"] = limit
+        dropped = app.build_fixed(PAPER_ID)[2]
+        second = [d["name"].replace("paper: ", "") for d in dropped if d["reason"].startswith("whole prompt measured")]
+        if any(n not in appendix for n in second):
+            break
+    assert appendix <= {d["name"].replace("paper: ", "") for d in dropped}   # the appendix goes before any main text
+    assert [n for n in second if n not in appendix][0] == "2 Related Work", dropped   # not "Acknowledgments", the end
 
 
 def test_last_resort_keeps_the_method_after_the_sections_around_it(app):
@@ -206,8 +224,18 @@ def test_result_is_withheld_when_no_room_is_left(big_app, engine):
     assert "context window full" in tool["result"] and tool["tokens"] == 0
 
 
-@pytest.mark.xfail(strict=True, reason="Each parallel result is sized against the same stale usage, so four "
-                   "results of 2500 tokens can overflow the window together (room is not reduced per result).")
+def test_a_result_the_model_never_saw_does_not_make_the_call_a_repeat(big_app, engine):
+    ctx = 12000
+    set_cfg(big_app, engine, ctx=ctx, max_gen=100)
+    same = ("read_section", {"section": "Appendix C"})
+    engine.script(Turn(tool_calls=[same], usage={"prompt_tokens": ctx, "completion_tokens": 0}),   # no room: result withheld
+                  Turn(tool_calls=[same], usage={"prompt_tokens": 500, "completion_tokens": 10}),
+                  say("done"))
+    results = [t["result"] for t in ev(run_turn(big_app, ask("Read appendix C")), "tool_call")]
+    assert "context window full" in results[0]
+    assert big_app.REPEATED not in results and "Appendix C" in results[1]
+
+
 def test_four_parallel_tool_results_never_overflow(big_app, engine):
     ctx = 9000
     set_cfg(big_app, engine, ctx=ctx, max_gen=100)
@@ -257,3 +285,38 @@ def test_app_runs_with_no_notes_as_shipped(engine, data_dir, tmp_path, monkeypat
     assert "system.md" in names and any(n.startswith("paper: ") for n in names)
     assert not any(i["status"] in ("missing", "error") for i in context["items"])
     assert ev(events, "done") and not ev(events, "error")
+
+
+def appendix_titles(app):
+    return {s["title"] for s in app.load_paper(PAPER_ID)["sections"] if s["appendix"]}
+
+
+def test_appendix_is_in_the_fixed_prompt_when_the_paper_fits(app):
+    total = full_fixed_tokens(app)
+    app.CFG["fixed_limit"] = total
+    text, items, dropped, _ = app.build_fixed(PAPER_ID)
+    loaded = {i["name"].replace("paper: ", "") for i in items if i["status"] == "loaded"}
+    assert appendix_titles(app) and appendix_titles(app) <= loaded and not dropped
+    assert "## Appendix A Proof of the estimator\n" in text
+    assert "References" not in loaded and "Preamble" not in loaded   # references and front matter stay out
+
+
+def test_appendix_is_dropped_before_any_main_section_and_the_drop_is_listed(app):
+    total = full_fixed_tokens(app)
+    appendix = appendix_titles(app)
+    app.CFG["fixed_limit"] = total - 1
+    text, items, dropped, measured = app.build_fixed(PAPER_ID)
+    names = [d["name"].replace("paper: ", "") for d in dropped]
+    assert names and set(names) <= appendix and measured <= total - 1    # only the appendix went, as little as needed
+    assert {i["name"].replace("paper: ", "") for i in items if i["status"] == "dropped"} == set(names)
+    notice = text.split("=== LOADING NOTICE ===")[1]
+    assert all(n in notice for n in names)
+    # Lower still: every appendix section is gone before the first main section is.
+    app.CFG["fixed_limit"] = total - 100
+    seen_main = False
+    dropped = app.build_fixed(PAPER_ID)[2]
+    assert "the appendix goes first" in dropped[0]["reason"]
+    for d in dropped:
+        is_appendix = d["name"].replace("paper: ", "") in appendix
+        assert not (is_appendix and seen_main)
+        seen_main = seen_main or not is_appendix

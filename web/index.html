@@ -17,23 +17,41 @@
   <button id="toggle-chat" type="button" aria-pressed="true" title="Show or hide the chat (Alt+2)">Chat</button>
   <span id="engine">engine: checking</span>
 </header>
+<div id="health-note" class="warn" role="status" hidden></div>
 <main id="app">
-  <aside id="library" aria-label="Library">
-    <div class="side-head"><h2>Library</h2></div>
-    <div class="adders">
-      <button id="pick" type="button">Add PDFs...</button>
-      <input id="file" type="file" accept=".pdf,application/pdf" multiple hidden>
-      <span class="mut">or drop PDF files here</span>
-      <form id="arxiv-form">
-        <textarea id="arxiv-ids" rows="2" aria-label="arXiv ids or links" placeholder="arXiv ids or links, separated by spaces, commas or new lines"></textarea>
-        <button id="arxiv-add" type="submit">Add from arXiv</button>
-      </form>
-      <ul id="results" aria-live="polite"></ul>
-      <button id="clear-results" type="button" hidden>Clear messages</button>
+  <aside id="library" aria-label="Library, chats and highlights">
+    <div id="side-tabs" class="tabs" role="group" aria-label="Left panel">
+      <button id="stab-lib" type="button" aria-pressed="true">Library</button>
+      <button id="stab-chats" type="button" aria-pressed="false" title="The chats of the open paper">Chats</button>
+      <button id="stab-marks" type="button" aria-pressed="false" title="The highlights of the open paper">Highlights</button>
     </div>
-    <div id="libnote" class="mut"></div>
-    <ul id="papers"></ul>
-    <!-- Room for the saved-chats list a later change adds under the papers. -->
+    <div id="pane-lib" class="pane">
+      <div class="side-head"><h2>Library</h2></div>
+      <div class="adders">
+        <button id="pick" type="button">Add PDFs...</button>
+        <input id="file" type="file" accept=".pdf,application/pdf" multiple hidden>
+        <span class="mut">or drop PDF files here</span>
+        <form id="arxiv-form">
+          <textarea id="arxiv-ids" rows="2" aria-label="arXiv ids or links" placeholder="arXiv ids or links, separated by spaces, commas or new lines"></textarea>
+          <button id="arxiv-add" type="submit">Add from arXiv</button>
+        </form>
+        <ul id="results" aria-live="polite"></ul>
+        <button id="clear-results" type="button" hidden>Clear messages</button>
+      </div>
+      <div id="libnote" class="mut"></div>
+      <ul id="papers"></ul>
+    </div>
+    <div id="pane-chats" class="pane" hidden>
+      <div class="side-head"><h2>Chats</h2><button id="cl-new" type="button" disabled>New chat</button></div>
+      <input id="cl-q" type="search" aria-label="Search the chats of this paper" placeholder="Search the chats of this paper" autocomplete="off" disabled>
+      <div id="cl-note" class="mut" role="status"></div>
+      <ul id="cl-list"></ul>
+    </div>
+    <div id="pane-marks" class="pane" hidden>
+      <div class="side-head"><h2>Highlights</h2></div>
+      <div id="hl-note" class="mut" role="status"></div>
+      <ul id="hl-list"></ul>
+    </div>
   </aside>
   <div id="div-lib" class="divider" role="separator" aria-orientation="vertical" aria-label="Resize the library" aria-valuenow="0" tabindex="0" title="Drag to resize, double-click to reset"></div>
   <section id="reader" aria-label="PDF">
@@ -49,6 +67,7 @@
       <button id="v-zin" type="button" aria-label="Zoom in" title="Zoom in (+)" disabled>+</button>
       <button id="v-fit" type="button" title="Fit to width (0)" disabled>Fit width</button>
       <button id="v-find-toggle" type="button" aria-pressed="false" title="Find in the paper (Ctrl+F)" disabled>Find</button>
+      <button id="v-region" type="button" aria-pressed="false" title="Drag a rectangle on a page to ask about it (Esc leaves)" disabled>Select region</button>
     </div>
     <form id="vfind" hidden>
       <input id="v-q" type="search" aria-label="Find in the paper" placeholder="Find in the paper" autocomplete="off">
@@ -64,6 +83,7 @@
         <div id="vcontainer" tabindex="0"><div id="viewer" class="pdfViewer"></div></div>
         <div id="vempty" class="vmsg">Open a paper from the library to read it here.</div>
         <div id="vmsg" class="vmsg" role="status" hidden></div>
+        <div id="region-cap" hidden><div id="region-box" hidden></div></div>
       </div>
     </div>
   </section>
@@ -71,22 +91,32 @@
   <section id="chat" aria-label="Chat">
     <div class="chat-head">
       <span id="chat-title" class="mut"></span>
+      <div id="model-pick">
+        <button id="model-btn" type="button" aria-haspopup="true" aria-expanded="false" title="The model that writes the answers">Model: checking</button>
+        <div id="model-menu" role="menu" aria-label="Models" hidden></div>
+      </div>
       <span class="tabs">
         <button id="tab-chat" type="button" aria-pressed="true">Chat</button>
         <button id="tab-ctx" type="button" aria-pressed="false" title="What the model sees">Context</button>
       </span>
       <button id="new" type="button" disabled>New chat</button>
+      <button id="export" type="button" disabled title="Download this chat as a Markdown file">Export</button>
       <button id="stop" type="button" disabled>Stop</button>
     </div>
+    <div id="model-note" class="reason" role="status" hidden></div>
+    <div id="warm-note" role="status" hidden></div>
     <div class="logwrap">
       <div id="log"></div>
       <button id="jump" type="button" hidden>Jump to latest</button>
       <div id="panel" hidden></div>
     </div>
     <div id="chat-reason" class="reason" role="status" hidden></div>
+    <div id="chat-flash" class="reason bad" role="alert" hidden></div>
     <form id="form">
       <div class="qwrap">
         <div id="q-grip" role="separator" aria-orientation="horizontal" title="Drag to make the box taller, double-click to reset"></div>
+        <div id="q-banner" hidden></div>
+        <div id="q-chips" hidden></div>
         <textarea id="q" rows="2" placeholder="Ask about the paper. Enter sends, Shift+Enter adds a line."></textarea>
       </div>
       <button id="send" type="submit">Send</button>

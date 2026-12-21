@@ -54,6 +54,7 @@ def test_every_state_is_shown_the_way_it_is(page, tutor_server, watched):
         entry("l", "Poor text one", "ready", low_quality=True, flagged_pages=3),
         entry("o", "One flagged page", "ready", flagged_pages=1),
     ])
+    page.route("**/api/papers/r/highlights", lambda route: route.fulfill(json={"highlights": []}))   # the paper the page opens is not on the server
     page.goto(tutor_server.base)
     expect(page.locator(".paper")).to_have_count(6)
     expect(row(page, "Queued one")).to_have_attribute("data-state", "queued")
@@ -68,8 +69,8 @@ def test_every_state_is_shown_the_way_it_is(page, tutor_server, watched):
     expect(f).to_have_attribute("data-state", "failed")
     expect(f.locator(".perr")).to_have_text("the PDF is encrypted")
     expect(row(page, "Poor text one").locator(".badge")).to_have_text("low-quality text")
-    expect(row(page, "Poor text one").locator(".pnote")).to_have_text("3 pages need a better parser")
-    expect(row(page, "One flagged page").locator(".pnote")).to_have_text("1 page needs a better parser")
+    expect(row(page, "Poor text one").locator(".pnote")).to_have_text("3 pages may be misread (equations or layout)")
+    expect(row(page, "One flagged page").locator(".pnote")).to_have_text("1 page may be misread (equations or layout)")
     expect(row(page, "Ready one").locator(".badge, .pnote")).to_have_count(0)
     assert watched == []
 
@@ -87,6 +88,30 @@ def test_the_list_is_polled_while_a_paper_is_being_read_and_then_stops(page, tut
     n = len(calls)
     page.wait_for_timeout(3500)   # more than two polling periods
     assert len(calls) == n, "the page kept asking after nothing was left to read"
+    assert watched == []
+
+
+def test_a_title_being_typed_in_the_rename_box_survives_the_list_redrawing_on_a_poll(page, tutor_server, watched):
+    stub_pdfs(page)
+    page.route("**/api/papers/r/highlights", lambda route: route.fulfill(json={"highlights": []}))
+    ready = entry("r", "Ready one")
+    script_list(page,
+                [ready, entry("p", "Slow one", "parsing", pages=None, progress={"done": 5, "total": 20})],
+                [ready, entry("p", "Slow one", "parsing", pages=None, progress={"done": 15, "total": 20})],
+                [ready, entry("p", "Slow one", "ready", pages=20)])
+    page.goto(tutor_server.base)
+    expect(row(page, "Slow one").locator(".pprog")).to_have_text("5 of 20 pages")
+    page.locator('.paper[data-id="r"] .ren').click()
+    box = page.locator(".rename-in")
+    expect(box).to_be_focused()
+    box.press_sequentially("my own title")
+    for key in ["Home"] + ["ArrowRight"] * 2:
+        box.press(key)
+    expect(row(page, "Slow one").locator(".pprog")).to_have_text("15 of 20 pages", timeout=6000)   # the list was redrawn
+    expect(row(page, "Slow one")).to_have_attribute("data-state", "ready", timeout=6000)             # and again
+    expect(box).to_have_value("my own title")
+    expect(box).to_be_focused()
+    assert box.evaluate("(e) => [e.selectionStart, e.selectionEnd]") == [2, 2]
     assert watched == []
 
 

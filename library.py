@@ -8,15 +8,16 @@ figures/. meta.json says what state the paper is in:
 
     queued -> parsing -> ready | failed        (`low_quality` is a flag on a ready paper)
 
-One worker thread parses the queued papers one at a time, each in a child
-process (pdfparse.py) with a time limit, so a PDF that hangs or kills the parser
-cannot take the app down. A paper that fails says why in meta.json and the worker
-moves on to the next. Papers a previous run left queued or parsing are queued
+Worker threads (`parallel` of them, a few by default) each take the oldest queued
+paper and parse it in a child process (pdfparse.py) with its own time limit, so
+several papers parse side by side and a PDF that hangs or kills the parser cannot
+take the app down. A paper that fails says why in meta.json and its worker moves
+on to the next. Papers a previous run left queued or parsing are queued
 again when the worker starts, unless they were already started twice: a PDF that
 kills the process every time is failed, not retried for ever.
 
 Only one process at a time parses: it holds an exclusive lock on <library>/.lock
-(the app for its whole life, `library.py add` while it parses). A process that
+(the app for its whole life, `library.py add` while it parses; it parses serially). A process that
 cannot get the lock only stores the PDFs; the one that holds it picks them up.
 
 The PDF and everything parsed from it are untrusted. An id is never joined into
@@ -30,6 +31,7 @@ import os
 import re
 import select
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -42,8 +44,11 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 import pdfparse
+import tableread
+from chats import defuse_markers
 
 MAX_PDF = 200 * 1024 * 1024
+MAX_TITLE = 200
 ID_RX = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")
 ARXIV_RX = re.compile(r"[0-9]{4}\.[0-9]{4,5}(?:v[0-9]{1,3})?")   # ASCII digits only: \d matches other scripts
 FIGURE_RX = re.compile(r"^b[0-9]+\.png$")
@@ -112,15 +117,21 @@ def read_json(path):
 
 
 class Library:
-    def __init__(self, root):
+    def __init__(self, root, parallel=None, tables=None):
+        """`tables` is a function returning the tableread.Store (or None while there is none): the readings of a
+        paper's tables that load_paper applies once the paper's meta.json says all of them are done
+        (`tables_version`). A function, so the file is only opened by an app that reads tables."""
         self.root = Path(root)
+        self.tables = tables
+        # Parsing is one core per child, so half the cores leaves the machine usable for the reader.
+        self.parallel = max(1, int(parallel)) if parallel else min(4, max(1, (os.cpu_count() or 2) // 2))
         self._lock = threading.RLock()
         self._wake = threading.Event()
         self._stop = False
-        self._thread = None
+        self._threads = []
         self._cache = {}
         self._owner_file = None   # holds the flock while this process may parse
-        self._current = None      # the paper the worker is parsing right now
+        self._current = set()     # the papers the workers are parsing right now
 
     # ---- ids and folders ---------------------------------------------------
     def _ids(self):
@@ -156,12 +167,13 @@ class Library:
         return sorted(metas, key=lambda m: (m.get("added", ""), m.get("id", "")))
 
     def ready_signature(self):
-        """What the search index depends on: each ready paper and when its blocks.json last changed."""
+        """What the search index depends on: each ready paper, when its blocks.json last changed and which table
+        readings are applied to it (a paper whose tables have all been read is a different text)."""
         sig = []
         for m in self.list_papers():
             if m.get("state") == "ready":
                 try:
-                    sig.append((m["id"], (self.root / m["id"] / "blocks.json").stat().st_mtime))
+                    sig.append((m["id"], ((self.root / m["id"] / "blocks.json").stat().st_mtime, m.get("tables_version"))))
                 except OSError:
                     pass
         return tuple(sig)
@@ -191,15 +203,58 @@ class Library:
         path = self.blocks_path(pid)
         if path is None:
             return None
+        meta = self.get(pid)
+        version = (meta or {}).get("tables_version")
         try:
-            mtime = path.stat().st_mtime
+            key = (path.stat().st_mtime, version)
             hit = self._cache.get(pid)
-            if not hit or hit[0] != mtime:
-                hit = (mtime, paper_from_blocks(json.loads(path.read_text(encoding="utf-8")), pid))
+            if not hit or hit[0] != key:
+                data = json.loads(path.read_text(encoding="utf-8"))
+                hit = (key, paper_from_blocks(data, pid, self._readings(pid, version, data)))
                 self._cache[pid] = hit
         except (OSError, ValueError):
             return None
+        if meta and meta.get("title_custom") and meta.get("title"):   # the reader's title, not the parser's
+            return {**hit[1], "title": meta["title"]}
         return hit[1]
+
+    def _readings(self, pid, version, data):
+        """{block id: text} of the table readings to apply: those the picture reading corrected (`replaced`) or
+        could not check (`unchecked`), and the pointer of a block whose rows are in another block's reading
+        (`merged`). `same` and `kept` leave the parser's text alone. Nothing when no reading
+        was applied to this paper or the cache cannot be read: the parser's text is always a valid paper. A reading
+        made for another text of its block (the paper was parsed again since) is not applied."""
+        store = self.tables() if self.tables else None
+        if not version or store is None:
+            return {}
+        try:
+            hashes = {b["id"]: tableread.block_hash(b) for b in data.get("blocks") or []
+                      if isinstance(b, dict) and isinstance(b.get("id"), str) and b.get("type") in ("table", "caption")}
+            recs = store.get(pid, version, hashes, plain=True)
+        except (ValueError, TypeError, sqlite3.Error):
+            return {}
+        return {b: r["text"] for b, r in recs.items() if r["status"] in ("replaced", "unchecked", "merged") and r["text"].strip()}
+
+    def mark_tables(self, pid, version):
+        """Say that every table of this paper has a reading for this reader version, so load_paper applies them
+        (once, all together: each change of the paper's text costs the model a full re-read of it). Returns False
+        when the paper is gone."""
+        return self._update(pid, tables_version=version) is not None
+
+    def rename(self, pid, title):
+        """Set the title shown for a paper. The automatic one stays in `auto_title`, and a later parse never
+        replaces a title set here. An empty title goes back to the automatic one."""
+        if not isinstance(title, str):
+            raise LibraryError("the title must be text")
+        title = one_line(re.sub(r"[\x00-\x1f\x7f]", " ", title), MAX_TITLE)
+        with self._lock:
+            meta = self.get(pid)
+            if meta is None:
+                raise LibraryError("unknown paper", 404)
+            auto = meta.get("auto_title") or meta.get("title") or pid
+            if title:
+                return self._update(pid, title=title, title_custom=True, auto_title=auto)
+            return self._update(pid, title=auto, title_custom=False, auto_title=auto)
 
     # ---- adding and removing -----------------------------------------------
     def add_pdf(self, data, filename, source="upload"):
@@ -303,7 +358,7 @@ class Library:
     def _left_over(self, pid):
         """True for a `parsing` paper nobody is parsing: its process died. Only this process's worker
         parsing it right now, or another process that holds the lock, makes it busy."""
-        if self._current == pid:
+        if pid in self._current:
             return False
         if self._owner_file is not None:
             return True
@@ -318,21 +373,22 @@ class Library:
     def become_owner(self):
         """Take the lock that lets this process parse; True if it has it. The first time, whatever a
         process that died left half-done is queued again, or failed if it was started twice already."""
-        if self._owner_file is not None:
+        with self._lock:   # a second worker must not claim a paper before resume() has put the old ones back
+            if self._owner_file is not None:
+                return True
+            try:
+                self.root.mkdir(parents=True, exist_ok=True)
+                f = open(self.root / ".lock", "a")
+            except OSError:
+                return False
+            try:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                f.close()
+                return False
+            self._owner_file = f
+            self.resume()
             return True
-        try:
-            self.root.mkdir(parents=True, exist_ok=True)
-            f = open(self.root / ".lock", "a")
-        except OSError:
-            return False
-        try:
-            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            f.close()
-            return False
-        self._owner_file = f
-        self.resume()
-        return True
 
     def release(self):
         f, self._owner_file = self._owner_file, None
@@ -350,14 +406,21 @@ class Library:
 
     def start(self):
         self._stop = False
-        self._thread = threading.Thread(target=self._run, name="library-worker", daemon=True)
-        self._thread.start()
+        self._threads = []
+        for i in range(self.parallel):
+            t = threading.Thread(target=self._run, name=f"library-worker-{i}", daemon=True)
+            self._threads.append(t)   # listed before it starts: a stop that lands in between still sees it
+            t.start()
 
     def stop(self):
         self._stop = True
         self._wake.set()
-        if self._thread:
-            self._thread.join(timeout=30)
+        end = time.monotonic() + 30
+        for t in self._threads:
+            try:
+                t.join(timeout=max(0.1, end - time.monotonic()))
+            except RuntimeError:   # listed but never started: a stop landed inside start()
+                pass
         self.release()
 
     def _run(self):
@@ -378,7 +441,7 @@ class Library:
                 if m.get("state") == "queued":
                     self._update(m["id"], state="parsing", progress={"done": 0, "total": m.get("pages") or 0},
                                  attempts=(m.get("attempts") or 0) + 1)
-                    self._current = m["id"]
+                    self._current.add(m["id"])
                     return m["id"]
         return None
 
@@ -404,13 +467,18 @@ class Library:
             except ParseFailed as e:
                 self._fail(pid, str(e))
             except Stopped:   # not the paper's fault: it goes back in line without using up an attempt
-                meta = self.get(pid) or {}
-                self._update(pid, state="queued", progress=None, attempts=max(0, (meta.get("attempts") or 1) - 1))
+                with self._lock:
+                    meta = self.get(pid) or {}
+                    self._update(pid, state="queued", progress=None, attempts=max(0, (meta.get("attempts") or 1) - 1))
             else:
                 q = data["quality"]
-                self._update(pid, state="ready", title=data["title"] or self.get(pid)["title"],
-                             pages=len(data["pages"]), progress={"done": len(data["pages"]), "total": len(data["pages"])},
-                             error=None, low_quality=q["low_quality"], flagged_pages=len(q["flagged_pages"]))
+                with self._lock:   # read and write as one step: a rename in between would be overwritten
+                    meta = self.get(pid)
+                    auto = data["title"] or meta.get("auto_title") or meta["title"]
+                    self._update(pid, state="ready", auto_title=auto,
+                                 title=meta["title"] if meta.get("title_custom") else auto,
+                                 pages=len(data["pages"]), progress={"done": len(data["pages"]), "total": len(data["pages"])},
+                                 error=None, low_quality=q["low_quality"], flagged_pages=len(q["flagged_pages"]))
         except Exception as e:   # not the parser: a full disk while writing meta.json, a vanished folder
             print(f"[library] {pid}: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
             try:
@@ -418,7 +486,7 @@ class Library:
             except Exception as e2:
                 print(f"[library] {pid}: could not mark it failed: {type(e2).__name__}: {e2}", file=sys.stderr, flush=True)
         finally:
-            self._current = None
+            self._current.discard(pid)
         return pid
 
     def _run_parser(self, pid, progress):
@@ -600,8 +668,9 @@ def unique_titles(sections, parent_of):
             s["title"] = f"{s['title']} ({seen[s['title']]})"
 
 
-def paper_from_blocks(data, pid):
-    """Rules (the old ingest.py JSON is the model):
+def paper_from_blocks(data, pid, readings=None):
+    """`readings` maps a block id to the rows a picture reading gave for it (tableread.py, in the parser's own row
+    shape). Rules (the old ingest.py JSON is the model):
     - one section per heading, titled with the heading text, blocks in reading order;
       a heading with no text of its own stays, so read_section can still list and find it
     - appendix is true for blocks in the appendix zone
@@ -611,6 +680,9 @@ def paper_from_blocks(data, pid):
       caption text only (the text inside the picture is noise); equations stay as text
     - non-front blocks before any heading go in "Preamble"; front blocks after a front
       "Abstract" heading go in "Abstract"
+    - a reading replaces the text of the table block it is stored under; one stored under a "Table N" caption
+      that has no table block (the reader found the table anyway) follows that caption, so the caption and the
+      rows read as one table block, as a parsed table does
     - section titles are unique, so a tool can name one: a repeated title is qualified with its
       parent heading's ("Parent › Title"), and what is still repeated gets " (2)", " (3)"
     """
@@ -651,6 +723,11 @@ def paper_from_blocks(data, pid):
             continue
         if typ == "figure":
             continue
+        if readings and readings.get(b.get("id")):
+            if typ == "table":
+                text = readings[b["id"]].strip()
+            elif typ == "caption":   # a caption with no table block: its rows follow it
+                text = f"{text}\n{readings[b['id']].strip()}" if text else readings[b["id"]].strip()
         if typ == "table":
             cap = (blocks[caption_of[i]].get("text") or "").strip() if i in caption_of else ""
             if not cap and b.get("label"):   # no caption block: the label alone, so get_table can find it by number
@@ -663,8 +740,10 @@ def paper_from_blocks(data, pid):
             sections.append(cur)
         cur["parts"].append(text)
     unique_titles(sections, parent_of)
-    out = [{"title": s["title"], "text": "\n\n".join(s["parts"]), "appendix": s["appendix"]} for s in sections]
-    return {"id": pid, "title": data.get("title") or pid, "sections": out, "chunks": pack(out)}
+    # The one place paper text becomes what the app shows a model: sections, chunks and the title all come from here.
+    out = [{"title": defuse_markers(s["title"]), "text": defuse_markers("\n\n".join(s["parts"])),
+            "appendix": s["appendix"]} for s in sections]
+    return {"id": pid, "title": defuse_markers(data.get("title") or pid), "sections": out, "chunks": pack(out)}
 
 
 # ---- command line --------------------------------------------------------------

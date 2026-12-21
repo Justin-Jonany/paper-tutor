@@ -217,14 +217,20 @@ tutor.main()
 def start_tutor(engine, data_dir, context_dir):
     procs = []
 
-    def start(*extra, engine_url=None, port_tries=3, data=None):
+    def start(*extra, engine_url=None, port_tries=3, data=None, env=None, managed=False):
+        """`managed`: no --engine, so the app launches the llama-server on PATH itself (pass --llama-port and
+        --models-dir in `extra`, and an `env` whose PATH and HOME hold the stand-in)."""
+        if managed and "--table-reader" not in extra:   # a background reader would put its pictures between the questions these tests count
+            extra = (*extra, "--table-reader", "off")
+        if managed and "--warm-up" not in extra:   # nor may a warm-up put a read of the paper before the first question these tests ask
+            extra = (*extra, "--warm-up", "off")
         for attempt in range(port_tries):
             port = free_port()
             proc = subprocess.Popen(
                 [sys.executable, "-c", LAUNCH, str(ROOT), json.dumps([TEST_ALWAYS, PAPER_ID, TEST_NOTES]),
-                 "--engine", engine_url or engine.url, "--port", str(port),
+                 *([] if managed else ["--engine", engine_url or engine.url]), "--port", str(port),
                  "--data-dir", str(data or data_dir), "--context-dir", str(context_dir), "--quiet", *extra],
-                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env)
             procs.append(proc)
             for _ in range(100):
                 if proc.poll() is not None:
@@ -253,8 +259,20 @@ def start_tutor(engine, data_dir, context_dir):
 
 
 @pytest.fixture(scope="session")
-def tutor_server(start_tutor):
+def _shared_tutor(start_tutor):
     return start_tutor()
+
+
+@pytest.fixture
+def tutor_server(_shared_tutor):
+    """The shared server, with the saved chats and highlights of earlier tests removed: a page opened now would
+    otherwise open the chat the last test left behind."""
+    t = _shared_tutor
+    for c in json.loads(t.get("/api/chats")[1])["chats"]:
+        t.request("DELETE", "/api/chats/" + c["id"])[0].close()
+    for h in json.loads(t.get(f"/api/papers/{PAPER_ID}/highlights")[1])["highlights"]:
+        t.request("DELETE", f"/api/papers/{PAPER_ID}/highlights/{h['id']}")[0].close()
+    return t
 
 
 @pytest.fixture(scope="session")
@@ -266,10 +284,23 @@ def big_data_dir(tmp_path_factory):
     rows = [f"- Station = S{i:03d}; Error (%) = {i % 10}.{(i * 3) % 10}; Effort (days) = {i + 1}.0" for i in range(250)]
     table = ("Table 7: Per-station errors on the invented long run.\n" + "\n".join(rows)
              + "\nNote: errors are means of five seeds.")
+    # Entries of three rows each: only the first row names the entry, the other two continue it.
+    entry_rows = []
+    for i in range(40):
+        entry_rows += [f"- Model = M{i:02d}; Setting = base; Score = {i}.1",
+                       f"- Setting = tuned; Score = {i}.2", f"- Setting = full; Score = {i}.3"]
+    table8 = "Table 8: Scores per model and setting.\n" + "\n".join(entry_rows)
+    # The first column has no heading, so pdfparse writes each entry's name as a bare value.
+    bare_rows = []
+    for i in range(40):
+        bare_rows += [f"- M{i:02d}; Setting = base; Score = {i}.1", f"- Setting = tuned; Score = {i}.2"]
+    table9 = "Table 9: Scores where the first column has no heading.\n" + "\n".join(bare_rows)
     title = "Appendix C Long digression"
-    # An appendix, so it stays out of the fixed prompt and is reachable only through the tools.
+    # An appendix too long for the fixed prompt (big_app lowers its limit), so it is reachable only through the tools.
     blocks["sections"].append({"id": "s99", "title": title, "level": 1, "zone": "appendix", "page": 4, "parent": None})
-    for i, (typ, text) in enumerate([("heading", title), ("paragraph", " ".join(sents)), ("paragraph", table)]):
+    for i, (typ, text) in enumerate([("heading", title), ("paragraph", " ".join(sents)), ("paragraph", table),
+                                     ("paragraph", table8),
+                                     ("paragraph", table9)]):
         blocks["blocks"].append({"id": f"b{900 + i}", "type": typ, "zone": "appendix", "section": "s99", "page": 4,
                                  "bbox": [72, 100, 540, 130], "text": text, "label": None, "caption": None,
                                  "crop": None, "flags": []})
@@ -280,6 +311,7 @@ def big_data_dir(tmp_path_factory):
 @pytest.fixture
 def big_app(app, big_data_dir, monkeypatch):
     monkeypatch.setitem(app.CFG, "data_dir", big_data_dir)
+    monkeypatch.setitem(app.CFG, "fixed_limit", 4000)   # the long appendix is dropped; the rest of the paper fits
     return app
 
 

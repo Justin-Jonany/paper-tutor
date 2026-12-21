@@ -4,12 +4,16 @@
     python3 evals/grade.py --results results/run1/results.jsonl --goldens evals/goldens/data/2611.32917.json \\
         --out results/run1/grades.jsonl
     python3 evals/grade.py ... --judge-cmd "<command>" --run-judge      # after the owner approves the calls
+    python3 evals/grade.py ... --judge-cmd "<command>" --run-judge --judge-all   # the judge grades every answer
 
 Outcome per call: correct | partial | wrong | invented | needs_judge. Flags: refused,
 false_refusal (answerable item answered with a refusal), correct_refusal (not_in_paper item
 refused). Grades go to their own append-only JSONL keyed by call (the last line for a key
 wins), so regrading never touches the raw results.
 Without --run-judge the script only prints how many judge calls it would make.
+With --judge-all the judge grades every answer, not only the ones code cannot decide: its label becomes the
+grade, and the code grader's verdict is kept beside it as `code_outcome` so agreement can be counted. A call
+whose judge failed keeps its code grade and is judged again on the next run; one already judged is not.
 """
 import argparse
 from decimal import Decimal, localcontext
@@ -31,9 +35,16 @@ CAUSES = ("bad parse", "fact not in the context", "not retrieved", "dropped for 
           "read wrong", "reasoning wrong", "refused wrongly", "key wrong")
 
 # Real judge command for Sonnet (documented, never run by the harness's own tests; the owner
-# approves the frontier-model calls first). The prompt arrives on stdin; tools off; the
-# grader runs it in an empty temporary directory:
-#   claude -p --model sonnet --tools "" --no-session-persistence --output-format text
+# approves the frontier-model calls first). The prompt arrives on stdin; the grader runs it in an
+# empty temporary directory. The judge reads model answers built from untrusted paper text, so each lock matters:
+#   claude -p --model sonnet --tools "" --no-session-persistence --setting-sources "" \
+#     --strict-mcp-config --disable-slash-commands --output-format text
+#   --tools ""                 no tool use, so injected text in an answer cannot act
+#   --no-session-persistence   nothing about the answers is kept in a session
+#   --setting-sources ""       no user, project or local settings, hooks or CLAUDE.md are loaded
+#   --strict-mcp-config        no MCP servers, which would be tools by another door
+#   --disable-slash-commands   no skills or slash commands
+#   --output-format text       just the reply; "json" also works (the envelope's `result` field is read)
 # Check the flags against `claude --help` of the installed version before the first run.
 
 UNITS = set("ms millisecond milliseconds s sec secs second seconds min mins minute minutes hour hours day days x percent pct pp kb mb gb "
@@ -362,12 +373,18 @@ class CommandJudge:
         return JUDGE_PROMPT.format(question=item["question"], answer_key=item["answer_key"],
                                    required="\n".join("- " + f for f in item["required"]), answer=item["answer"])
 
-    def judge(self, items):
+    def judge_iter(self, items):
+        """Yield (index, label) as each call comes back, in the shuffled call order. The caller can write
+        each label at once, so a kill mid-run keeps every label already returned."""
         order = list(range(len(items)))
         random.Random(self.seed).shuffle(order)
-        labels = [None] * len(items)
         for i in order:
-            labels[i] = self._one(items[i])
+            yield i, self._one(items[i])
+
+    def judge(self, items):
+        labels = [None] * len(items)
+        for i, lab in self.judge_iter(items):
+            labels[i] = lab
         return labels
 
     def _one(self, item):
@@ -380,6 +397,12 @@ class CommandJudge:
                 self.errors += 1
                 return None
         out = r.stdout or "" if r.returncode == 0 else ""
+        env = common.cli_envelope(out)
+        if env is not None and isinstance(env.get("result"), str):   # --output-format json wraps the reply
+            if env.get("is_error"):
+                self.errors += 1
+                return None
+            out = env["result"]
         m = _LABEL_JSON.search(out) or _LABEL_LINE.search(out)
         if not m:
             self.errors += 1
@@ -410,6 +433,8 @@ def main(argv=None):
     ap.add_argument("--judge-cmd", help="command that reads a prompt on stdin and prints a JSON label")
     ap.add_argument("--run-judge", action="store_true", help="actually make the judge calls")
     ap.add_argument("--judge-seed", type=int, default=0)
+    ap.add_argument("--judge-all", action="store_true",
+                    help="send every answer to the judge, not only those code cannot decide; keeps the code verdict beside it")
     a = ap.parse_args(argv)
 
     gold = {}
@@ -449,8 +474,9 @@ def main(argv=None):
             n_code += 1
         grades, _ = common.read_jsonl(out)
         grades = common.latest_by_key(grades)
-        pending = [k for k, g in grades.items() if g["outcome"] == "needs_judge" and k in latest
-                   and not latest[k].get("error")]
+        # judged records are final, so a rerun picks up only what is left (resume)
+        want = (lambda g: g.get("graded_by") != "judge") if a.judge_all else (lambda g: g["outcome"] == "needs_judge")
+        pending = [k for k, g in grades.items() if want(g) and k in latest and not latest[k].get("error")]
         print(f"graded {n_code} call(s) by code; {n_err} errored call(s) skipped; {n_nogold} without a golden")
         print(f"judge calls needed: {len(pending)}")
         if not pending:
@@ -463,18 +489,21 @@ def main(argv=None):
             return 2
         judge = CommandJudge(a.judge_cmd, seed=a.judge_seed)
         items = [blind_item(gold[latest[k]["id"]], latest[k]["answer"]) for k in pending]
-        labels = judge.judge(items)
         done = 0
-        for k, lab in zip(pending, labels):
+        # each label is written as it returns: a kill keeps what is done and the rerun sends only the rest
+        for idx, lab in judge.judge_iter(items):
             if lab is None:
                 continue
+            k = pending[idx]
             g = grades[k]
             cat = gold[latest[k]["id"]]["category"]
-            writer.append({**g, "outcome": lab, "needs_judge": False, "graded_by": "judge",
+            # a judge-all record keeps what code said, even "needs_judge", so agreement can be counted later
+            kept = {"code_outcome": g["outcome"]} if a.judge_all else {}
+            writer.append({**g, **kept, "outcome": lab, "needs_judge": False, "graded_by": "judge",
                            "correct_refusal": cat == "not_in_paper" and lab == "correct",
                            "false_refusal": cat != "not_in_paper" and bool(g["refused"]) and lab == "wrong"})
             done += 1
-        print(f"judge: {done} labelled, {judge.errors} failed (those stay needs_judge)")
+        print(f"judge: {done} labelled, {judge.errors} failed ({'those keep their code grade' if a.judge_all else 'those stay needs_judge'})")
         return 1 if judge.errors else 0
     finally:
         writer.close()
