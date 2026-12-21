@@ -44,7 +44,7 @@ def test_papers_endpoint_reports_what_exists(tutor_server):
     assert status == 200 and set(papers) == {"main", "soars", "numtrace"}
     assert papers["main"]["paper_json"] is True and papers["soars"]["paper_json"] is False
     files = {f["name"]: f["status"] for f in papers["main"]["files"]}
-    assert files["system.md"] == "ok" and files["justin.md"] == "missing" and files["main/map.md"] == "ok"
+    assert files["system.md"] == "ok" and files["profile.md"] == "missing" and files["main/map.md"] == "ok"
 
 
 def test_health_reports_the_engine(tutor_server, engine):

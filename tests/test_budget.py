@@ -70,10 +70,10 @@ def test_missing_notes_are_reported_not_fatal(app, engine):
     set_cfg(app, engine, ctx=12000, max_gen=100)
     events = run_turn(app, ask("hi"))
     items = {i["name"]: i["status"] for i in ev(events, "context")[0]["items"]}
-    assert items["justin.md"] == "missing"            # personal profile files are absent in CI
-    assert items["main/map.md"] == "loaded"
+    assert items["profile.md"] == "missing"            # listed in the test notes but not in the fixtures
+    assert items["main/map.md"] == "loaded" and items["main/absent.md"] == "missing"
     assert items["main/qa.md"] == "search-only"
-    assert "justin.md" in sent_messages(engine)[0]["content"].split("=== LOADING NOTICE ===")[1]
+    assert "profile.md" in sent_messages(engine)[0]["content"].split("=== LOADING NOTICE ===")[1]
     assert ev(events, "done")
 
 
@@ -210,3 +210,32 @@ def test_four_small_parallel_results_fit(app, engine):
     events = run_turn(app, ask("Look at several things"))
     assert [t["n"] for t in ev(events, "tool_call")] == [1, 2, 3, 4]
     assert engine.overflows == 0 and ev(events, "done")[0]["tool_calls"] == 4
+
+
+def test_app_runs_with_the_notes_lists_as_shipped(engine, papers_dir, tmp_path, monkeypatch):
+    # Every other test swaps in test notes lists, so this is the only one that would catch
+    # a change that breaks an empty list.
+    import tutor
+    from collections import Counter
+    from conftest import ROOT
+    ctx_dir = tmp_path / "context"
+    ctx_dir.mkdir()
+    (ctx_dir / "system.md").write_text((ROOT / "context" / "system.md").read_text())
+    monkeypatch.setattr(tutor, "CFG", {**tutor.CFG, "engine": engine.url, "papers_dir": papers_dir,
+                                       "context_dir": ctx_dir})
+    monkeypatch.setattr(tutor, "_tok_cache", {})
+    monkeypatch.setattr(tutor, "_paper_cache", {})
+    monkeypatch.setattr(tutor, "_index", {"sig": None, "docs": [], "df": Counter(), "avg": 1})
+    assert tutor.ALWAYS == ["system.md"]
+    assert tutor.PAPERS["main"]["loaded"] == [] and tutor.PAPERS["main"]["search_only"] == []
+
+    main = next(p for p in tutor.papers_info() if p["key"] == "main")
+    assert main["files"] == [{"name": "system.md", "status": "ok"}]
+
+    engine.script(say("Quadrat is a sampling frame."))
+    events = run_turn(tutor, ask("What is Quadrat?"))
+    context = ev(events, "context")[0]
+    names = [i["name"] for i in context["items"]]
+    assert "system.md" in names and any(n.startswith("paper: ") for n in names)
+    assert not any(i["status"] in ("missing", "error") for i in context["items"])
+    assert ev(events, "done") and not ev(events, "error")

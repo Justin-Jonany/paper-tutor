@@ -41,16 +41,17 @@ CFG = {
     "temperature": 0.2,
 }
 
-ALWAYS = ["system.md", "justin.md", "accesspoint.md", "ranker.md"]
+# Notes files are optional: a path listed here that does not exist is reported
+# as MISSING. The per-paper lists are empty because no hand-made notes ship;
+# system.md is always loaded.
+ALWAYS = ["system.md"]
 PAPERS = {
     "main": {"id": "2608.26762", "label": "Equal Ranking Quality, Different Decisions (main paper)",
-             "dir": "main", "loaded": ["map.md", "sections.md", "terms.md", "numbers.md",
-                                       "critiques.md", "video.md"],
-             "search_only": ["qa.md", "background.md"]},
+             "dir": "main", "loaded": [], "search_only": []},
     "soars": {"id": "2611.32917", "label": "SOARS", "dir": "soars",
-              "loaded": ["summary.md"], "search_only": []},
+              "loaded": [], "search_only": []},
     "numtrace": {"id": "2610.34887", "label": "NumTrace", "dir": "numtrace",
-                 "loaded": ["summary.md"], "search_only": []},
+                 "loaded": [], "search_only": []},
 }
 # Sections dropped first when the fixed prompt is over its limit, in this order.
 DROP_ORDER = [

@@ -5,10 +5,6 @@ models
 papers
 logs
 data
-# Personal profile notes; tutor.py reports them as missing when absent
-context/justin.md
-context/accesspoint.md
-context/ranker.md
 .venv/
 .pytest_cache/
 test-results/

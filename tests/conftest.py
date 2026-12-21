@@ -1,5 +1,5 @@
-"""Shared fixtures. Nothing here touches the real papers/, models or the
-personal profile files: every test runs on tests/fixtures and a fake engine."""
+"""Shared fixtures. Nothing here touches the real papers/, models or notes:
+every test runs on tests/fixtures and a fake engine."""
 import http.client
 import json
 import shutil
@@ -20,6 +20,13 @@ from fake_engine import FakeEngine  # noqa: E402
 
 # tutor.py hardcodes its paper ids, so the synthetic paper has to carry the id of "main".
 PAPER_ID = "2608.26762"
+
+
+# The shipped notes lists are empty, so the tests give tutor.py a list that matches
+# tests/fixtures/context: profile.md and absent.md do not exist, to exercise the
+# missing-file notices; qa.md is search-only.
+TEST_ALWAYS = ["system.md", "profile.md"]
+TEST_NOTES = {"loaded": ["map.md", "numbers.md", "absent.md"], "search_only": ["qa.md"]}
 
 
 def free_port():
@@ -71,6 +78,8 @@ def app(engine, papers_dir, context_dir, monkeypatch):
     from collections import Counter
     monkeypatch.setattr(tutor, "CFG", {**tutor.CFG, "engine": engine.url, "papers_dir": papers_dir,
                                        "context_dir": context_dir})
+    monkeypatch.setattr(tutor, "ALWAYS", TEST_ALWAYS)
+    monkeypatch.setattr(tutor, "PAPERS", {**tutor.PAPERS, "main": {**tutor.PAPERS["main"], **TEST_NOTES}})
     monkeypatch.setattr(tutor, "_tok_cache", {})
     monkeypatch.setattr(tutor, "_paper_cache", {})
     monkeypatch.setattr(tutor, "_index", {"sig": None, "docs": [], "df": Counter(), "avg": 1})
@@ -127,6 +136,19 @@ def ask(question, history=()):
     return {"paper": "main", "messages": [*history, {"role": "user", "content": question}]}
 
 
+# Runs tutor.py's main() with the fixture notes lists, since a separate process cannot be monkeypatched.
+LAUNCH = """
+import json, sys
+sys.path.insert(0, sys.argv[1])
+import tutor
+always, notes = json.loads(sys.argv[2])
+tutor.ALWAYS[:] = always
+tutor.PAPERS["main"].update(notes)
+sys.argv = ["tutor.py", *sys.argv[3:]]
+tutor.main()
+"""
+
+
 @pytest.fixture(scope="session")
 def start_tutor(engine, papers_dir, context_dir):
     procs = []
@@ -135,7 +157,8 @@ def start_tutor(engine, papers_dir, context_dir):
         for attempt in range(port_tries):
             port = free_port()
             proc = subprocess.Popen(
-                [sys.executable, str(ROOT / "tutor.py"), "--engine", engine_url or engine.url, "--port", str(port),
+                [sys.executable, "-c", LAUNCH, str(ROOT), json.dumps([TEST_ALWAYS, TEST_NOTES]),
+                 "--engine", engine_url or engine.url, "--port", str(port),
                  "--papers-dir", str(papers_dir), "--context-dir", str(context_dir), "--quiet", *extra],
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
             procs.append(proc)
