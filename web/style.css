@@ -216,6 +216,7 @@ details pre{white-space:pre-wrap;max-height:260px;overflow:auto;margin:6px 0 2px
 .prepare span{flex-basis:100%;overflow-wrap:anywhere}
 .prepare button{font-size:12px;padding:1px 7px}
 #packview{display:flex;flex-direction:column;gap:6px;overflow-wrap:anywhere}
+#packview .pback{position:sticky;top:0;z-index:1;background:var(--card);border-color:var(--acc)}   /* the lists are long */
 #packview h3{margin:0;font-size:14px}
 #packview p{margin:4px 0}
 #packview .pback{align-self:flex-start}
