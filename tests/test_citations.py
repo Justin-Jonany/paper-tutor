@@ -7,6 +7,7 @@ import time
 import pytest
 
 import citations
+import library
 from conftest import PAPER_ID, make_package, run_turn
 from fake_engine import call, say
 
@@ -248,7 +249,7 @@ def test_the_tables_of_a_pack_count_as_the_blocks_text(app, tmp_path, monkeypatc
     monkeypatch.setitem(app.CFG, "data_dir", tmp_path)
     path = app.lib().blocks_path(PAPER_ID)
     (path.parent / "pack.json").write_text(json.dumps({
-        "by": "claude", "blocks_sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+        "by": "claude", "blocks_sha256": library.blocks_hash(doc),
         "tables": [{"block": "b2", "text": "- kiln = updraught; cracked pots = 17"}]}))
     app.lib().mark_pack(PAPER_ID, "v1")
     got = app.cite_answer(PAPER_ID, "The updraught kiln had 17 cracked pots.", [app.build_fixed(PAPER_ID)[0]], [], ())

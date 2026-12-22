@@ -517,7 +517,7 @@ def paper_reparsed(pid):
     if not blocks:
         raise library.LibraryError("its blocks.json could not be read")
     chat_store().remap_blocks(pid, lambda page, text, old, rects: library.place_block(page, text, old, blocks, rects),
-                              blocks_hash(pid))
+                              blocks_sha(pid))
 
 
 def checked_quotes(pid, attachments):
@@ -1133,13 +1133,21 @@ def paper_blocks(pid):
     return blocks if isinstance(blocks, list) else []
 
 
-def blocks_hash(pid):
-    """Which parse of the paper an answer's block ids point into: a paper read again may number its blocks otherwise."""
-    path = lib().blocks_path(pid)
+_blocks_shas = {}   # paper id -> ((mtime, size) of blocks.json, library.blocks_hash of it)
+
+
+def blocks_sha(pid):
+    """Which text an answer's block ids point into, as `library.blocks_hash` tells it: a paper parsed again to the same
+    blocks is the same text, one read differently may number its blocks otherwise. None if it cannot be read."""
     try:
-        return hashlib.sha256(path.read_bytes()).hexdigest()[:16] if path else None
-    except OSError:
+        path = lib().blocks_path(pid)
+        st = path.stat()
+        key = (st.st_mtime_ns, st.st_size)
+        if _blocks_shas.get(pid, (None,))[0] != key:
+            _blocks_shas[pid] = (key, library.blocks_hash(json.loads(path.read_bytes())))
+    except (OSError, ValueError, AttributeError):
         return None
+    return _blocks_shas[pid][1]
 
 
 def cite_answer(pid, answer, sources, quoted, had_ids):
@@ -1151,7 +1159,7 @@ def cite_answer(pid, answer, sources, quoted, had_ids):
         text = {b.get("id"): str(b.get("text") or "") for b in paper_blocks(pid) if isinstance(b, dict)}
         for item in out["items"]:
             item["find"] = text.get(item["id"], "")[:300]
-        return {**out, "blocks": blocks_hash(pid)}
+        return {**out, "blocks": blocks_sha(pid)}
     except Exception:
         traceback.print_exc()
         return {"items": [], "uncited": [], "blocks": None}
@@ -1159,7 +1167,7 @@ def cite_answer(pid, answer, sources, quoted, had_ids):
 
 def mark_reread(view):
     """A chat as the page gets it: answers checked against an earlier parse of the paper say so."""
-    now = blocks_hash(view["chat"]["paper_id"])
+    now = blocks_sha(view["chat"]["paper_id"])
     for m in view["messages"]:
         c = m["meta"].get("citations")
         if c and c.get("blocks") and c["blocks"] != now:

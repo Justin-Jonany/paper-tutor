@@ -1000,6 +1000,29 @@ def test_after_a_new_parse_a_citation_points_at_the_block_that_holds_its_text(sr
             b["id"] = "b901"   # the same block under a new number
     path.write_text(json.dumps(doc))
     app.chat_store().remap_blocks(PAPER_ID, lambda page, text, old, rects: library.place_block(page, text, old,
-                                  doc["blocks"], rects), app.blocks_hash(PAPER_ID))
+                                  doc["blocks"], rects), app.blocks_sha(PAPER_ID))
     got = ok(srv, "GET", f"/api/chats/{chat['id']}")["messages"][-1]["meta"]["citations"]
     assert got["items"][0]["id"] == "b901" and "stale" not in got
+
+
+@pytest.mark.parametrize("change, stale, moved", [("parser version", False, False), ("block renumbered", False, True),
+                                                  ("block rewritten", True, False)])
+def test_only_a_changed_text_counts_as_the_paper_read_again(srv, engine, app, change, stale, moved):
+    chat = new_chat(srv)
+    engine.script(say("Quadrat reaches a relative error of 2.7% with 3 field days."))
+    ask_saved(srv, chat, "Error?", parent=None)
+    (before,) = ok(srv, "GET", f"/api/chats/{chat['id']}")["messages"][-1]["meta"]["citations"]["items"]
+    path = app.lib().blocks_path(PAPER_ID)
+    doc = json.loads(path.read_text())
+    block = next(b for b in doc["blocks"] if b["id"] == before["id"])
+    if change == "parser version":
+        doc["parser"] = "pdfparse/next"
+    elif change == "block renumbered":
+        block["id"] = "b901"
+    else:
+        block["text"] = "Read differently."
+    path.write_text(json.dumps(doc, indent=1))
+    app.paper_reparsed(PAPER_ID)   # what the library calls once a new parse is in
+    got = ok(srv, "GET", f"/api/chats/{chat['id']}")["messages"][-1]["meta"]["citations"]
+    assert got.get("stale", False) is stale
+    assert got["items"][0]["id"] == ("b901" if moved else before["id"])
