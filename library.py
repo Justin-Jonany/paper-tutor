@@ -507,8 +507,9 @@ class Library:
         return hit[1]
 
     def _claim_stale(self):
-        """A ready paper whose blocks.json was made by another parser version, or None. One that failed with this
-        parser, or was interrupted MAX_ATTEMPTS times, is left as it is until the parser changes again."""
+        """A ready paper whose blocks.json was made by another version of this parser, or None (a package some other
+        program wrote is not ours to rebuild). One that failed with this version, or was interrupted MAX_ATTEMPTS
+        times, is left as it is until the version changes again."""
         with self._lock:
             for m in self.list_papers():
                 if m.get("state") != "ready":
@@ -516,7 +517,8 @@ class Library:
                 made = self._parser_of(m["id"])
                 tried = m.get("reparse") or {}
                 attempts = tried.get("attempts", 0) if tried.get("parser") == pdfparse.PARSER else 0
-                if made and made != pdfparse.PARSER and attempts < MAX_ATTEMPTS:
+                ours = made and made.get("name") == pdfparse.PARSER["name"]
+                if ours and made != pdfparse.PARSER and attempts < MAX_ATTEMPTS:
                     self._update(m["id"], reparse={"parser": pdfparse.PARSER, "attempts": attempts + 1})
                     return m["id"]
         return None

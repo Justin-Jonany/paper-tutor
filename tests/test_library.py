@@ -1240,3 +1240,11 @@ def test_table_readings_follow_their_blocks_to_new_ids(tmp_path):
     store.rekey("p", {"b2": "a" * 12, "b3": "b" * 12})   # nothing moved: nothing changes
     assert sorted(store.get("p", v)) == ["b2", "b3"]
     store.close()
+
+
+def test_a_package_another_program_wrote_is_not_parsed_again(tmp_path):
+    blocks = json.loads((FIX / "synth" / "blocks.json").read_text())
+    assert blocks["parser"]["name"] != pdfparse.PARSER["name"]
+    make_package(tmp_path, "hand", blocks)
+    assert library.Library(tmp_path).reparse_next() is None
+    assert json.loads((tmp_path / "hand" / "blocks.json").read_text()) == blocks
