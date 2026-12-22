@@ -166,9 +166,11 @@ def test_no_table_is_started_while_the_writer_has_a_request_under_way(app, engin
     q = app.make_table_queue("on", 0.0)
     try:
         assert wait_for(lambda: local._holding, LONG)
+        monkeypatch.setattr(app, "PREP", local)
         q.start()
         time.sleep(1.5)
         assert engine.table_log == []
+        assert q.paper_state("tables")["why"] == "waiting while a paper is being prepared"
         gate.set()
         assert wait_for(lambda: engine.table_log[:1] == ["start"], LONG)
     finally:

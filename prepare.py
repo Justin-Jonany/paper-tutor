@@ -915,6 +915,10 @@ class Preparer:
                 self._cond.wait(max(0.01, end - time.monotonic()))
             return not self._holding
 
+    def writing(self):
+        """Whether a request of the offline writer is under way, with the question lock."""
+        return self._holding
+
     def yield_if_working(self, timeout=YIELD_WAIT):
         """`yield_now` for the warm-up: cuts a request in flight, but starts no quiet time when there is none."""
         with self._cond:
