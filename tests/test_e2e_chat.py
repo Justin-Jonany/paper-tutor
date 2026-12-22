@@ -451,7 +451,7 @@ def test_the_panel_says_what_the_model_had_in_lean_mode(page, start_tutor, engin
     open_ready(page, start_tutor("--context", "lean"))
     page.fill("#q", "How big is each plot?")
     page.press("#q", "Enter")
-    expect(page.locator(".msg.bot")).to_contain_text("One square metre.")
+    expect(page.locator(".msg.bot").last).to_contain_text("One square metre.")
     page.click("#tab-ctx")
     expect(page.locator("#context-mode")).to_contain_text("Lean: the paper itself is not in the prompt")
     expect(page.locator("#context-mode")).to_contain_text("overview made by code")
