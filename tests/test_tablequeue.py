@@ -884,3 +884,36 @@ def test_a_tables_share_of_the_window_counts_its_picture_its_prompt_and_its_answ
     # the largest picture and the longest answer: two such tables still fit beside a full 40960 chat in 65536
     largest = tablequeue.table_tokens({"box": [0, 0, 600, 800], "words": []})
     assert 9000 < largest and 2 * largest <= 65536 - 40960
+
+
+def test_a_question_does_not_wait_for_a_cut_tables_slot_to_be_emptied_nor_keep_a_finished_one(rig, engine, monkeypatch):
+    rig.paper("p", 4)
+    emptying = threading.Event()   # the engine answers an erase only when it has let go of the picture
+    monkeypatch.setattr(tablequeue, "erase_slot", lambda url, slot: emptying.wait(LONG))
+    by_picture(monkeypatch, rig, engine, t1=held(1), t2=held(2), t3=held(3))   # table 0 finishes at once
+    several(rig, idle=3600).start()
+    assert wait_for(lambda: len(rig.records("p")) == 1 and flying(rig) == 4, LONG)   # the finished one still holds its slot
+    began = time.monotonic()
+    assert rig.queue.yield_now() is True
+    assert time.monotonic() - began < 5
+    left = [f.done for f in rig.queue._flights.values()]
+    assert sorted(left) == [False, True]   # one still reading goes on, beside the finished one
+    emptying.set()
+
+
+def test_no_table_starts_while_a_question_waits_for_the_cut_ones_to_end(rig, engine):
+    rig.paper("p", 6)
+    posts = []
+
+    def slow_to_end(body, stop, progress):
+        posts.append(body["id_slot"])
+        while not stop():
+            time.sleep(0.01)
+        time.sleep(1.0)   # longer than the quiet time
+        raise tablequeue.Aborted()
+    several(rig, idle=0.1, post=slow_to_end).start()
+    assert wait_for(lambda: len(posts) == 4, LONG)
+    with rig.gate:
+        assert rig.queue.yield_now() is True
+        assert len(posts) == 4 and flying(rig) == 1
+    rig.queue.stop()

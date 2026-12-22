@@ -205,6 +205,7 @@ class Flight:
         self.got = 0                 # pieces of the answer so far, about one token each
         self.started = time.monotonic()
         self.cut = threading.Event()
+        self.done = False            # the request has ended; only its slot is still being emptied
 
     def piece(self):
         self.got += 1
@@ -240,6 +241,7 @@ class TableQueue:
         self._cond = threading.Condition()
         self._last_activity = float("-inf")   # when a question or a switch last asked the queue to give way
         self._flights = {}                    # (paper, block) -> Flight
+        self._yielding = 0                    # callers waiting for cut requests to end: no table is started meanwhile
         self._stop = threading.Event()
         self._wake = threading.Event()
         self._thread = None
@@ -285,7 +287,7 @@ class TableQueue:
         keep = 1 if self._slots() else 0
         with self._cond:
             self._last_activity = time.monotonic()
-            going = sorted((f for f in self._flights.values() if not f.cut.is_set()), key=Flight.along, reverse=True)
+            going = sorted((f for f in self._flights.values() if not f.cut.is_set() and not f.done), key=Flight.along, reverse=True)
             return self._cut(going[keep:], timeout)
 
     def yield_all(self, paper=None, timeout=YIELD_WAIT):
@@ -300,11 +302,17 @@ class TableQueue:
         for f in flights:
             f.cut.set()
         end = time.monotonic() + timeout
-        while True:
-            left = [f for f in self._flights.values() if f.cut.is_set()]
-            if not left or time.monotonic() >= end:
-                return not left
-            self._cond.wait(max(0.01, end - time.monotonic()))
+        self._yielding += 1
+        try:
+            while True:
+                left = [f for f in self._flights.values() if f.cut.is_set()]
+                if not left or time.monotonic() >= end:
+                    return not left
+                self._cond.wait(max(0.01, end - time.monotonic()))
+        finally:
+            self._yielding -= 1
+            if flights:   # the quiet time counts from when they had ended
+                self._last_activity = time.monotonic()
 
     def yield_if_reading(self, timeout=YIELD_WAIT):
         """`yield_now` for a caller that is not a question (the warm-up): cuts tables in flight, but when there is
@@ -583,7 +591,7 @@ class TableQueue:
         try:
             ok, why = self._engine_state()   # again: a switch may have begun while the picture was made
             with self._cond:
-                if self._stop.is_set() or self._last_activity >= decided:   # a question came meanwhile
+                if self._stop.is_set() or self._yielding or self._last_activity >= decided:   # a question came meanwhile
                     self._why = "waiting until questions have paused"
                     return False
                 if not ok:
@@ -609,7 +617,11 @@ class TableQueue:
         post = lambda body: self._post(body if flight.slot is None else {**body, "id_slot": flight.slot}, stop, flight.piece)   # noqa: E731
         try:
             try:
-                rec = tableread.read_one(job, png, post)
+                try:
+                    rec = tableread.read_one(job, png, post)
+                finally:
+                    with self._cond:
+                        flight.done = True
             except Aborted:
                 return   # not a failure and not counted: the table stays in line
             except Exception as e:
@@ -622,11 +634,17 @@ class TableQueue:
             self._pause_until = time.monotonic() + self.retry_pause
             print(f"[tables] {flight.pid}/{job['block']}: {one_line(e)}", file=sys.stderr, flush=True)
         finally:
-            if flight.slot is not None and not self._stop.is_set():
+            # Emptying a cut request's slot can take seconds (the engine finishes encoding the picture first), so
+            # nobody waits for that; a finished one is emptied while its flight still holds the slot.
+            erase = flight.slot is not None and not self._stop.is_set()
+            cut = flight.cut.is_set()
+            if erase and not cut:
                 erase_slot(self._url(), flight.slot)
             with self._cond:
                 del self._flights[flight.pid, job["block"]]
                 self._cond.notify_all()
+            if erase and cut:
+                erase_slot(self._url(), flight.slot)
             self._wake.set()
 
     def _failed(self, m, job, version, error):
