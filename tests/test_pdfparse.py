@@ -1366,3 +1366,94 @@ def test_a_header_cell_wrapped_onto_a_row_with_no_key_stays_in_the_header_of_a_t
             ["Beta", "Potters", "Cone and shelf"]]
     assert pdfparse.table_text(grid).split("\n") == ["- Work = Alpha; Reference / answers = Hand notes; Fields / checked = None",
                                                      "- Work = Beta; Reference / answers = Potters; Fields / checked = Cone and shelf"]
+
+
+# --- spaced-out text -------------------------------------------------------
+
+def typeset(page, y, text, pitch, x=72, width=468, indent=0, size=12, font="tiro"):
+    """Justified lines set one by one at a fixed line distance, as a word processor does; returns
+    the baseline of the line after the last."""
+    words, lines = text.split(), [[]]
+    for w in words:
+        room = width - (indent if len(lines) == 1 else 0)
+        if lines[-1] and pymupdf.get_text_length(" ".join(lines[-1] + [w]), font, size) > room:
+            lines.append([])
+        lines[-1].append(w)
+    for i, line in enumerate(lines):
+        left = x + (indent if i == 0 else 0)
+        right = x + width
+        gaps = len(line) - 1
+        natural = sum(pymupdf.get_text_length(w, font, size) for w in line)
+        space = (right - left - natural) / gaps if i < len(lines) - 1 and gaps else size * .25
+        for w in line:
+            page.insert_text((left, y), w, fontsize=size, fontname=font)
+            left += pymupdf.get_text_length(w, font, size) + space
+        y += pitch
+    return y
+
+
+def squash(s):
+    return " ".join(s.split())
+
+
+@pytest.mark.parametrize("pitch", [24, 18])       # double and one-and-a-half spacing at 12 pt
+def test_spaced_out_lines_are_one_paragraph(tmp_path, pitch):
+    b = Builder()
+    page = b.new_page()
+    first, second, third, fourth = prose(4, 0), prose(4, 1), prose(3, 2), prose(3, 3)
+    page.insert_text((72, 90), "1 Introduction", fontsize=14, fontname="hebo")
+    y = typeset(page, 122, first, pitch, indent=18)
+    y = typeset(page, y, second, pitch, indent=18)
+    y = typeset(page, y + 10, third, pitch)                  # no indent: set apart by space alone
+    y = typeset(page, y, "1. Count every mussel in the plot.", pitch, x=90, width=450)
+    typeset(page, y, "2. Record the depth of the water.", pitch, x=90, width=450)
+    page = b.new_page()
+    y = typeset(page, 90, fourth, pitch, indent=18)
+    page.insert_text((200, y + 8), "d = n / a", fontsize=12, fontname="symb")
+    page.insert_text((510, y + 8), "(1)", fontsize=12, fontname="tiro")
+    y = typeset(page, y + 8 + pitch + 8, "where the area is measured along the bed of the river and the count "
+                                         "is taken over every plot that the divers could reach safely.", pitch)
+    quote = "We walked the reach for three seasons and found the beds where the old maps had put them."
+    y = typeset(page, y + 14, quote + " " + quote, 14, x=108, width=396)
+    typeset(page, y + 14, prose(3, 4), pitch, indent=18)
+    note = "Field notes are kept by the institute and can be requested from either author at any time."
+    typeset(page, 740, "1 " + note + " " + note, 12, size=10)
+    page = b.new_page()
+    page.insert_text((72, 90), "References", fontsize=14, fontname="hebo")
+    refs = ["[1] A. Author. Mussel beds of the upper river, their history and their present extent along "
+            "the lower reaches. Journal of Rivers, 2019.",
+            "[2] B. Author. Plots and strata for counting animals that live partly buried in gravel and "
+            "sand. Riverine Methods, 2021."]
+    y = typeset(page, 122, refs[0], 14)
+    typeset(page, y + 10, refs[1], 14)
+    data = parse_pdf(b.save(tmp_path / "spaced.pdf"), tmp_path / "pkg", "spaced")
+
+    of = lambda kind: [squash(x["text"]) for x in data["blocks"] if x["type"] == kind]
+    paragraphs = of("paragraph")
+    for text in (first, second, third, fourth, prose(3, 4), quote + " " + quote):
+        assert squash(text) in paragraphs
+    assert sum(p.startswith("where the area") and p.endswith("safely.") for p in paragraphs) == 1
+    assert of("heading") == ["1 Introduction", "References"]
+    assert of("list") == ["1. Count every mussel in the plot. 2. Record the depth of the water."]
+    assert any("(1)" in e for e in of("equation"))
+    assert of("footnote") == [squash("1 " + note + " " + note)]
+    assert of("reference") == [squash(r) for r in refs]
+
+
+def test_figure_panels_above_a_caption_are_one_figure(tmp_path):
+    b = Builder()
+    page = b.new_page()
+    boxes = [pymupdf.Rect(72, 100, 290, 220), pymupdf.Rect(320, 100, 540, 220), pymupdf.Rect(72, 260, 290, 380)]
+    for i, r in enumerate(boxes):
+        page.draw_rect(r)
+        page.draw_line(r.bl, r.tr)
+        page.insert_text(((r.x0 + r.x1) / 2 - 6, r.y1 + 16), f"({'abc'[i]})", fontsize=10, fontname="tiro")
+    b.text(310, 280, 230, "Figure 1: Counts of mussels by site, by depth and by season in the three reaches.")
+    b.text(72, 430, 468, prose(5, 0))
+    data = parse_pdf(b.save(tmp_path / "panels.pdf"), tmp_path / "pkg", "panels")
+
+    figure, = [x for x in data["blocks"] if x["type"] == "figure"]
+    assert figure["label"] == "Figure 1"
+    x0, y0, x1, y1 = figure["bbox"]
+    assert x0 <= 72 and y0 <= 100 and x1 >= 540 and y1 >= 380
+    assert not [x for x in data["blocks"] if x["type"] == "paragraph" and x["text"].startswith("(")]
