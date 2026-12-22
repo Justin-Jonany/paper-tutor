@@ -59,6 +59,7 @@ MAX_WORDS = 350     # hard ceiling for any chunk
 ROW = "- "          # table rows are the lines of a block that start with this
 PDFPARSE = Path(__file__).with_name("pdfparse.py")
 REPARSE = ".reparse"
+SHORT_QUOTE = 8   # letters and digits; below this a quote is matched as whole words ("6" is not in "1600")
 OLD_FIGURES = "figures.old"   # in a package, only while a new parse is being swapped in   # in the library folder: where a paper parsed again is written before it replaces the old parse
 PROGRESS_RX = re.compile(r"progress ([0-9]+) ([0-9]+)")
 LIMIT_UNKNOWN = 600   # seconds a parse may take before its page count is known
@@ -414,7 +415,9 @@ class Library:
         with self._lock:
             for pid in self._ids():
                 if (self.root / pid / OLD_FIGURES).is_dir():   # a stop in the middle of swapping a new parse in
-                    if (self.root / REPARSE / pid / "blocks.json").exists():   # ... before blocks.json was replaced
+                    # Told by blocks.json and not by what is left of the new parse: a run that could not move the
+                    # old figures back has cleared that away, and these are then the only ones.
+                    if self._parser_of(pid) != pdfparse.PARSER:   # ... before blocks.json was replaced
                         restore_figures(self.root / pid)
                     else:
                         shutil.rmtree(self.root / pid / OLD_FIGURES, ignore_errors=True)
@@ -603,7 +606,11 @@ class Library:
                     except (ValueError, TypeError, KeyError, sqlite3.Error) as e:
                         print(f"[library] {pid}: the table readings could not be moved: {one_line(e)}", file=sys.stderr, flush=True)
                 swap_files(pkg, out)
-                self._note_parsed(pid, meta, data)
+                try:
+                    self._note_parsed(pid, meta, data)
+                except OSError as e:   # the new blocks are in all the same, so what points at them follows now
+                    print(f"[library] {pid}: the new text is in, but meta.json could not be written (again at the next "
+                          f"start): {one_line(e)}", file=sys.stderr, flush=True)
             self._tell_reparsed(pid)
         finally:
             self.swapping = False
@@ -619,8 +626,8 @@ class Library:
                     pages=len(data["pages"]), progress={"done": len(data["pages"]), "total": len(data["pages"])},
                     low_quality=q["low_quality"], flagged_pages=len(q["flagged_pages"]), remap=True)
         meta.pop("reparse", None)
-        write_json(self.root / pid / "meta.json", meta)
         self._cache.pop(pid, None)
+        write_json(self.root / pid / "meta.json", meta)
 
     def _tell_reparsed(self, pid):
         if self.reparsed is None:
@@ -758,29 +765,37 @@ def letters(text):
     return "".join(c for c in unicodedata.normalize("NFKC", text or "").casefold() if c.isalnum())
 
 
+def tokens(text):
+    """The words and numbers of a text, a number with its decimal point or thousands marks as one."""
+    return re.findall(r"\d+(?:[.,]\d+)*|[^\W\d_]+", unicodedata.normalize("NFKC", text or "").casefold())
+
+
 def place_block(page, quoted, old_id, blocks, rects=None):
     """The id of the block that `quoted` text on `page` lies in, going by the text and not by an id that a new parse
-    may have given to another block: `old_id` if that block is on the page and contains the text, else the only block
-    of the page that does, else None. `rects` (boxes in the frame of `bbox`), when known, must touch the block: two
-    blocks may read the same. A table's text is rewritten as rows that name their columns, so for a table the words
-    of the quote need only all be in it."""
-    want = letters(quoted)
-    words = {letters(w) for w in (quoted or "").split()} - {""}
+    may have given to another block: the only block of the page that contains the text, else None. `rects` (boxes in
+    the frame of `bbox`), when known, must touch the block: two blocks may read the same, and when nothing tells them
+    apart neither is given, `old_id` included (it may now name the other one). A very short quote counts only as whole
+    words and numbers. A table's text is rewritten as rows that name their columns, so for a table the words of the
+    quote need only all be in it."""
+    want, words = letters(quoted), tokens(quoted)
+    if not want:   # nothing, or only symbols: every block would contain it
+        return None
 
     def holds(b):
         text = b.get("text") or ""
-        if want in letters(text):
-            return True
-        return b.get("type") == "table" and words <= {letters(w) for w in text.split()}
+        have = tokens(text)
+        if len(want) < SHORT_QUOTE:
+            found = any(have[i:i + len(words)] == words for i in range(len(have)))
+        else:   # inside words too: a line break may have split or joined them
+            found = want in letters(text)
+        return found or b.get("type") == "table" and set(words) <= set(have)
 
     def touches(b):
         x0, y0, x1, y1 = b.get("bbox") or (0, 0, 0, 0)
         return any(min(x1, r[2]) > max(x0, r[0]) and min(y1, r[3]) > max(y0, r[1]) for r in rects)
 
     found = [b["id"] for b in blocks if b.get("id") and b.get("page") == page and holds(b) and (not rects or touches(b))]
-    if old_id in found:
-        return old_id
-    return found[0] if want and len(found) == 1 else None
+    return found[0] if len(found) == 1 else None
 
 
 ABBREV = re.compile(r"(?:\bet al|\bFig|\bEq|\bSec|\bApp|\bvs|\be\.g|\bi\.e|\bcf|\bNo|\bTab|\bApprox)\.$")

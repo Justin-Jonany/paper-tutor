@@ -1230,15 +1230,21 @@ def test_an_id_is_kept_only_where_the_block_still_holds_the_quoted_text():
     blocks = [pb("b1", "Alpha beta, gam-ma."), pb("b2", "delta"), pb("b3", "delta", 20), pb("b4", "Results", page=9)]
     assert at(1, "beta gamma", "b1", blocks) == "b1"          # letters and digits only
     assert at(1, "beta gamma", "b2", blocks) == "b1"          # another block has that id now: the one that holds it
-    assert at(1, "delta", "b3", blocks) == "b3"
+    assert at(1, "delta", "b3", blocks, [[0, 22, 5, 25]]) == "b3"
     assert at(1, "delta", "b9", blocks) is None               # two hold it
     assert at(1, "delta", "b9", blocks, [[0, 22, 5, 25]]) == "b3"   # where the highlight is tells them apart
     assert at(1, "not there", "b1", blocks) is None
+    assert at(1, "delta", "b2", blocks) is None              # nothing tells them apart, so not the old one either
+    assert at(1, "", "b1", blocks) is None and at(1, "= + \u2264", "b1", [pb("b1", "unrelated")]) is None
+    numbers = [pb("b1", "at 1600 degrees, 1.6 h"), pb("b2", "cone (6)", 20)]
+    assert at(1, "6", "b1", numbers) == "b2" and at(1, "160", "b1", numbers) is None
+    assert at(1, "1.6 h", "b9", numbers) == "b1" and at(1, "con", "b2", numbers) is None
     # the three wrong matches: a picture that is gone, a heading dropped here and added elsewhere, a twin gone
     assert at(3, "a label", "b1", [pb("b4", "", 600, 3, "figure")]) is None
     assert at(3, "Results", "b1", blocks) is None
     twins = [pb("b1", "x = 1", 300), pb("b2", "x = 1", 700)]
     assert at(1, "x = 1", "b1", twins, [[0, 100, 9, 109]]) is None
+    assert at(1, "x = 1", "b1", twins, [[0, 701, 9, 705]]) == "b2"
     # a table's text is rows that name their columns: the words of the quoted row are all in it
     table = [pb("b5", "- Item = P; Score = 12.5\n- Item = Q; Score = 13.0", type="table")]
     assert at(1, "Q 13.0", "b5", table) == "b5" and at(1, "Q 14.0", "b5", table) is None
@@ -1309,6 +1315,47 @@ def test_a_swap_that_stops_half_way_keeps_the_figures_and_blocks_of_one_parse(tm
         assert lib.become_owner()
     assert json.loads(lib.blocks_path(pid).read_text()) == old
     assert (pkg / "figures" / "b9.png").read_bytes() == b"old" and not (pkg / "figures.old").exists()
+    lib.release()
+
+
+def test_old_figures_that_could_not_be_moved_back_are_still_there_after_a_restart(tmp_path, monkeypatch):
+    lib, pid = parsed(tmp_path)
+    old = age(lib, pid)
+    pkg = lib.root / pid
+    (pkg / "figures").mkdir(exist_ok=True)
+    (pkg / "figures" / "b9.png").write_bytes(b"old")
+    real = os.replace
+
+    def refuse(a, b):
+        if str(b) == str(pkg / "figures"):   # neither the new figures nor the old ones can be moved in
+            raise OSError(5, "I/O error")
+        return real(a, b)
+    monkeypatch.setattr(library.os, "replace", refuse)
+    lib.reparse_next()
+    monkeypatch.setattr(library.os, "replace", real)
+    lib.release()
+    lib = library.Library(lib.root, parallel=1)
+    assert lib.become_owner()
+    assert (pkg / "figures" / "b9.png").read_bytes() == b"old" and not (pkg / "figures.old").exists()
+    assert json.loads(lib.blocks_path(pid).read_text()) == old
+    lib.release()
+
+
+def test_a_meta_json_that_cannot_be_written_does_not_hold_back_what_follows_a_new_parse(tmp_path, monkeypatch, capsys):
+    lib, pid = parsed(tmp_path)
+    age(lib, pid)
+    told, real = [], library.write_json
+    lib.reparsed = told.append
+
+    def full(path, data):
+        if path.name == "meta.json" and data.get("remap"):
+            raise OSError(28, "No space left")
+        return real(path, data)
+    monkeypatch.setattr(library, "write_json", full)
+    assert lib.reparse_next() == pid and told == [pid]
+    said = capsys.readouterr().err
+    assert "the new text is in" in said and "the old text stays" not in said
+    assert json.loads(lib.blocks_path(pid).read_text())["parser"] == pdfparse.PARSER
     lib.release()
 
 
