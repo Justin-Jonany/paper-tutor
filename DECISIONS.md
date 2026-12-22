@@ -160,6 +160,8 @@ What the `claude` child can reach. It runs as `claude -p` with `--restricted --s
 
 Writers and fallback: model alias `sonnet` (`prepare.CLAUDE_MODEL`). If Claude is missing, logged out, offline, at a usage limit, too slow or answers in the wrong shape, the loaded local model writes the pack and the card says why; a current Claude pack is never replaced by that fallback. Every line is checked (quote in its block, numbers in the paper or the cited blocks, ids exist); corrected tables pass `tableread`'s number and column checks and are applied ahead of local readings, equations are only stored. The local table queue skips a paper only when the Claude pack settled every one of its tables (the plan said any Claude-prepared paper; a rejected or picture-only table is still worth reading locally).
 
+Pilot on the two dev papers (2026-12-22, `sonnet`): 2 to 3 calls and 1 to 2 minutes a paper; 30 lines looked at by hand (by the builder), 30 supported by the cited block, so the prompt was not changed. Offline writer, 9B, one dev paper: 20 requests, 5.7 minutes, a question mid-run got its first word after 13 s; 15 lines looked at, all supported.
+
 ## Status log
 
 - 2026-12-02: repo created (private), initial commit pushed, plan written. The three profile files, models, papers, logs and data are ignored by git.
