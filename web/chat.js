@@ -554,7 +554,7 @@ function route(s, ev) {
   if (paint && m) {
     applyStream(m, s);
     if (ev.type === "token" || ev.type === "replace" || ev.type === "tool_break") schedulePaint(m);
-    else { paintBot(m); }
+    else { paintBot(m); if (ev.type === "done") drawPanel(); }   // again: the panel counts the answer's citations
   }
 }
 function schedulePaint(m) {
