@@ -74,6 +74,9 @@ DROP_ORDER = [
 # Last resort keeps method and results as long as anything else is left.
 KEEP_LAST = re.compile(r"method|result", re.I)
 
+# Said again after the paper: a small model loses a rule that sits before tens of thousands of tokens.
+CITE_REMINDER = ('=== HOW TO ANSWER ===\nEnd every sentence about the paper with the id of its block, such as [b12]; '
+                 'for a number or a specific fact, [b12 "short exact quote"].')
 DROPPED_FOR_PASSAGES = "to make room for the passages found for this question"
 RESERVE_TOOL = 2500   # room kept for one tool result when trimming history
 MARGIN = 300          # chat-template overhead
@@ -507,7 +510,7 @@ def build_fixed(pid):
             notice = {"name": "loading notice", "kind": "notice", "status": "loaded",
                       "text": "=== LOADING NOTICE ===\n" + "\n".join(lines)}
             notice["tokens"] = count_tokens(notice["text"])
-        texts = [p["text"] for p in loaded] + ([notice["text"]] if notice else [])
+        texts = [p["text"] for p in loaded] + ([notice["text"]] if notice else []) + [CITE_REMINDER]
         return "\n\n".join(texts), notice
 
     def drop_order():
