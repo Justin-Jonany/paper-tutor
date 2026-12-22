@@ -58,11 +58,14 @@ function closeOpen() {
 }
 
 // From a prepared pack to the page it is about; a paper that is only now being opened needs a moment.
-function jump(entry, page, tries = 100) {
-  open(entry);
-  if (openId !== entry.id) return;
-  if (pageView(page)) goToPage(page);
-  else if (tries > 0) setTimeout(() => jump(entry, page, tries - 1), 100);
+function jump(entry, page) {
+  open(entry);   // once: a retry that opened again would pull the reader back to a paper they have left
+  const seek = (tries) => {
+    if (openId !== entry.id) return;
+    if (pageView(page)) goToPage(page);
+    else if (tries > 0) setTimeout(() => seek(tries - 1), 100);
+  };
+  seek(100);
 }
 
 const library = createLibrary({

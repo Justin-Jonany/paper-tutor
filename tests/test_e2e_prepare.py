@@ -43,3 +43,26 @@ def test_prepare_cancel_and_read(page, start_tutor, tmp_path, watched):
     view.get_by_role("button", name="Back to the library").click()
     expect(card).to_be_visible()
     assert not watched, watched
+
+
+def test_a_page_jump_that_is_still_waiting_does_not_pull_the_reader_back(page, start_tutor, tmp_path):
+    lib = tmp_path / "data" / "library"
+    make_package(lib, PAPER_ID, BLOCKS, pdf=make_doc_pdf(4))
+    make_package(lib, "other", {**BLOCKS, "title": "Other paper"}, pdf=make_doc_pdf(3), added="2026-01-02T00:00:00+00:00")
+    a = App(start_tutor, tmp_path)
+    a.press(pid="other")
+    a.until("ready", pid="other")
+    page.route("**/api/papers/other/pdf", lambda route: route.abort())   # its pages never appear, so the jump keeps waiting
+    asked = []
+    page.on("request", lambda r: asked.append(r.url.split("/api/papers/")[1]) if r.url.endswith("/pdf") else None)
+    page.goto(a.t.base)
+    other = page.locator(".paper", has_text="Other paper")
+    other.get_by_role("button", name="Read", exact=True).click()
+    view = page.locator("#packview")
+    view.locator("summary", has_text="Notes").click()
+    view.locator(".pjump:visible").first.click()
+    view.get_by_role("button", name="Back to the library").click()
+    page.locator(".paper", has_not_text="Other paper").locator(".open").click()
+    before = asked.count("other/pdf")
+    page.wait_for_timeout(1500)
+    assert asked[-1] == f"{PAPER_ID}/pdf" and asked.count("other/pdf") == before, asked

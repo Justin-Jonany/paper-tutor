@@ -165,6 +165,7 @@ export function createLibrary({ onOpen, onPapers, onRemoved, onDrop, onJump }) {
     $("papers").after(h("div", { id: "packview" },
       h("button", { type: "button", class: "pback", onclick: closePack }, "Back to the library"),
       h("h3", { text: p.title || p.id }),
+      p.prepare?.note ? h("p", { class: "pstatus pwarn", text: p.prepare.note }) : null,
       h("p", { class: "mut", text: `Prepared ${WRITER[pack.by]} (${pack.model}).${stale ? " Out of date: the paper has been read again since." : ""} Written by a model: check what matters against the page.` }),
       pack.summary ? h("details", { open: true }, h("summary", { text: "Summary" }), h("p", { text: pack.summary })) : null,
       part("Sections", pack.sections, (s) => [h("b", { text: sections.get(s.sid)?.title || s.sid }), jump(sections.get(s.sid)?.page), text(s.text)]),

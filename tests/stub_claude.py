@@ -2,6 +2,7 @@
 (arguments, environment, the files of its folder, the prompt) in $HOME/claude/calls.jsonl and answers as
 $HOME/claude/mode says ("ok" when the file is absent). A file $HOME/claude/<kind>.json (text, tables, summary)
 replaces the answer it would give."""
+import hashlib
 import json
 import os
 import re
@@ -16,7 +17,8 @@ kind = "tables" if "tables" in schema["properties"] else "text" if "notes" in sc
 files = {p.name: p.read_bytes().decode("utf-8", "replace") for p in Path.cwd().iterdir() if p.suffix == ".txt"}
 with open(home / "calls.jsonl", "a") as f:
     f.write(json.dumps({"argv": sys.argv[1:], "env": dict(os.environ), "cwd": str(Path.cwd()), "kind": kind, "prompt": prompt,
-                        "listing": sorted(p.name for p in Path.cwd().iterdir()), "files": files, "pid": os.getpid()}) + "\n")
+                        "listing": sorted(p.name for p in Path.cwd().iterdir()), "files": files,
+                        "pdf": hashlib.sha256(Path("paper.pdf").read_bytes()).hexdigest() if Path("paper.pdf").exists() else "", "pid": os.getpid()}) + "\n")
 mode = (home / "mode").read_text().strip() if (home / "mode").exists() else "ok"
 SAID = {"logged-out": "Not logged in · Please run /login", "limit": "You've hit your usage limit · resets 5pm",
         "offline": "API Error: Connection error.", "crash": "something odd happened", "ssl": "API Error: Unable to connect to API: SSL certificate has expired"}

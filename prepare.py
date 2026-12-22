@@ -25,6 +25,7 @@ all PDF work runs in child processes.
     python prepare.py pages SRC.pdf OUT.pdf 1,2,5     (the child that cuts pages out of a PDF)
 """
 import base64
+import fcntl
 import hashlib
 import http.client
 import json
@@ -42,6 +43,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import tableread
+from chats import defuse_markers
 from tablequeue import Aborted, one_line, post_chat
 
 PACK = "pack.json"
@@ -272,7 +274,7 @@ class Checker:
         sections, figures = [], []
         by_sid = {}
         for s in raw.get("sections") or []:
-            if not isinstance(s, dict) or s.get("sid") not in self.sids:
+            if not isinstance(s, dict) or not isinstance(s.get("sid"), str) or s["sid"] not in self.sids:
                 self._drop("sections")
                 continue
             by_sid.setdefault(s["sid"], []).append(_str(s.get("text"), 3000))
@@ -294,6 +296,156 @@ class Checker:
         return out
 
 
+_TEX = re.compile(r"\\[a-zA-Z]+")
+_WORD = re.compile(r"[^\W_]+")
+
+
+def _words_of(text, digits=False):
+    """The words a cell or a printed word holds (LaTeX commands left out): those with a letter, or with `digits` all of
+    them, for names that differ only in a number."""
+    t = unicodedata.normalize("NFKC", _TEX.sub(" ", text)).casefold()
+    return [w for w in _WORD.findall(t) if digits or any(c.isalpha() for c in w)]
+
+
+def _shared_with(row_of, i, step):
+    """The indexes from i onwards in direction `step` that one printed cell may cover: empty, or the same text."""
+    j = i + step
+    while 0 <= j < len(row_of) and (not row_of[j] or row_of[j] == row_of[i]):
+        yield j
+        j += step
+
+
+def placed(rows, words, spans):
+    """Whether a reading's names sit where the page prints them, which the number checks do not ask: every label's words
+    in the lines of its row's numbers, every header word above the data and over its column, numbers of a row from left
+    to right, and no word that the table does not print. A cell that may span (its neighbours empty or the same) is
+    looked for across all of them. `spans` are the words' upright boxes."""
+    if len(spans) != len(words) or not words:
+        return False
+    head = getattr(rows, "head", None) or 1
+    have = [(w, (s[0] + s[2]) / 2, (s[1] + s[3]) / 2, number_set(w), _words_of(w, True)) for w, s in zip(words, spans)]
+    tall = sorted(s[3] - s[1] for s in spans)[len(spans) // 2]
+    lines = []
+    for h in sorted(have, key=lambda h: h[2]):
+        if lines and h[2] - lines[-1][-1][2] <= tall / 2:
+            lines[-1].append(h)
+        else:
+            lines.append([h])
+
+    def printed(word, among):
+        return any(word in h[4] for h in among) or len(word) > 3 and word in "".join(x for h in among for x in h[4])
+
+    if not all(printed(w, have) for r in rows for c in r for w in _words_of(c)):
+        return False
+    value = [[bool(number_set(c)) and not any(len(w) > 2 for w in _words_of(c)) and i > 0 for i, c in enumerate(r)] for r in rows]
+    ys, centres, last = {}, {}, -1.0
+    for r in range(head, len(rows)):
+        want = [n for i, c in enumerate(rows[r]) if value[r][i] for n in number_set(c)]
+        if not want:
+            continue
+        score = [(len(set(want) & {n for h in line for n in h[3]}), line) for line in lines]
+        best = max(s for s, _ in score)
+        if not best:
+            continue
+        found = [line for s, line in score if s == best]
+        line = next((l for l in found if l[0][2] > last), found[0])
+        ys[r] = last = line[0][2]
+        near = sorted((h for h in have if abs(h[2] - ys[r]) <= tall * 1.2), key=lambda h: h[1])
+        left, used = float("-inf"), set()
+        for i, c in enumerate(rows[r]):
+            if not value[r][i]:
+                continue
+            got = []
+            for n in number_set(c):
+                hit = next((k for k, h in enumerate(near) if k not in used and n in h[3] and h[1] > left), None)
+                if hit is None:
+                    return False   # this row's numbers do not stand in this order in its lines
+                used.add(hit)
+                got.append(near[hit][1])
+            left = min(got)
+            centres.setdefault(i, []).append((left + max(got)) / 2)   # a cell of several numbers is centred as one
+    if not ys:
+        return True
+    order = sorted(ys)
+    gaps = sorted(ys[b] - ys[a] for a, b in zip(order, order[1:]) if ys[b] > ys[a])
+    pitch = gaps[len(gaps) // 2] if gaps else tall * 2
+
+    def band(r):
+        k = order.index(r)
+        top = (ys[order[k - 1]] + ys[r]) / 2 if k else ys[r] - max(pitch / 2, tall)
+        end = (ys[r] + ys[order[k + 1]]) / 2 if k + 1 < len(order) else ys[r] + max(pitch, tall * 1.5)
+        return top, end
+
+    for r in order:
+        for i, c in enumerate(rows[r]):
+            names = [] if value[r][i] else _words_of(c, True)
+            if not _words_of(" ".join(names)):
+                continue
+            column = [row[i] for row in rows]
+            column[:head] = ["\0"] * head   # a label never spans up into the header
+            span = [r, *_shared_with(column, r, 1), *_shared_with(column, r, -1)]
+            bands = [band(x) for x in span if x in ys]
+            top, end = min(b[0] for b in bands), max(b[1] for b in bands)
+            among = [h for h in have if top - 1 <= h[2] <= end + 1]
+            if not all(printed(w, among) for w in names):
+                return False
+    mid = {i: sorted(v)[len(v) // 2] for i, v in centres.items()}
+    for i in range(len(rows[0])):   # a column without numbers: where its words stand
+        xs = sorted(h[1] for r in order if i < len(rows[r]) for h in have
+                    if abs(h[2] - ys[r]) <= tall / 2 and set(h[4]) & set(_words_of(rows[r][i])))
+        if i not in mid and xs:
+            mid[i] = xs[len(xs) // 2]
+    above = [h for h in have if h[2] < ys[order[0]] - tall / 2]
+    for row in rows[:head]:
+        for i, c in enumerate(row):
+            stands = {}   # the columns a word belongs to -> where those words are printed
+            for w in _words_of(c, True):
+                span = {i}
+                for step in (1, -1):
+                    j = i + step
+                    while 0 <= j < len(row) and (not row[j] or w in _words_of(row[j], True)):
+                        span.add(j)
+                        j += step
+                known = [mid[j] for j in span if j in mid]
+                if not known:
+                    continue
+                at = sum(known) / len(known)
+                xs = [h[1] for h in above if w in h[4]]
+                if xs:
+                    stands.setdefault(frozenset(span), []).append(min(xs, key=lambda x: abs(x - at)))
+                elif not printed(w, above):
+                    return False
+            for span, xs in stands.items():
+                # Together, not one by one: a long name wraps and its first and last words reach past a narrow column.
+                known = sorted(mid[j] for j in span if j in mid)
+                before = [m for j, m in mid.items() if j < min(span) and m < known[0]]
+                after = [m for j, m in mid.items() if j > max(span) and m > known[-1]]
+                lo = (max(before) + known[0]) / 2 if before else float("-inf")
+                hi = (min(after) + known[-1]) / 2 if after else float("inf")
+                if not lo <= sum(xs) / len(xs) <= hi:
+                    return False
+    return True
+
+
+# The `dropped` keys that count what was never written, with the words for one and for several.
+MISSING = {
+    "sections not written": ("1 section summary could not be written", "{n} section summaries could not be written"),
+    "figures not described": ("1 figure could not be described", "{n} figures could not be described"),
+    "summary not written": ("the summary could not be written",) * 2,
+    "tables not checked": ("the tables could not be checked",) * 2,
+}
+
+
+def missing(plan, done):
+    """{key of MISSING: count} for the parts of a pack that have no answer at all."""
+    failed = [(name.split("-")[0], what) for name, _, what in plan["units"] if not done[name].get("answer")]
+    counts = {"sections not written": len({what[0][0]["sid"] for kind, what in failed if kind == "sec"}),
+              "figures not described": sum(kind == "fig" for kind, _ in failed),
+              "summary not written": sum(kind == "summary" for kind, _ in failed),
+              "tables not checked": int(plan["writer"] == "claude" and plan["jobs"] is None)}
+    return {k: n for k, n in counts.items() if n}
+
+
 def table_records(jobs, readings):
     """(rows {block: text} to apply, blocks rejected, settled) from the markdown a writer gave per table block, judged
     exactly as a local reading is (tableread.read_one: parse, number check, column check, decide). Only a reading
@@ -308,6 +460,8 @@ def table_records(jobs, readings):
             continue
         reply = {"choices": [{"finish_reason": "stop", "message": {"content": md}}]}
         rec = tableread.read_one(job, b"", lambda body: reply)
+        if rec["status"] == "replaced" and not placed(tableread.parse_reading(reply)[0], job["words"], job.get("spans") or []):
+            rec = {**rec, "status": "kept", "text": job["text"], "reason": "shifted_columns"}
         records[job["block"]] = rec
         if rec["status"] == "replaced":
             rows[job["block"]] = rec["text"]
@@ -485,7 +639,16 @@ def shaped(answer, schema):
     kinds = {"string": str, "array": list}
     if not isinstance(answer, dict) or not all(isinstance(answer.get(k), kinds[v["type"]]) for k, v in schema["properties"].items()):
         raise Malformed("the answer did not have the asked shape")
-    return {k: answer[k] for k in schema["properties"]}
+    return {k: _whole(answer[k]) for k in schema["properties"]}
+
+
+def _whole(v):
+    """Without lone surrogates: JSON can carry half a character, which cannot be written out or sent on."""
+    if isinstance(v, str):
+        return v.encode("utf-8", "replace").decode("utf-8")
+    if isinstance(v, dict):
+        return {_whole(k): _whole(x) for k, x in v.items()}
+    return [_whole(x) for x in v] if isinstance(v, list) else v
 
 
 # ---- the local writer -------------------------------------------------------
@@ -523,7 +686,7 @@ def local_body(prompt, schema, image=None):
 # ---- the queue --------------------------------------------------------------
 def write_json(path, data):
     tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1))
+    tmp.write_text(json.dumps(data, indent=1))   # ASCII: no text can fail to encode
     os.replace(tmp, path)
 
 
@@ -533,6 +696,17 @@ def read_json(path):
     except (OSError, ValueError):
         return None
     return data if isinstance(data, dict) else None
+
+
+def well_formed(pack):
+    """Whether a pack file has the types the card, the page and the library read. Anything else counts as no pack."""
+    if not isinstance(pack, dict) or pack.get("schema") != SCHEMA or pack.get("by") not in ("claude", "local"):
+        return False
+    lists = [pack.get(k) for k in ("sections", "notes", "terms", "questions", "figures", "tables")]
+    return (all(isinstance(x, list) and all(isinstance(i, dict) for i in x) for x in lists)
+            and all(isinstance(q.get("blocks"), list) for q in pack["questions"])
+            and isinstance(pack.get("summary"), str) and isinstance(pack.get("blocks_sha256"), str)
+            and isinstance(pack.get("dropped"), dict) and all(type(n) is int for n in pack["dropped"].values()))
 
 
 class Preparer:
@@ -554,6 +728,7 @@ class Preparer:
         self._stop = threading.Event()
         self._wake = threading.Event()
         self._thread = None
+        self._owner_file = None
 
     # ---- lifecycle --------------------------------------------------------------
     def start(self):
@@ -570,6 +745,27 @@ class Preparer:
         t, self._thread = self._thread, None
         if t is not None:
             t.join(30)
+        f, self._owner_file = self._owner_file, None
+        if f:
+            f.close()
+
+    def _own(self):
+        """One process works on a library's queue, or two copies of the app would send the same paper twice."""
+        if self._owner_file is not None:
+            return True
+        try:
+            f = open(self.lib().root / ".prepare.lock", "a")
+        except OSError:
+            return False
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            f.close()
+            return False
+        self._owner_file = f
+        with self._mutex:
+            self._jobs = None   # what the other process finished meanwhile is on disk
+        return True
 
     def _load(self):
         with self._mutex:
@@ -579,8 +775,9 @@ class Preparer:
             for m in self.lib().list_papers():
                 pkg = self._pkg(m.get("id"))
                 rec = read_json(pkg / RECORD) if pkg else None
-                if rec and rec.get("state") in ("waiting", "failed") and rec.get("by") in ("claude", "local"):
-                    self._jobs[m["id"]] = {**rec, "why": ""}
+                if (rec and rec.get("state") in ("waiting", "failed") and rec.get("by") in ("claude", "local")
+                        and rec.get("writer") in ("claude", "local") and isinstance(rec.get("queued"), (int, float))):
+                    self._jobs[m["id"]] = {**rec, "reason": str(rec.get("reason") or ""), "why": ""}
             return self._jobs
 
     def _pkg(self, pid):
@@ -638,6 +835,7 @@ class Preparer:
             key = (st.st_mtime_ns, st.st_size)
             if self._hashes.get(pid, (None,))[0] != key:
                 self._hashes[pid] = (key, hashlib.sha256(path.read_bytes()).hexdigest())
+                self._prune_work(pid, self._hashes[pid][1])
         except (OSError, AttributeError):
             return None
         return self._hashes[pid][1]
@@ -646,7 +844,7 @@ class Preparer:
         """(pack, stale) or (None, False)."""
         pkg = self._pkg(pid)
         pack = read_json(pkg / PACK) if pkg else None
-        if not pack or pack.get("schema") != SCHEMA:
+        if not well_formed(pack):
             return None, False
         return pack, pack.get("blocks_sha256") != self.blocks_sha(pid)
 
@@ -654,7 +852,10 @@ class Preparer:
         """True when a current Claude pack settled every table of the paper, so the local reader has nothing to add."""
         pkg = self._pkg(pid)
         rec = read_json(pkg / "pack-tables.json") if pkg else None
-        return bool(rec and rec.get("settled") and rec.get("blocks_sha256") == self.blocks_sha(pid))
+        if not (rec and rec.get("settled") and rec.get("blocks_sha256") == self.blocks_sha(pid)):
+            return False
+        pack, stale = self.pack(pid)   # its tables live in the pack: without it the local reader is needed after all
+        return pack is not None and not stale and pack["by"] == "claude"
 
     def state(self, pid):
         """What the card shows: fixed words and counts only."""
@@ -672,11 +873,13 @@ class Preparer:
                 out.update(state="waiting", why=job.get("why") or "waiting to start")
             return out
         if pack:
-            dropped = pack.get("dropped") if isinstance(pack.get("dropped"), dict) else {}
-            out.update(state="stale" if stale else "ready", by=pack.get("by"), notes=len(pack.get("notes") or []),
-                       dropped=sum(v for v in dropped.values() if isinstance(v, int)))
+            dropped = pack["dropped"]
+            out.update(state="stale" if stale else "ready", by=pack["by"], notes=len(pack["notes"]),
+                       dropped=sum(v for k, v in dropped.items() if k not in MISSING))
             rec = read_json(self._pkg(pid) / RECORD) or {}
-            out["note"] = (f"the last try failed: {job['reason']}" if job else rec.get("fallback") or "")
+            last = f"the last try failed: {job['reason']}" if job else rec.get("fallback")
+            gaps = [MISSING[k][dropped[k] > 1].format(n=dropped[k]) for k in MISSING if dropped.get(k)]
+            out["note"] = "; ".join(filter(None, [*gaps, last]))
         elif job:
             out.update(state="failed", by=job["writer"], why=job["reason"], note=job.get("fallback") or "")
         return out
@@ -706,6 +909,13 @@ class Preparer:
     # ---- the worker ---------------------------------------------------------------
     def _loop(self):
         while not self._stop.is_set():
+            if not self._own():
+                with self._mutex:
+                    for job in self._load().values():
+                        job["why"] = "another copy of the app is preparing papers"
+                self._wake.wait(POLL)
+                self._wake.clear()
+                continue
             with self._mutex:
                 queued = sorted(((j["queued"], p) for p, j in self._load().items() if j["state"] == "waiting"))
             worked = False
@@ -747,7 +957,7 @@ class Preparer:
         units = plan["units"]
         if job["writer"] == "claude":
             plan["jobs"] = self._table_jobs(pid, job)
-            tables = [j for j in plan["jobs"] if not j.get("shares")]
+            tables = [j for j in plan["jobs"] or [] if not j.get("shares")]
             eqs = [b for s in secs for b in s["blocks"]
                    if b.get("type") == "equation" and "garbled_math" in (b.get("flags") or [])][:MAX_EQUATIONS]
             parts = parts_of(secs, PART_CHARS)
@@ -790,6 +1000,7 @@ class Preparer:
             return out.read(MAX_OUT) if proc.returncode == 0 else None
 
     def _table_jobs(self, pid, job):
+        """The paper's tables, or None when they could not be listed (which is not "it has none")."""
         out = self._run_child([sys.executable, str(HERE / "tableread.py"), "jobs", str(self.lib().pdf_path(pid)),
                                str(self.lib().blocks_path(pid))], pid, job)
         try:
@@ -797,7 +1008,7 @@ class Preparer:
             return [j for j in jobs if tableread.BLOCK_RX.fullmatch(j["block"]) and isinstance(j["page"], int)]
         except (TypeError, ValueError, KeyError):
             print(f"[prepare] {pid}: its tables could not be listed", file=sys.stderr, flush=True)
-            return []
+            return None
 
     def _work(self, pid, writer, sha):
         """The saved units of this writer for this text of the paper."""
@@ -807,6 +1018,35 @@ class Preparer:
         if not mine or mine.get("key") != key:
             mine = saved[writer] = {"key": key, "units": {}}
         return saved, mine["units"]
+
+    def _drop_work(self, pid, job, writer=None):
+        """Forget the saved units of `writer` (the job's own by default); a successful Claude pack needs none at all."""
+        writer = writer or job["writer"]
+        with self._mutex:
+            pkg = self._pkg(pid)
+            if pkg is None or self._load().get(pid) is not job:
+                return
+            saved = read_json(pkg / WORK) or {}
+            saved.pop(writer, None)
+            if writer == "claude" and job.get("state") == "done":
+                saved = {}
+            if saved:
+                write_json(pkg / WORK, saved)
+            else:
+                (pkg / WORK).unlink(missing_ok=True)
+
+    def _prune_work(self, pid, sha):
+        """The paper was parsed again: saved units of the old text are of no use and are not kept."""
+        with self._mutex:
+            pkg = self._pkg(pid)
+            saved = read_json(pkg / WORK) if pkg else None
+            if not saved:
+                return
+            kept = {w: u for w, u in saved.items() if isinstance(u, dict) and (u.get("key") or [None])[0] == sha}
+            if not kept:
+                (pkg / WORK).unlink(missing_ok=True)
+            elif kept != saved:
+                write_json(pkg / WORK, kept)
 
     def _step(self, pid, job):
         """Do one unit of a job, or finish it. True when something happened (look at the queue again at once)."""
@@ -826,7 +1066,11 @@ class Preparer:
         todo = next((u for u in plan["units"] if u[0] not in done), None)
         job.update(total=len(plan["units"]), done=sum(u[0] in done for u in plan["units"]))
         if todo is None:
-            self._finish(pid, job, plan, done)
+            try:
+                self._finish(pid, job, plan, done)
+            except Exception:
+                self._drop_work(pid, job)   # something in them cannot be used: the next press must ask again
+                raise
             return True
         name, label_, what = todo
         job.update(step=label_)
@@ -874,16 +1118,15 @@ class Preparer:
                     text = "\n\n".join(section_text(s, [b for b in s["blocks"] if b["page"] in pages])
                                        for s in outline(plan["data"]) if any(b["page"] in pages for b in s["blocks"]))
                 (folder / "blocks.txt").write_text(text, encoding="utf-8")
+                # always the rebuilt copy, never the file as it was added: annotations (a reader's highlights and notes),
+                # form entries, links and attachments stay behind
                 count = len(plan["data"].get("pages") or [])
-                if count and len(pages) == count or not count:
-                    shutil.copyfile(pdf, folder / "paper.pdf")
-                    where = "the whole paper"
-                else:
-                    cut = self._run_child([sys.executable, str(HERE / "prepare.py"), "pages", str(pdf), str(folder / "paper.pdf"),
-                                           ",".join(map(str, pages))], pid, job)
-                    if cut is None:
-                        raise ClaudeFailed("the PDF's pages could not be cut out")
-                    where = "these pages of the paper, in this order: " + ", ".join(map(str, pages))
+                whole = not count or len(pages) == count
+                cut = self._run_child([sys.executable, str(HERE / "prepare.py"), "pages", str(pdf), str(folder / "paper.pdf"),
+                                       "all" if whole else ",".join(map(str, pages))], pid, job)
+                if cut is None:
+                    raise ClaudeFailed("the PDF's pages could not be cut out")
+                where = "the whole paper" if whole else "these pages of the paper, in this order: " + ", ".join(map(str, pages))
                 if kind == "text":
                     whole = len(parts_of(outline(plan["data"]), PART_CHARS)) == 1
                     prompt = TEXT_PROMPT.format(what="the paper's text" if whole else "one part of the paper's text", pages=where)
@@ -906,7 +1149,9 @@ class Preparer:
         if kind == "sec":
             sec, blocks = what[0]
             # a single block longer than a request is cut: its end is then missing from this pack
-            prompt = LOCAL_SECTION.format(text=section_text(sec, [b for b in blocks if b.get("type") != "figure"])[:LOCAL_CHARS * 2])
+            # the paper's text could hold the chat template's own markers, here as in a question's prompt
+            text = defuse_markers(section_text(sec, [b for b in blocks if b.get("type") != "figure"]))
+            prompt = LOCAL_SECTION.format(text=text[:LOCAL_CHARS * 2])
         elif kind == "fig":
             path = self.lib().figure_path(pid, what.get("crop", "").split("/")[-1]) if vision else None
             if path is None or path.stat().st_size > MAX_IMAGE:
@@ -914,13 +1159,13 @@ class Preparer:
             image, schema = path.read_bytes(), FIGURE_SCHEMA
             data = job["plan"]["data"]
             caption = next((b.get("text") or "" for b in data["blocks"] if b.get("id") == what.get("caption")), "")
-            prompt = LOCAL_FIGURE.format(caption=" ".join(caption.split())[:1000] or "(none)")
+            prompt = LOCAL_FIGURE.format(caption=defuse_markers(" ".join(caption.split()))[:1000] or "(none)")
         else:
             texts = [u["answer"]["text"] for n, u in done.items() if n.startswith("sec-") and u.get("answer")]
             if not texts:
                 return {"answer": None}
             share = max(200, LOCAL_SUMMARY_CHARS // len(texts))
-            prompt, schema = LOCAL_SUMMARY.format(text="\n".join(t[:share] for t in texts)), SUMMARY_SCHEMA
+            prompt, schema = LOCAL_SUMMARY.format(text=defuse_markers("\n".join(t[:share] for t in texts))), SUMMARY_SCHEMA
         answer = self._ask_model(pid, job, local_body(prompt, schema, image))
         if answer is None:
             return None
@@ -1015,21 +1260,23 @@ class Preparer:
             else:
                 asked = {j["block"] for j in what[0]}
                 for t in map(_bare_ids, answer["tables"]):
-                    if isinstance(t, dict) and t.get("block") in asked and isinstance(t.get("markdown"), str):
+                    if isinstance(t, dict) and isinstance(t.get("block"), str) and t["block"] in asked and isinstance(t.get("markdown"), str):
                         readings[t["block"]] = t["markdown"][:100_000]
                 eq_ids = {b["id"] for b in what[1]}
                 equations += [{"block": q["block"], "latex": q["latex"][:4000]} for q in map(_bare_ids, answer["equations"])
-                              if isinstance(q, dict) and q.get("block") in eq_ids and isinstance(q.get("latex"), str)]
+                              if isinstance(q, dict) and isinstance(q.get("block"), str) and q["block"] in eq_ids and isinstance(q.get("latex"), str)]
         if job["writer"] == "local" and not any(u.get("answer") for n, u in done.items() if n.startswith("sec-")):
             job.pop("plan", None)
-            self._write(pid, job, WORK, {k: v for k, v in (read_json(self.lib().root / pid / WORK) or {}).items() if k != "local"})
+            self._drop_work(pid, job)
             self._fail(pid, job, "the local model could not write this pack")
             return
-        rows, rejected, settled = table_records(plan["jobs"], readings)
+        rows, rejected, settled = table_records(plan["jobs"] or [], readings)
+        settled = settled and plan["jobs"] is not None
         checker = Checker(plan["data"], rows)
         parts = checker.check(raw)
         if rejected:
             checker.dropped["tables"] = rejected
+        checker.dropped.update(missing(plan, done))
         pack = {"schema": SCHEMA, "by": job["writer"], "model": ", ".join(models),
                 "created": datetime.now(timezone.utc).isoformat(timespec="seconds"), "blocks_sha256": plan["sha"],
                 **parts, "tables": [{"block": b, "text": t} for b, t in rows.items()], "dropped": checker.dropped}
@@ -1042,24 +1289,26 @@ class Preparer:
                 write_json(pkg / EQUATIONS, {"blocks_sha256": plan["sha"], "equations": equations})
             job.update(state="done", running=False, stats={n: u.get("stats") for n, u in done.items() if u.get("stats")})
             self._save(pid, job)
-            (pkg / WORK).unlink(missing_ok=True)
+            # Claude's finished parts stay when the offline writer stood in for it: the next press goes on from them
+            self._drop_work(pid, job, "claude" if job["writer"] == "claude" else "local")
             del self._jobs[pid]
         # outside the mutex: the library has its own lock
-        version = hashlib.sha256(json.dumps(pack["tables"], sort_keys=True).encode()).hexdigest()[:12] if pack["tables"] else None
+        # with the parse's hash: the same rows for a new parse are a change too, the old pack's were not applied to it
+        version = hashlib.sha256(json.dumps([plan["sha"], pack["tables"]], sort_keys=True).encode()).hexdigest()[:12] if pack["tables"] else None
         if self.lib().mark_pack(pid, version) and self._applied is not None:
             self._applied(pid)
 
 
 def main(argv):
-    """The child that writes the given pages (1-based) of a PDF as a new PDF."""
+    """The child that writes the given pages (1-based) of a PDF as a new PDF: their content, nothing laid over it."""
     if len(argv) != 4 or argv[0] != "pages":
-        print("usage: prepare.py pages SRC OUT 1,2,3", file=sys.stderr)
+        print("usage: prepare.py pages SRC OUT 1,2,3|all", file=sys.stderr)
         return 2
     import pymupdf
     with pymupdf.open(argv[1]) as src, pymupdf.open() as out:
-        for n in (int(x) for x in argv[3].split(",")):
+        for n in range(1, len(src) + 1) if argv[3] == "all" else (int(x) for x in argv[3].split(",")):
             if 1 <= n <= len(src):
-                out.insert_pdf(src, from_page=n - 1, to_page=n - 1, links=False, annots=False)
+                out.insert_pdf(src, from_page=n - 1, to_page=n - 1, links=False, annots=False, widgets=False)
         out.save(argv[2], garbage=3, deflate=True)
     return 0
 

@@ -243,7 +243,8 @@ class Library:
         pack = read_json(self.root / pid / "pack.json")
         if not pack or pack.get("by") != "claude" or pack.get("blocks_sha256") != hashlib.sha256(blocks_raw).hexdigest():
             return {}
-        return {t["block"]: t["text"] for t in pack.get("tables") or []
+        tables = pack.get("tables")
+        return {t["block"]: t["text"] for t in (tables if isinstance(tables, list) else [])
                 if isinstance(t, dict) and isinstance(t.get("block"), str) and isinstance(t.get("text"), str) and t["text"].strip()}
 
     def mark_pack(self, pid, version):
