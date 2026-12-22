@@ -283,6 +283,14 @@ def report(title, conditions, items, pairs, scores, pair_scores):
             s = [pair_scores[c][p["id"]] for p in pairs]
             print(f"  {c}: {sum(all(x[4]) for x in s)} ; {sum(all(x[8]) for x in s)} ; {sum(sum(x[8]) for x in s)}")
 
+    # The joined messages and a golden's own `multi` questions: what the planner is meant to help with.
+    multi = [i for i in scored if i["category"] == "multi"]
+    total = 2 * len(pairs) + sum(len(i["parts"]) for i in multi)
+    if total:
+        print(f"\nall several-questions messages ({len(pairs)} joined, {len(multi)} multi): parts found@8 of {total}: "
+              + "; ".join(f"{c}: {sum(sum(pair_scores[c][p['id']][8]) for p in pairs) + sum(scores[c][i['id']]['parts8'] for i in multi)}"
+                          for c in conditions))
+
     def cell(c, item):
         if item in scores[c]:
             x = scores[c][item]
@@ -323,7 +331,8 @@ def plan_report(title, saved, ids):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--parsed", required=True)
-    ap.add_argument("--papers", default=",".join(common.DEV_PAPERS))
+    ap.add_argument("--papers", default=",".join(common.papers_of("dev")),
+                    help="default: the short dev papers; name a long one to run its set")
     ap.add_argument("--papers-dir", default=ROOT / "papers")
     ap.add_argument("--goldens-dir", default=common.GOLDENS_DIR / "data")
     ap.add_argument("--plans", type=Path, help="the plans file: read, and added to with --plan-url")
@@ -391,11 +400,10 @@ def main(argv=None):
         if meaning and meaning.problem:
             raise SystemExit(f"embedding failed while scoring, no result: {meaning.problem}")
     conditions = [v[0] for v in variants]
-    long_papers = getattr(common, "LONG_PAPERS", ())
     for title, want in (("short papers", False), ("long paper", True)):
-        its = [i for i in items if (i["paper"] in long_papers) == want]
+        its = [i for i in items if (i["paper"] in common.LONG_PAPERS) == want]
         if its:
-            ps = [p for p in pairs if (p["paper"] in long_papers) == want]
+            ps = [p for p in pairs if (p["paper"] in common.LONG_PAPERS) == want]
             report(title, conditions, its, ps, scores, pair_scores)
             plan_report(title, saved, {i["id"] for i in its + ps})
     if a.out:

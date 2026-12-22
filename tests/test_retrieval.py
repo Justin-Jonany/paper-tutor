@@ -496,6 +496,19 @@ def test_eval_counts_blocks_and_words_only_as_deep_as_the_rank_reported():
     assert not s["found4"] and s["found8"] and s["rr"] == 1 / 6 and s["words4"] == 4
 
 
+def test_eval_runs_the_long_paper_only_when_named(monkeypatch, tmp_path):
+    asked = []
+
+    def stop(pid, *args):
+        asked.append(pid)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(ev, "load_paper", stop)
+    with pytest.raises(KeyboardInterrupt):
+        ev.main(["--parsed", str(tmp_path)])
+    assert asked == ["2611.32917"] and not set(ev.common.LONG_PAPERS) & set(ev.common.papers_of("dev"))
+
+
 def test_eval_refuses_a_held_out_paper_before_reading_anything(tmp_path):
     for pid in ("2608.12875", "2610.12083v2", "2611.20423", "2608.09064", "9999.00000"):
         with pytest.raises(SystemExit, match="refused"):
