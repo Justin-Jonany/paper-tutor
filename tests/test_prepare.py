@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+import library
 import prepare
 from conftest import FIX, PAPER_ID, make_doc_pdf, make_package
 from fake_engine import say
@@ -28,6 +29,13 @@ def blocks_of(*texts, extra=()):
     blocks = [{"id": f"b{i}", "type": "paragraph", "zone": "body", "section": "s1", "page": 1, "bbox": [72, 90, 500, 120],
                "text": t, "label": None, "caption": None, "crop": None, "flags": []} for i, t in enumerate(texts, 1)]
     return {"title": "T", "pages": [{"page": 1}], "sections": [{"id": "s1", "title": "1 Part"}], "blocks": blocks + list(extra)}
+
+
+def change_a_block(path):
+    """What a new parse that reads something differently leaves: another blocks_hash (the tables are as they were)."""
+    data = json.loads(path.read_text())
+    next(b for b in data["blocks"] if b["type"] == "paragraph")["text"] += " Read differently."
+    path.write_text(json.dumps(data))
 
 
 # ---- the checker ----------------------------------------------------------------
@@ -169,7 +177,7 @@ def test_a_press_prepares_with_claude_and_nothing_is_sent_without_one(papp):
     assert (s["state"], s["by"], s["note"]) == ("ready", "claude", "")
     pack = papp.pack()
     assert pack["schema"] == 1 and pack["by"] == "claude" and pack["model"] == "claude-stub-1"
-    assert pack["blocks_sha256"] == hashlib.sha256((papp.data / "library" / PID / "blocks.json").read_bytes()).hexdigest()
+    assert pack["blocks_sha256"] == library.blocks_hash(json.loads((papp.data / "library" / PID / "blocks.json").read_text()))
     assert pack["notes"] and s["notes"] == len(pack["notes"])
     assert set(pack) == {"schema", "by", "model", "created", "blocks_sha256", "summary", "sections", "notes", "terms",
                          "questions", "figures", "tables", "dropped"}
@@ -303,7 +311,9 @@ def test_a_pack_of_an_older_parse_is_stale(papp):
     papp.press()
     papp.until("ready")
     path = papp.data / "library" / PID / "blocks.json"
-    path.write_text(path.read_text() + "\n")
+    path.write_text(path.read_text() + "\n")   # the file, not its blocks
+    assert papp.state()["state"] == "ready"
+    change_a_block(path)
     assert papp.state()["state"] == "stale"
     assert papp.req("GET", f"/api/papers/{PID}/pack")[1]["stale"] is True
 
@@ -735,7 +745,7 @@ def test_the_same_tables_for_a_new_parse_are_applied_again(tmp_path, monkeypatch
     before = lib.ready_signature()
     assert "Item Q" in text()
     bp = tmp_path / "library" / PID / "blocks.json"
-    bp.write_text(bp.read_text() + "\n")
+    change_a_block(bp)
     later = time.time() + 5
     os.utime(bp, (later, later))
     assert "Item Q" not in text()
