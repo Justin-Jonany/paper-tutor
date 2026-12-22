@@ -786,7 +786,7 @@ def held(k):
 
 
 def several(rig, **kw):
-    return rig.make(slots=lambda: 4, pressure=lambda: 1, **kw)
+    return rig.make(slots=lambda: 4, pressure=lambda: 2, **kw)   # warning is this Mac's usual state: still four
 
 
 def flying(rig):
@@ -855,7 +855,7 @@ def test_when_memory_is_short_tables_are_read_one_at_a_time(rig, engine, monkeyp
     rig.paper("p", 3)
     first = held(0)
     by_picture(monkeypatch, rig, engine, t0=first)
-    rig.make(slots=lambda: 4, pressure=lambda: 2).start()
+    rig.make(slots=lambda: 4, pressure=lambda: 4).start()
     assert wait_for(lambda: engine.table_log == ["start"], LONG)
     time.sleep(0.6)
     assert engine.table_log == ["start"]

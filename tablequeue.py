@@ -38,6 +38,9 @@ IDLE = 10.0           # seconds without a question before a table may be read
 RETRY_PAUSE = 15.0    # seconds before a table whose reading failed (engine down, error answer) is tried again
 MAX_FAILURES = 3      # real failures of one table before it keeps the parser's text, so the paper can finish
 POLL = 0.5            # seconds between looks when there is nothing to do
+# memory_pressure() from here on reads one table at a time. Critical, not warning: a Mac with the 9B loaded sits at
+# warning much of the time, and the shared window is allocated at load, so four tables cost little more than one.
+PRESSURE_SHORT = 4
 YIELD_WAIT = 10.0     # the longest a question waits for the queue to let go of the lock
 JOBS_LIMIT = 120      # seconds the child that lists a paper's tables may take
 RENDER_LIMIT = 60     # ... and the child that makes one picture
@@ -222,7 +225,7 @@ class TableQueue:
         names no launch, so it is known while another model is loaded. `slots()`: how many slots beside the chat's
         the loaded model has for tables (engine.ModelManager.table_slots); 0: one table at a time, on whatever slot
         the engine picks. `room()`: the tokens of the shared window free beside a full chat (None: no limit known).
-        `pressure()`: memory_pressure; above 1, one table at a time. `forget()`: called before a table is sent to an
+        `pressure()`: memory_pressure; from PRESSURE_SHORT on, one table at a time. `forget()`: called before a table is sent to an
         engine with `slots()` 0, to say the slot no longer holds the paper (papercache.PaperCache.forget).
         `post(body, stop, progress)` replaces the engine call (tests). `hold_off()`: true while something that outranks table reading (a warm-up)
         is pending or running; no table is started then. `applied(pid)`: called, without waiting, when the paper's
@@ -545,7 +548,7 @@ class TableQueue:
             flights = list(self._flights.values())
         if not flights:
             return True
-        if len(flights) >= self._slots() or self._pressure() > 1:
+        if len(flights) >= self._slots() or self._pressure() >= PRESSURE_SHORT:
             return False
         # The window arithmetic. The chat's slot may fill up to its own limit (40,960 of 65,536 tokens for the 9B),
         # so the tables together, each at its worst (table_tokens: at most about 5,100 for a 4 Mpx picture, 600 of
