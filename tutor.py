@@ -420,8 +420,14 @@ def paper_cache():
             # the tool definitions are rendered into the engine's prompt before the system text, so they are part of the key
             _paper_cache = papercache.PaperCache(MODELS.slot_dir, CFG["paper_cache_bytes"], lambda: MODELS.state_identity(),
                                                  slot_post,
-                                                 extra=json.dumps([TOOLS, lean.TOOLS], sort_keys=True))
+                                                 extra=tools_text("whole"))
         return _paper_cache
+
+
+def tools_text(mode):
+    """The tool definitions a mode's requests carry, as the saved states are keyed on them: each mode's states go by
+    its own tools, so a change of one mode's tools leaves the other's states alone."""
+    return json.dumps(tools_of(mode), sort_keys=True)
 
 
 def paper_cache_status():
@@ -456,7 +462,7 @@ def warm_paper(pid, stop, reading):
     fixed_text, _, _, fixed_tokens, mode, _ = fixed_prompt(pid)
     if stop():
         raise tablequeue.Aborted()
-    use = pc.before(fixed_text, fixed_tokens, paper=pid)
+    use = pc.before(fixed_text, fixed_tokens, paper=pid, tools=tools_text(mode))
     if use.key is None:
         return False
     if use.held or use.info["restored"]:
@@ -1247,6 +1253,16 @@ def unverified_numbers(answer, sources):
     return bad
 
 
+# What lean mode writes around the paper's words: block and section ids, page labels, the paper's id, cut notes. Their
+# digits are not the paper's, so they must not make a number of an answer count as found.
+APP_LABELS = re.compile(r"\[[bs]\d+\]|\(page \d+(?:, appendix)?\)|, page \d+(?=[\]:])|\(id [^)\s]*\)|"
+                        r"\[(?:Part \d+ of|OUTPUT CUT)[^\]]*\]|NOT RUN: the limit of \d+")
+
+
+def without_labels(text, pid):
+    return APP_LABELS.sub(" ", text.replace(pid, " "))
+
+
 TOOL_TEXT = re.compile(r"<tool_call>(.*?)(?:</tool_call>|$)", re.S)
 
 
@@ -1820,7 +1836,7 @@ def chat_turn(payload, emit, attachments=None, pictures=None, sources=None):
     # Restore the saved state of this paper for this model, if the engine does not hold it. Under the question lock
     # (every caller holds it), so it never overlaps a generation.
     pc = paper_cache()
-    use = pc.before(fixed_text, fixed_tokens, paper=key) if pc else papercache.off(paper_cache_status()["reason"])
+    use = pc.before(fixed_text, fixed_tokens, paper=key, tools=tools_text(mode)) if pc else papercache.off(paper_cache_status()["reason"])
     shown_now = list(range(start, len(msgs)))   # the messages the model is shown, the question last
     pics = picture_report(vision, [(pairs[i][1], plans[i]) for i in shown_now])
     emit({"type": "context", "paper": key, "items": items, "dropped": dropped, "paper_cache": dict(use.info),
@@ -1837,7 +1853,8 @@ def chat_turn(payload, emit, attachments=None, pictures=None, sources=None):
                [{"role": m["role"], "content": with_images(*shown[start + i])} for i, m in enumerate(kept)] + \
                [{"role": "user", "content": with_images((block + "\n\n" if block else "") + shown[-1][0], shown[-1][1])}]
     sources = [] if sources is None else sources
-    sources += [fixed_text] + extra + [t for (t, _), m in zip(shown, msgs) if m["role"] == "user"] + ([block] if block else [])
+    checked = (lambda text: without_labels(text, key)) if lean_mode else (lambda text: text)
+    sources += [checked(fixed_text)] + extra + [t for (t, _), m in zip(shown, msgs) if m["role"] == "user"] + ([checked(block)] if block else [])
     n_calls, answer, usage, finish = 0, "", {}, None
     made = set()   # (tool, arguments) of the calls run in this turn whose result the model was shown
     repeated = False   # the model asked for a call it had already been given
@@ -1929,7 +1946,7 @@ def chat_turn(payload, emit, attachments=None, pictures=None, sources=None):
             picture = regionpic.image_tokens(png) if png else 0
             tok += picture
             room -= count_tokens(result) + picture + 8   # 8: the per-message overhead the history budget uses
-            sources.append(result)
+            sources.append(checked(result))
             try:
                 shown_args = json.loads(c["args"] or "{}")
             except json.JSONDecodeError:

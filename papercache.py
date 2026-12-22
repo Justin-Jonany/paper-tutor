@@ -91,9 +91,9 @@ class PaperCache:
         self.last_problem = ""   # the last failure of either call, for the model list
 
     # -- keys and files ---------------------------------------------------------
-    def key(self, ident, prompt):
+    def key(self, ident, prompt, tools=None):
         state = {k: v for k, v in ident.items() if k != "start" and v is not None}   # no build string: left out, not "None"
-        text = json.dumps({"v": 1, "state": state, "tools": self._extra, "prompt": prompt}, sort_keys=True)
+        text = json.dumps({"v": 1, "state": state, "tools": self._extra if tools is None else tools, "prompt": prompt}, sort_keys=True)
         return hashlib.sha256(text.encode()).hexdigest()
 
     def _file(self, key):
@@ -160,13 +160,14 @@ class PaperCache:
             self._held = None
 
     # -- one question -----------------------------------------------------------
-    def before(self, prompt, fixed_tokens=None, paper=None):
+    def before(self, prompt, fixed_tokens=None, paper=None, tools=None):
         """Restore the saved state for `prompt` when the slot does not hold it already. `fixed_tokens` is the
-        prompt's size in tokens, what `after` judges the reuse against. Returns a Use."""
+        prompt's size in tokens, what `after` judges the reuse against; `tools` stands for `extra` when this prompt
+        goes with other tool definitions than the usual ones. Returns a Use."""
         ident = self._identity()
         if ident is None:
             return off("off: no model state to key on")
-        use = Use(self.key(ident, prompt), ident["start"], fixed_tokens, paper)
+        use = Use(self.key(ident, prompt, tools), ident["start"], fixed_tokens, paper)
         with self._lock:
             held, self._held = self._held, (use.start, use.key)   # the request that follows puts this prompt in the slot
         if held == (use.start, use.key):

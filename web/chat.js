@@ -127,7 +127,9 @@ function paperStateLine(p) {
 }
 // One line on what the model holds: the paper itself, or an overview of it and who wrote the notes in it.
 function modeLine(x) {
-  if (x.mode !== "lean") return "The paper itself is in the prompt.";
+  if (x.mode !== "lean") return (x.dropped || []).length
+    ? "The paper is in the prompt except the sections listed as left out; those are searched and read as needed."
+    : "The paper itself is in the prompt.";
   const by = { claude: "summary and notes written by Claude", local: "summary and notes written by the local model" }[x.notes_by]
     || "overview made by code (the paper is not prepared)";
   return `Lean: the paper itself is not in the prompt, only an overview of it (${by}). The rest is searched and read as needed.`;

@@ -9,6 +9,7 @@ import pytest
 
 import lean
 import library
+import papercache
 import regionpic
 from conftest import FIX, PAPER_ID, ask, ev, make_doc_pdf, make_package, run_turn
 from fake_engine import call, image_parts, message_text, say
@@ -347,3 +348,27 @@ def test_a_slow_picture_is_tried_once_a_turn_and_is_not_remembered_against_the_f
     assert len(tools) == 8 and time.monotonic() - began < 6 and started.read_text() == "x"
     assert all("Figure" in t["result"] and "cannot see its picture" in t["result"] for t in tools)
     assert not regionpic.Pictures._failed   # 0.5 s is this turn's patience, not a fault of the figure
+
+
+@pytest.mark.parametrize("mode", ["whole", "lean"])
+def test_the_apps_own_ids_and_pages_do_not_make_a_number_count_as_found(leanapp, engine, monkeypatch, mode):
+    monkeypatch.setitem(leanapp.CFG, "context", mode)
+    root = leanapp.CFG["data_dir"] / "library"
+    base = {"zone": "body", "section": "s1", "page": 1}
+    make_package(root, "kiln", {"title": "Kiln log", "pages": [{"page": 25, "width": 595, "height": 842}],
+        "sections": [{"id": "s1", "title": "Firing", "level": 1, "page": 25, "parent": None}],
+        "blocks": [{**base, "page": 25, "id": "b2", "type": "paragraph", "text": "The glaze matured in every firing of the kiln."},
+                   {**base, "page": 25, "id": "b25", "type": "figure", "label": "Figure", "text": "", "bbox": [1, 1, 100, 100]}]})
+    engine.script(call("search", query="glaze"), say("The study used 25 plots of glaze."))
+    done = ev(run_turn(leanapp, {"paper": "kiln", "messages": [{"role": "user", "content": "How many plots?"}]}), "done")[0]
+    assert done["unverified"] == ["25"]
+    assert [u["numbers"] for u in done["citations"]["uncited"]] == [["25"]]
+
+
+def test_each_mode_keys_its_saved_states_on_its_own_tools(app, tmp_path):
+    cache = lambda **kw: papercache.PaperCache(tmp_path, 1, lambda: None, None, **kw)   # noqa: E731
+    ident = {"model": "m", "start": 1}
+    before = cache(extra=json.dumps(app.TOOLS, sort_keys=True)).key(ident, "prompt")   # as it was before lean mode
+    new = cache(extra=app.tools_text("whole"))
+    assert new.key(ident, "prompt", app.tools_text("whole")) == before == new.key(ident, "prompt")
+    assert new.key(ident, "prompt", app.tools_text("lean")) != before
