@@ -37,6 +37,7 @@ import sys
 import tempfile
 import threading
 import time
+import unicodedata
 from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
@@ -57,6 +58,8 @@ CHUNK_WORDS = 220   # target when packing small paragraphs together (same rule a
 MAX_WORDS = 350     # hard ceiling for any chunk
 ROW = "- "          # table rows are the lines of a block that start with this
 PDFPARSE = Path(__file__).with_name("pdfparse.py")
+REPARSE = ".reparse"
+OLD_FIGURES = "figures.old"   # in a package, only while a new parse is being swapped in   # in the library folder: where a paper parsed again is written before it replaces the old parse
 PROGRESS_RX = re.compile(r"progress ([0-9]+) ([0-9]+)")
 LIMIT_UNKNOWN = 600   # seconds a parse may take before its page count is known
 LIMIT_BASE = 120      # ... and once it is: this plus
@@ -132,6 +135,11 @@ class Library:
         self._cache = {}
         self._owner_file = None   # holds the flock while this process may parse
         self._current = set()     # the papers the workers are parsing right now
+        self._reparsing = threading.Lock()   # one paper at a time is parsed again: it must not crowd out the reader
+        self._parsers = {}        # paper id -> (blocks.json mtime, the parser it says made it)
+        self.reparsed = None      # called with the paper id after a new parse is swapped in: what points at blocks follows
+        self.gate = None          # the app's question lock, held while a new parse replaces the old one
+        self.swapping = False     # ... and True while it is this library that holds it
 
     # ---- ids and folders ---------------------------------------------------
     def _ids(self):
@@ -189,6 +197,13 @@ class Library:
         meta = self.get(pid) if pkg else None
         p = pkg / "blocks.json" if meta and meta.get("state") == "ready" else None
         return p if p and p.is_file() else None
+
+    def block_with_hash(self, pid, hashed, at):
+        """The id of the block a table reading was made for (tableread.block_hash), `at` if that one still is it."""
+        path = self.blocks_path(pid)
+        data = read_json(path) if path else None
+        found = [b.get("id") for b in (data or {}).get("blocks") or [] if tableread.block_hash(b) == hashed]
+        return at if at in found else found[0] if found else None
 
     def figure_path(self, pid, name):
         if not isinstance(name, str) or not FIGURE_RX.fullmatch(name):
@@ -417,6 +432,13 @@ class Library:
 
     def resume(self):
         with self._lock:
+            for pid in self._ids():
+                if (self.root / pid / OLD_FIGURES).is_dir():   # a stop in the middle of swapping a new parse in
+                    if (self.root / REPARSE / pid / "blocks.json").exists():   # ... before blocks.json was replaced
+                        restore_figures(self.root / pid)
+                    else:
+                        shutil.rmtree(self.root / pid / OLD_FIGURES, ignore_errors=True)
+            shutil.rmtree(self.root / REPARSE, ignore_errors=True)   # a new parse the last run did not finish
             for m in self.list_papers():
                 if m.get("state") in ("parsing", "queued"):
                     if (m.get("attempts") or 0) >= MAX_ATTEMPTS:
@@ -444,10 +466,14 @@ class Library:
         self.release()
 
     def _run(self):
+        try:
+            self.finish_reparsed()
+        except Exception as e:
+            print(f"[library] could not finish parsing a paper again: {one_line(e)}", file=sys.stderr, flush=True)
         while not self._stop:
             try:
                 self._wake.clear()
-                if not self.parse_next():
+                if not self.parse_next() and not self.reparse_next():
                     self._wake.wait(RESCAN)   # also looks again for papers another process queued
             except Exception as e:   # whatever happens, the worker must keep going
                 print(f"[library] worker error: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
@@ -509,14 +535,151 @@ class Library:
             self._current.discard(pid)
         return pid
 
-    def _run_parser(self, pid, progress):
-        """Run pdfparse.py on a paper in a child process and return its blocks.json. Ends the child
-        when it takes longer than the limit or the library is stopped."""
+    # ---- parsing again after the parser changed ------------------------------
+    def _parser_of(self, pid):
+        path = self.root / pid / "blocks.json"
+        try:
+            mtime = path.stat().st_mtime_ns
+        except OSError:
+            return None
+        hit = self._parsers.get(pid)
+        if not hit or hit[0] != mtime:
+            hit = self._parsers[pid] = (mtime, (read_json(path) or {}).get("parser"))
+        return hit[1]
+
+    def _claim_stale(self):
+        """A ready paper whose blocks.json was made by another version of this parser, or None (a package some other
+        program wrote is not ours to rebuild). One that failed with this version, or was interrupted MAX_ATTEMPTS
+        times, is left as it is until the version changes again."""
+        with self._lock:
+            for m in self.list_papers():
+                if m.get("state") != "ready":
+                    continue
+                made = self._parser_of(m["id"])
+                tried = m.get("reparse") or {}
+                attempts = tried.get("attempts", 0) if tried.get("parser") == pdfparse.PARSER else 0
+                ours = made and made.get("name") == pdfparse.PARSER["name"]
+                if ours and made != pdfparse.PARSER and attempts < MAX_ATTEMPTS:
+                    # refused for an id that is not a package of this library: nothing is done under such a name
+                    if self._update(m["id"], reparse={"parser": pdfparse.PARSER, "attempts": attempts + 1}) is not None:
+                        return m["id"]
+        return None
+
+    def reparse_next(self):
+        """Parse one out-of-date ready paper again; returns its id, or None. The paper stays ready, with its old
+        text, until the new parse is complete; it is written outside the package so a delete meanwhile is safe."""
+        if not self.become_owner() or not self._reparsing.acquire(blocking=False):
+            return None
+        pid = out = None
+        try:
+            pid = self._claim_stale()
+            if pid is None:
+                return None
+            out = self.root / REPARSE / pid
+            shutil.rmtree(out, ignore_errors=True)
+            sha = (self.get(pid) or {}).get("sha256")
+            try:
+                data = self._run_parser(pid, lambda done, total: None, out)
+                if data.get("parser") != pdfparse.PARSER:   # would be out of date again at once, for ever
+                    raise ParseFailed("the parser changed since the app started; restart the app")
+                self._swap_parse(pid, out, data, sha)
+            except Stopped:   # not the paper's fault: the attempt is given back
+                self._give_back(pid)
+            except Exception as e:   # the old parse stays; not tried again with this parser
+                print(f"[library] {pid}: parsing it again failed, the old text stays: {one_line(e)}", file=sys.stderr, flush=True)
+                self._update(pid, reparse={"parser": pdfparse.PARSER, "attempts": MAX_ATTEMPTS})
+            return pid
+        finally:
+            if out is not None:
+                shutil.rmtree(out, ignore_errors=True)
+            self._reparsing.release()
+
+    def _give_back(self, pid):
+        with self._lock:
+            tried = (self.get(pid) or {}).get("reparse")
+            if tried:
+                self._update(pid, reparse={**tried, "attempts": max(0, tried.get("attempts", 1) - 1)})
+
+    def _swap_parse(self, pid, out, data, sha=None):
+        """Put a new parse in place of the old one. Under the app's question lock as well as the library's: an answer
+        reads the paper's text more than once, and every reading must be of one parse."""
+        while self.gate is not None and not self.gate.acquire(timeout=0.25):
+            if self._stop:
+                raise Stopped()
+        self.swapping = True
+        try:
+            with self._lock:
+                meta = self.get(pid)
+                if meta is None or meta.get("state") != "ready" or (sha and meta.get("sha256") != sha):
+                    return   # deleted (and perhaps added again) while it was being parsed
+                pkg = self.root / pid
+                old = read_json(pkg / "blocks.json") or {}
+                check_not_worse(old, data)
+                store = self.tables() if self.tables else None
+                if store is not None:   # before the swap, so no load sees the new blocks without their readings
+                    try:
+                        store.rekey(pid, {b["id"]: tableread.block_hash(b) for b in data.get("blocks") or []
+                                          if b.get("type") in ("table", "caption")})
+                    except (ValueError, TypeError, KeyError, sqlite3.Error) as e:
+                        print(f"[library] {pid}: the table readings could not be moved: {one_line(e)}", file=sys.stderr, flush=True)
+                swap_files(pkg, out)
+                self._note_parsed(pid, meta, data)
+            self._tell_reparsed(pid)
+        finally:
+            self.swapping = False
+            if self.gate is not None:
+                self.gate.release()
+
+    def _note_parsed(self, pid, meta, data):
+        """What meta.json says of a paper whose new parse is in. `remap` stays until what points at its blocks has
+        followed, so a stop in between is made up for at the next start."""
+        q = data["quality"]
+        auto = data.get("title") or meta.get("auto_title") or meta["title"]
+        meta.update(auto_title=auto, title=meta["title"] if meta.get("title_custom") else auto,
+                    pages=len(data["pages"]), progress={"done": len(data["pages"]), "total": len(data["pages"])},
+                    low_quality=q["low_quality"], flagged_pages=len(q["flagged_pages"]), remap=True)
+        meta.pop("reparse", None)
+        write_json(self.root / pid / "meta.json", meta)
+        self._cache.pop(pid, None)
+
+    def _tell_reparsed(self, pid):
+        if self.reparsed is None:
+            return
+        try:
+            self.reparsed(pid)
+        except Exception as e:   # the new parse is in; whoever listens must not undo that, and is told again next start
+            print(f"[library] {pid}: after parsing it again: {one_line(e)}", file=sys.stderr, flush=True)
+            return
+        with self._lock:
+            meta = self.get(pid)
+            if meta and meta.pop("remap", None):
+                write_json(self.root / pid / "meta.json", meta)
+
+    def finish_reparsed(self):
+        """Once at start-up: a run that stopped after a new parse was swapped in, but before meta.json or the chats
+        had followed."""
+        if not self.become_owner():
+            return
+        for m in self.list_papers():
+            if m.get("state") != "ready":
+                continue
+            half = (m.get("reparse") or {}).get("parser") == pdfparse.PARSER and self._parser_of(m["id"]) == pdfparse.PARSER
+            if half:   # blocks.json is the new one, meta.json still the old
+                data = read_json(self.root / m["id"] / "blocks.json")
+                with self._lock:
+                    self._note_parsed(m["id"], m, data)
+            if half or m.get("remap"):
+                self._tell_reparsed(m["id"])
+
+    def _run_parser(self, pid, progress, out=None):
+        """Run pdfparse.py on a paper in a child process and return its blocks.json, written into `out` (the
+        package itself when omitted). Ends the child when it takes longer than the limit or the library is stopped."""
         pkg = self.root / pid
+        out = out or pkg
         started = time.monotonic()
         total, buf, why = 0, b"", None
         with tempfile.TemporaryFile() as err:
-            proc = subprocess.Popen(parser_command(pkg / "paper.pdf", pkg, pid), stdin=subprocess.DEVNULL,
+            proc = subprocess.Popen(parser_command(pkg / "paper.pdf", out, pid), stdin=subprocess.DEVNULL,
                                     stdout=subprocess.PIPE, stderr=err, bufsize=0)
             try:
                 fd = proc.stdout.fileno()
@@ -561,7 +724,7 @@ class Library:
                 said = [l[len("error:"):].strip() for l in err.read().decode("utf-8", "replace").splitlines()
                         if l.startswith("error:")]
                 raise ParseFailed(one_line(said[-1]) if said and said[-1] else "the parser stopped unexpectedly")
-        data = read_json(pkg / "blocks.json")
+        data = read_json(out / "blocks.json")
         if not data or not isinstance(data.get("pages"), list) or not isinstance(data.get("quality"), dict):
             raise ParseFailed("the parser stopped unexpectedly")
         return data
@@ -574,6 +737,72 @@ class Library:
 
 
 # ---- blocks.json -> the shape tutor.py reads ---------------------------------
+def restore_figures(pkg):
+    shutil.rmtree(pkg / "figures", ignore_errors=True)
+    os.replace(pkg / OLD_FIGURES, pkg / "figures")
+
+
+def swap_files(pkg, out):
+    """The figures and blocks.json in `out` replace the package's. blocks.json goes last and in one step; until it has,
+    the old figures wait inside the package and come back if anything fails (resume() does the same after a kill)."""
+    had = (pkg / "figures").exists()
+    shutil.rmtree(pkg / OLD_FIGURES, ignore_errors=True)
+    if had:
+        os.replace(pkg / "figures", pkg / OLD_FIGURES)
+    try:
+        if (out / "figures").exists():
+            os.replace(out / "figures", pkg / "figures")
+        os.replace(out / "blocks.json", pkg / "blocks.json")
+    except BaseException:
+        if had:
+            restore_figures(pkg)
+        else:
+            shutil.rmtree(pkg / "figures", ignore_errors=True)
+        raise
+    shutil.rmtree(pkg / OLD_FIGURES, ignore_errors=True)
+
+
+def check_not_worse(old, new):
+    """Raise ParseFailed when a new parse has plainly lost the paper: the old one then stays."""
+    def words(data):
+        return sum(len((b.get("text") or "").split()) for b in data.get("blocks") or [])
+    if not new.get("blocks"):
+        raise ParseFailed("the new parse is empty")
+    if new["quality"].get("low_quality") and not (old.get("quality") or {}).get("low_quality"):
+        raise ParseFailed("the new parse is of low quality and the old one was not")
+    if words(new) * 2 < words(old):
+        raise ParseFailed("the new parse has less than half the words of the old one")
+
+
+def letters(text):
+    return "".join(c for c in unicodedata.normalize("NFKC", text or "").casefold() if c.isalnum())
+
+
+def place_block(page, quoted, old_id, blocks, rects=None):
+    """The id of the block that `quoted` text on `page` lies in, going by the text and not by an id that a new parse
+    may have given to another block: `old_id` if that block is on the page and contains the text, else the only block
+    of the page that does, else None. `rects` (boxes in the frame of `bbox`), when known, must touch the block: two
+    blocks may read the same. A table's text is rewritten as rows that name their columns, so for a table the words
+    of the quote need only all be in it."""
+    want = letters(quoted)
+    words = {letters(w) for w in (quoted or "").split()} - {""}
+
+    def holds(b):
+        text = b.get("text") or ""
+        if want in letters(text):
+            return True
+        return b.get("type") == "table" and words <= {letters(w) for w in text.split()}
+
+    def touches(b):
+        x0, y0, x1, y1 = b.get("bbox") or (0, 0, 0, 0)
+        return any(min(x1, r[2]) > max(x0, r[0]) and min(y1, r[3]) > max(y0, r[1]) for r in rects)
+
+    found = [b["id"] for b in blocks if b.get("id") and b.get("page") == page and holds(b) and (not rects or touches(b))]
+    if old_id in found:
+        return old_id
+    return found[0] if want and len(found) == 1 else None
+
+
 ABBREV = re.compile(r"(?:\bet al|\bFig|\bEq|\bSec|\bApp|\bvs|\be\.g|\bi\.e|\bcf|\bNo|\bTab|\bApprox)\.$")
 
 

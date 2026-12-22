@@ -73,6 +73,7 @@ IDLE = 10.0
 POLL = 0.5
 RETRY_PAUSE = 15.0
 YIELD_WAIT = 10.0
+REPARSED = "the paper was parsed again while it was being prepared"
 
 HERE = Path(__file__).parent
 # The only variables the claude program gets: enough to find itself, its login and the network. No ANTHROPIC_* (a key
@@ -724,14 +725,16 @@ def well_formed(pack):
 
 class Preparer:
     def __init__(self, *, library, gate, engine_url, engine_state, forget=None, hold_off=None, applied=None, idle=IDLE,
-                 retry_pause=RETRY_PAUSE, claude_timeout=CLAUDE_TIMEOUT):
+                 retry_pause=RETRY_PAUSE, claude_timeout=CLAUDE_TIMEOUT, slot=None, slot_busy=None):
         """`library()`: the library.Library. `gate`: the question lock. `engine_url()`: where the engine is.
         `engine_state()` -> (ok, why, model label, can see pictures): whether a model is loaded and ready. `forget()`:
         the engine's slot is about to hold something else than the paper. `hold_off()`: true while a warm-up is pending.
-        `applied(pid)`: corrected tables changed the paper's text."""
+        `applied(pid)`: corrected tables changed the paper's text. `slot`: the engine slot the offline writer's requests name
+        (the chat's). `slot_busy()`: true while a table is being read on that slot."""
         self.lib, self.gate, self._url, self._engine_state = library, gate, engine_url, engine_state
         self._forget, self._hold_off, self._applied = forget, hold_off, applied
         self.idle, self.retry_pause, self.claude_timeout = idle, retry_pause, claude_timeout
+        self._slot, self._slot_busy = slot, slot_busy
         self._mutex = threading.RLock()     # the jobs, and every file written into a package
         self._jobs = None                   # paper id -> job (the record on disk plus what only this run knows)
         self._hashes = {}                   # paper id -> ((mtime, size), sha-256 of blocks.json)
@@ -957,9 +960,14 @@ class Preparer:
         job.update(state="failed", reason=reason, running=False)
         self._save(pid, job)
 
+    def _outdated(self, pid, job):
+        """Whether the paper was parsed again since this job began to work on it."""
+        return "sha" in job and self.blocks_sha(pid) != job["sha"]
+
     def _plan(self, pid, job):
         """The paper and this writer's units [(name, label)], worked out once per job and blocks.json."""
         sha = self.blocks_sha(pid)
+        job.setdefault("sha", sha)
         plan = job.get("plan")
         if plan and plan["sha"] == sha and plan["writer"] == job["writer"]:
             return plan
@@ -1066,6 +1074,9 @@ class Preparer:
         if self._pkg(pid) is None:
             self.discard(pid)
             return True
+        if self._outdated(pid, job):   # ended, not begun again: the new text is only sent on a new press
+            self._fail(pid, job, REPARSED)
+            return True
         if job["writer"] == "local":   # asked first, so a job with no model says why without planning anything
             ok, why, label, vision = self._engine_state()
             if not ok:
@@ -1150,7 +1161,7 @@ class Preparer:
                         pages=where, tables="\n".join(f"- [{j['block']}] on page {j['page']}" for j in tables) or "(none)",
                         equations="\n".join(f"- [{b['id']}] on page {b['page']}" for b in eqs) or "(none)")
                     schema = TABLES_SCHEMA
-            answer, stats = run_claude(folder, prompt, schema, lambda: self._cancelled(pid, job), self.claude_timeout)
+            answer, stats = run_claude(folder, prompt, schema, lambda: self._cancelled(pid, job) or self._outdated(pid, job), self.claude_timeout)
         print(f"[prepare] {pid} {name}: {json.dumps(stats)}", file=sys.stderr, flush=True)
         return {"answer": answer, "stats": stats}
 
@@ -1216,7 +1227,13 @@ class Preparer:
                 return None
             self._holding = True
         try:
+            # asked with the lock held: a table is only started while the lock is free, so none can join after this
+            if self._slot_busy is not None and self._slot_busy():
+                job["why"] = "waiting for a table to be read"
+                return None
             job["why"] = ""
+            if self._slot is not None:
+                body = {**body, "id_slot": self._slot}
             if self._forget:
                 self._forget()
             stop = lambda: self._cancelled(pid, job) or self._last_activity >= now   # noqa: E731
@@ -1293,7 +1310,10 @@ class Preparer:
         pack = {"schema": SCHEMA, "by": job["writer"], "model": ", ".join(models),
                 "created": datetime.now(timezone.utc).isoformat(timespec="seconds"), "blocks_sha256": plan["sha"],
                 **parts, "tables": [{"block": b, "text": t} for b, t in rows.items()], "dropped": checker.dropped}
-        with self._mutex:
+        with self._mutex, self.lib()._lock:   # the library's lock too: a new parse is not swapped in while this is stored
+            if self._outdated(pid, job):
+                self._fail(pid, job, REPARSED)
+                return
             if not self._write(pid, job, PACK, pack):
                 return
             pkg = self.lib().root / pid

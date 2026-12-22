@@ -27,12 +27,15 @@ BASE_FLAGS = ["-np", "1", "--reasoning", "off", "--jinja"]
 # dir: "cache" (~/.cache/klavis-models) or "models" (the models folder). draft and vision are optional files:
 # draft_default / vision_default say whether they are used when present. ctx_memory is an allowance, in bytes, for
 # the context window's cache on top of the files.
+# ctx is what one conversation may use. slots > 1: the server runs that many side by side on one shared cache of
+# `window` tokens (slot 0 is the chat's, the others read tables); no slot may pass ctx, and window - ctx is what the
+# table slots can count on beside a full chat.
 REGISTRY = [
     {"id": "9b", "label": "Fast (9B)", "default": True,
      "description": "Answers quickly and needs less memory. Good for most questions.",
      "dir": "cache", "file": "Qwen3.5-9B-Q4_K_M.gguf", "draft": None, "vision": "mmproj-Qwen3.5-9B-F16.gguf",
      "draft_default": False, "vision_default": True, "draft_flags": [],
-     "ctx": 40960, "ctx_memory": 2_500_000_000, "flags": BASE_FLAGS},
+     "ctx": 40960, "slots": 5, "window": 65536, "ctx_memory": 4_500_000_000, "flags": BASE_FLAGS},
     {"id": "27b", "label": "Slower, better (27B)",
      "description": "Takes longer to load and to answer and needs much more memory, but is more accurate on hard questions.",
      "dir": "models", "file": "Qwen3.8-27B-UD-IQ3_S.gguf", "draft": "mtp-Qwen3.8-27B-Q4_0.gguf",
@@ -214,6 +217,7 @@ class ModelManager:
         self._closing = False
         self._procs = []         # every child launched and not yet reaped, so shutdown can end one a load thread still holds
         self._thread = None
+        self.before_stop = None  # called before a switch stops the loaded model's program (tutor.py: the table queue)
         self._checks = {}        # (path, size, mtime) -> gguf_problem, so polling does not re-read headers
         self._ident = None       # what a saved processed prompt of the loaded model depends on (see state_identity)
         self._starts = 0         # how many times a llama-server has been launched; a new one starts with an empty slot
@@ -239,7 +243,15 @@ class ModelManager:
 
     def _plan(self, m):
         """What loading `m` would run with: the flags, which optional files are used, and why one is not."""
-        flags = list(m["flags"]) + ["-c", str(self.ctx or m["ctx"])]
+        flags, ctx, slots = list(m["flags"]), self.ctx or m["ctx"], m.get("slots", 1)
+        if slots > 1:
+            flags[flags.index("-np") + 1] = str(slots)
+            # Unified: every slot draws on one cache instead of getting an equal share. Idle slots are not moved out
+            # to the RAM cache (with --engine-cache-mib that would take the paper out of slot 0).
+            flags += ["--kv-unified", "--kv-unified-per-slot", str(ctx), "--no-cache-idle-slots",
+                      "-c", str(ctx + m["window"] - m["ctx"])]
+        else:
+            flags += ["-c", str(ctx)]
         files, notes, on = [self._path(m, "file")], [], {"draft": False, "vision": False}
         if m.get("draft") and m["draft_default"] and self.use_draft is not False:
             p = self._path(m, "draft")
@@ -331,6 +343,17 @@ class ModelManager:
         with self._lock:
             return bool(self._loaded and self._plan_on["vision"])
 
+    def table_slots(self):
+        """How many slots of the loaded model are free for tables, beside slot 0 (the chat's)."""
+        with self._lock:
+            return self.registry[self._loaded].get("slots", 1) - 1 if self._loaded else 0
+
+    def table_room(self):
+        """The tokens of the shared window that stay free when the chat slot is full, or None with one slot."""
+        with self._lock:
+            m = self.registry[self._loaded] if self._loaded else {}
+            return m["window"] - m["ctx"] if m.get("slots", 1) > 1 else None
+
     def state_identity(self):
         """What makes a saved processed prompt valid for the loaded model, or None when none is loaded: its files
         (path, size, mtime), the flags it was started with (context size, template, draft, pictures) and the program's
@@ -417,6 +440,8 @@ class ModelManager:
 
     def _run_switch(self, target, prev):
         try:
+            if self.before_stop is not None:
+                self.before_stop()   # requests still in flight on the old model end before it is stopped
             self._stop_child()
             with self._lock:
                 if self._closing:   # the stop that ended the old child may have been the app's own
@@ -594,6 +619,12 @@ class External:
 
     def loaded_has_vision(self):
         return False
+
+    def table_slots(self):
+        return 0   # its slots are not known: tables are read one at a time, never beside a question
+
+    def table_room(self):
+        return None
 
     def state_identity(self):
         return None   # the engine's save folder is not known, so nothing can be saved or restored
