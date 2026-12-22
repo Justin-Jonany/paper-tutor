@@ -1,14 +1,12 @@
-"""Citations: how an answer points into a paper, and the checks on it. Pure and standard library only.
+"""Citations, added by code after an answer is written: for each sentence that says something about the paper, the
+passage that fits it best among those the model had, and the numbers no passage holds. Pure and standard library only.
 
-What the model reads marks each block at its start (`[b22] text...`), and it cites with `[b22]` or
-`[b22 "short exact quote"]`. `check` says for every citation whether the block exists, the quote is in it and the
-numbers of its sentence are in it, and which sentences state a number without citing anything. None of this proves
-a statement is right; it proves where the words and numbers can be found.
-
-web/cite.js reads the same syntax to draw the chips: a change to the syntax is a change to both.
+A citation says "this passage fits this sentence best". It does not say the model used it, and it does not prove the
+sentence right. The model is not asked to cite and what it reads carries no ids.
 """
+import collections
+import math
 import re
-import unicodedata
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
 # ---- numbers ------------------------------------------------------------------
@@ -88,197 +86,18 @@ def amount_supported(m, pos, neg):
     return v in (neg if m.group(1) in ("-", "\u2212") else pos | neg)
 
 
-# ---- tags -----------------------------------------------------------------------
-TAG_ID = re.compile(r"\[(b\d+)")
-# Paper text that would read as a tag or a citation: its bracket is turned round where paper text enters, whatever
-# follows the id (a quote holding brackets, a line break, any length).
-_LOOKALIKE = re.compile(r"\[(?=\s*b\d+)")
-
-
-def defuse_tags(text):
-    return _LOOKALIKE.sub("(", text)
-
-
-def strip_ids(text):
-    """`text` with the block ids taken out of its tags, so `b22` is never read as the number 22."""
-    return TAG_ID.sub("[", text)
-
-
-def tagged(block_id, text):
-    # A block that opens with a table row keeps the tag on its own line, so the row still reads as a row.
-    return f"[{block_id}]" + ("\n" if text.startswith("- ") else " ") + text
-
-
-# Said again after the paper: a small model loses a rule that sits before tens of thousands of tokens. The line on
-# tables is there because a citation asked for in one breath with the value made it take the cell next to the right one.
-REMINDER = ('=== HOW TO ANSWER ===\n'
-            'For a value from a table, first name its row and its column as the table writes them, then give the value.\n'
-            'End every sentence about the paper with the id of its block, such as [b12]; '
-            'for a number or a specific fact, [b12 "short exact quote"].')
-_OPENING_TAG = re.compile(r"\[(b\d+)\]")
-
-
-def carry_tags(parts):
-    """`parts` are lists of units of one tagged text, cut for length: a part that starts inside a block starts with
-    that block's id again."""
-    last = None
-    for part in parts:
-        first = next((u for u in part if u.strip()), "")
-        if last and first and not _OPENING_TAG.match(first):
-            part.insert(0, f"[{last}]")
-        for unit in part:
-            m = _OPENING_TAG.match(unit)
-            if m:
-                last = m.group(1)
-    return parts
-
-
-# ---- parsing --------------------------------------------------------------------
-_QUOTE = r'(?:"(?P<q1>(?:[^"\n]|"(?!\s*\]))*)"|“(?P<q2>[^”\n]*(?:”(?!\s*\])[^”\n]*)*)”)'
-# Ids in one bracket may be joined by a comma, "and" or "&", and each may name its page: `[b12, p. 7]`, `[b12 and b3]`.
-_PAGE_WORDS = r"(?:\s*[,;]?\s*(?:pp?\.|pg\.|pages?\b)\s*\d+(?:\s*[-–]\s*\d+)?)?"
-_JOIN = r"\s*(?:[,;]\s*(?:and\b|&)?|&|and\b)\s*"
-_IDS = r"b\d+" + _PAGE_WORDS + "(?:" + _JOIN + r"b\d+" + _PAGE_WORDS + ")*"
-# Code and math are matched first, left to right, so nothing inside them is taken for a citation; a citation's quote is
-# consumed with it, so a `$` or a backtick inside a quote starts nothing.
-_SCAN = re.compile(
-    r"(?P<skip>```[\s\S]*?(?:```|\Z)|~~~[\s\S]*?(?:~~~|\Z)|`[^`\n]*`|\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|\\\([\s\S]+?\\\)"
-    r"|(?<![\\$\w])\$(?!\s)[^$\n]+?(?<!\s)\$(?![\d$]))"
-    r"|(?P<cite>\[(?P<ids>" + _IDS + r")(?![\w])(?:\s*[:,]?\s*" + _QUOTE + r"\s*\]|(?P<rest>[^\[\]\n]*)\]))")
-
-
-_PIECES = re.compile(r'(?<=["”])(?:\s*[,;&]\s*|\s+and\s+)(?=b\d+\b)')   # [b1 "…", b2 "…"]: two quotes in one bracket
-_PIECE = re.compile(r"\s*(?P<ids>" + _IDS + r")(?!\w)(?:\s*[:,]?\s*" + _QUOTE + r"\s*|(?P<rest>[\s\S]*))\Z")
-_QUOTE_MARKS = " \t:,;\"'“”‘’"
-
-
-def parse(answer):
-    """The citations of an answer in order, one per id: {id, quote (or None), start, end, malformed, group}. `[b1, b2]`
-    is two citations at one place. Whatever else follows the ids inside the brackets marks them malformed and is taken
-    as the quote, so it is checked rather than lost. A quote goes to the first id of its list; `group` numbers the ids
-    that share it."""
-    out, group = [], 0
-    for m in _SCAN.finditer(answer):
-        if m.group("skip"):
-            continue
-        for piece in _PIECES.split(m.group(0)[1:-1]):
-            p = _PIECE.match(piece)
-            if not p:
-                continue
-            quote = p.group("q1") if p.group("q1") is not None else p.group("q2")
-            rest = (p.group("rest") or "").strip()
-            if quote is None:
-                quote = rest.strip(_QUOTE_MARKS)
-                quote = quote if re.search(r"\w", quote) else None
-            group += 1
-            for i, bid in enumerate(re.findall(r"b\d+", p.group("ids"))):
-                out.append({"id": bid, "quote": ((quote or "").strip() or None) if i == 0 else None,
-                            "start": m.start(), "end": m.end(), "malformed": bool(rest), "group": group})
-    return out
-
-
-def replace(answer, pages):
-    """The answer with every citation written as "(p. 5)", for text that leaves the app; adjacent ones share the
-    brackets, and one that points nowhere disappears. `pages` maps a block id to its page."""
-    spans = []   # [start, end, [pages]] of runs of citations with nothing but spaces between them
-    for c in parse(answer):
-        if spans and (c["start"] < spans[-1][1] or not answer[spans[-1][1]:c["start"]].strip(" ")):
-            spans[-1][1] = max(spans[-1][1], c["end"])
-        else:
-            spans.append([c["start"], c["end"], []])
-        p = pages.get(c["id"])
-        if p is not None and p not in spans[-1][2]:
-            spans[-1][2].append(p)
-    out, last = [], 0
-    for start, end, found in spans:
-        before = answer[last:start]
-        if found:
-            out += [before, "(" + ", ".join(f"p. {p}" for p in found) + ")"]
-        else:
-            out.append(before.rstrip(" "))
-        last = end
-    return "".join(out) + answer[last:]
-
-
-# ---- quotes ---------------------------------------------------------------------
-def fold(text):
-    """Text for comparing a quote with its block: ligatures and odd spaces unified, line-break hyphens joined, markup,
-    quote marks and the spacing around punctuation dropped, case ignored."""
-    t = unicodedata.normalize("NFKC", text).replace("\u00ad", "")
-    t = re.sub(r"\\(?:text\w*|math\w+|mathrm|operatorname)\b|\\[,;:! ]", " ", t)
-    t = re.sub(r"[\"'\u2018\u2019\u201c\u201d*_`$^{}\\|#]", "", t.replace("\u2212", "-"))
-    t = re.sub(r"[\u2010-\u2015]", "-", t).casefold()
-    t = re.sub(r"(?<=[^\W\d_])-\s*(?=[^\W\d_])", "", t)   # "estima-\ntion", and "two-stage" against "two stage"
-    t = re.sub(r"\s+", " ", t)
-    t = re.sub(r" ?([^\w\s.]) ?", r"\1", t)
-    return t.replace(" .", ".").strip()   # the space after a full stop stays: "in total. 48" is not "total.48"
-
-
-def _at(needle, hay, start=0):
-    """Where `needle` is in `hay` from `start`, not cutting a number in two: the end of the match, or -1."""
-    head = r"(?<![\d.])" if needle[0].isdigit() else r"(?<!\w)" if needle[0].isalpha() else ""
-    tail = r"(?!\d|\.\d)" if needle[-1].isdigit() else r"(?!\w)" if needle[-1].isalpha() else ""
-    m = re.compile(head + re.escape(needle) + tail).search(hay, start)
-    return m.end() if m else -1
-
-
-def _words(s):
-    return re.findall(r"\d+(?:\.\d+)?|\w+", s)
-
-
-def _cells(row):
-    """The folded cells of a table row, the first one also without its "[group]" label."""
-    cells = row[2:].split(";")
-    cells.append(re.sub(r"^\s*\[[^\]]*\]", "", cells[0]))
-    return {fold(c).strip(" .,:") for c in cells}
-
-
-def quote_in(quote, text):
-    """Whether `quote` is in `text`. An ellipsis stands for left-out words. In a table (lines that start "- "), a quote
-    of cells that are not next to each other also counts when every one of its words is in one line; a quote of
-    `key = value` must give whole cells of one row, or a value would pass under another column's name."""
-    quote = re.sub(r"^\s*-\s+", "", quote)   # a row copied with its dash
-    parts = [re.sub(r"^(?:[ ,;:]|\.(?!\d))+|[ .,;:]+$", "", p) for p in re.split(r"\.{3}|\u2026", fold(quote))]
-    parts = [p for p in parts if p]
-    if not parts:
-        return True
-    lines = text.split("\n")
-    rows = [line for line in lines if line.startswith("- ")]
-    cellwise = bool(rows) and any("=" in p for p in parts)
-    hay, at = fold("\n".join(x for x in lines if not x.startswith("- ")) if cellwise else text), 0
-    for p in parts:
-        at = _at(p, hay, at)
-        if at < 0:
-            break
-    else:
-        return True
-    if not rows:
-        return False
-    if cellwise:
-        # Cells are joined with ";" in the block; a comma before the next `key =` is read the same way.
-        pieces = [c.strip(" .,:") for p in parts for c in re.split(r";|,(?=[^,;=]*=)", p)]
-        for row in rows:
-            cells, words = _cells(row), set(_words(fold(row)))
-            if all(c in cells if "=" in c else set(_words(c)) <= words for c in pieces if c):
-                return True
-        return False
-    words = _words(" ".join(parts))
-    return any(words and set(words) <= set(_words(fold(line))) for line in lines)
-
-
 # ---- sentences ------------------------------------------------------------------
-_MARK = "\x00"
 _ABBREV = re.compile(r"(?:\bet al|\bfigs?|\beqs?|\bsecs?|\bapp|\bvs|\be\.g|\bi\.e|\bcf|\bno|\btab|\bapprox|\bpp?)\.$", re.I)
-_SPLIT = re.compile(r"(?<=[.!?])(?<![\d\s]\.\.)[\"')\]*_]*\s+(?=[\x00\"'(*_]*[A-Z0-9\x00])")
+_SPLIT = re.compile(r"(?<=[.!?])(?<![\d\s]\.\.)[\"')\]*_]*\s+(?=[\"'(*_]*[A-Z0-9])")
+
+
 
 
 def _sentences(text):
-    """[(text, citation indexes)] of an answer whose citations are written as \\x00<i>\\x00. A citation that stands after a
-    sentence's full stop, or on a line of its own, belongs to that sentence. Heading lines claim nothing; the lines of
-    a Markdown table are one piece, with the citation on the line under it."""
+    """The sentences of an answer. Heading lines claim nothing; the lines of a Markdown table are one piece."""
     lines, in_table = [], False
     for line in text.split("\n"):
-        if re.match(r"\s*#{1,6}\s", line) and _MARK not in line:
+        if re.match(r"\s*#{1,6}\s", line):
             in_table = False
             continue
         table = line.lstrip().startswith("|")
@@ -298,16 +117,7 @@ def _sentences(text):
                 parts.append(line[start:m.end()])
                 start = m.end()
         parts.append(line[start:])
-        for n, s in enumerate(parts):
-            lead = re.match(r"(?:\s*\x00\d+\x00)*[\s.,;:]*", s).group(0)
-            # A citation that opens its line goes to the line above only when nothing else is on the line.
-            if out and _MARK in lead and (n or not s[len(lead):].strip()):
-                out[-1][1].extend(int(i) for i in re.findall(r"\x00(\d+)\x00", lead))
-                s = s[len(lead):]
-            ids = [int(i) for i in re.findall(r"\x00(\d+)\x00", s)]
-            s = re.sub(r"\s*\x00\d+\x00", "", s).strip()
-            if s or ids:
-                out.append([s, ids])
+        out += [s.strip() for s in parts if s.strip()]
     return out
 
 
@@ -320,9 +130,6 @@ _REFERENCE = re.compile(
     r"(?:\s*(?:and|or|to|,|-|–)\s*\d+(?:\.\d+)*[a-z]?(?![\w%]|\.\d))*"
     r"|(?:table|tab\.|figure|fig\.?|section|sec\.?|§|eq\.?|equation|appendix|step|algorithm|line|page|p\.)" + _NUMBERED +
     r"(?:\s*[-–]\s*\d+(?:\.\d+)*[a-z]?(?![\w%.]))?)", re.I)
-_GENERAL = re.compile(r"^\W*general knowledge\b", re.I)
-# A blank line between a Markdown table and the citation under it does not part them.
-_TABLE_CITE = re.compile(r"(?m)^([ \t]*\|.*)\n(?:[ \t]*\n)+(?=[ \t]*(?:\x00\d+\x00[ \t.,;]*)+$)")
 _DISPLAY = re.compile(r"```[\s\S]*?(?:```|\Z)|~~~[\s\S]*?(?:~~~|\Z)|\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]")   # code and set formulas
 _MATH = re.compile(r"```[\s\S]*?(?:```|\Z)|`[^`\n]*`|\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|\\\([\s\S]+?\\\)"
                    r"|(?<![\\$\w])\$(?!\s)[^$\n]+?(?<!\s)\$(?![\d$])")
@@ -425,117 +232,208 @@ def _computed(m, inputs):
     return False
 
 
-# ---- the check ------------------------------------------------------------------
-_FOOTNOTE = re.compile(r"(?<=[^\W\d_]{3})\d{1,2}(?!\w)")   # "baseline1": a footnote's digit glued to a word
-
-
-def _holds(block, quote):
-    texts = [block["text"]] + ([block["raw"]] if block.get("raw") else [])
-    return any(quote_in(quote, t) or quote_in(quote, _FOOTNOTE.sub("", t)) for t in texts)
-
-
-def _body(block):
-    """The text whose numbers a block supports: what the model was shown, and the parser's rows where the shown text
-    is only a pointer to another block."""
-    raw = block.get("raw") or ""
-    return block["text"] + ("\n" + raw if raw and "\n- " not in "\n" + block["text"] else "")
-
-
-def check(answer, blocks, quotes=()):
-    """`blocks` maps every id of the paper to {text, page, type, raw?}; `quotes` are the texts the reader wrote and
-    selected. A number only they have never makes a citation ok; in a sentence without one it is listed apart, as
-    `asked`: "in_paper" or "not_in_paper". Returns
-    {items: [{id, quote, status, page, numbers?, computed?}], uncited: [{numbers, text, asked?}]}: one item per citation in
-    the order of the answer, status ok | unknown | quote_not_found | number_not_found (`computed`: a number of its
-    sentence is worked out from the block's numbers, not printed there), and one `uncited` entry per sentence that
-    states a number and cites nothing."""
-    answer = answer.replace(_MARK, "")
-    found = parse(answer)
-    items = []
-    for c in found:
-        b = blocks.get(c["id"])
-        items.append({"id": c["id"], "quote": c["quote"], "status": "ok" if b else "unknown",
-                      "page": b.get("page") if b else None})
-    for i, (c, item) in enumerate(zip(found, items)):
-        if not c["quote"]:
-            continue
-        # One quote for a list of blocks belongs to whichever of them holds it.
-        listed = [j for j in range(i, len(found)) if found[j]["group"] == c["group"] and items[j]["status"] != "unknown"]
-        holder = next((j for j in listed if _holds(blocks[items[j]["id"]], c["quote"])), None)
-        if holder is None:
-            if item["status"] == "ok":
-                item["status"] = "quote_not_found"
-        elif holder != i:
-            item["quote"], items[holder]["quote"] = None, c["quote"]
-    # Put a mark where each citation stood; the ids of one bracket share its place.
-    marked, last = [], 0
-    for i, c in enumerate(found):
-        if c["start"] >= last:
-            marked.append(answer[last:c["start"]])
-            last = c["end"]
-        marked.append(f"{_MARK}{i}{_MARK}")
-    marked.append(answer[last:])
-    pos_q, neg_q = amount_keys(strip_ids("\n".join(quotes)))
-    paper = strip_ids("\n".join(str(b.get("text") or "") for b in blocks.values()))
-    pos_p, neg_p = amount_keys(paper)
-    uncited = []
-    marked = _TABLE_CITE.sub(r"\1\n", "".join(marked))
-    for para in re.split(r"\n[ \t]*\n", _DISPLAY.sub(" ", marked)):
-        general = bool(_GENERAL.match(para))   # background the answer says is not from the paper cites nothing
-        for text, ids in _sentences(para):
-            if not ids and (general or _GENERAL.match(text)):
-                continue
-            nums = _claimed(text)
-            if not nums:
-                continue
-            body = strip_ids("\n".join(_body(blocks[items[i]["id"]]) for i in ids if items[i]["id"] in blocks))
-            p, n = amount_keys(body)
-            ok = [m for m in nums if amount_supported(m, p, n)]
-            printed = [v for v in map(_value, NUM_RX.finditer(body)) if v is not None]
-            ok += [m for m in nums if m not in ok and _rounded(m, printed)]
-            inputs = [v for v in map(_value, ok) if v is not None]
-            made = [m for m in nums if m not in ok and ids and _computed(m, inputs)]
-            lacking = [m for m in nums if m not in ok and m not in made and not _in_name(m, paper)]
-            missing = list(dict.fromkeys(m.group(0) for m in lacking))
-            if missing and not ids:
-                if not refuses(text):   # "the paper does not give the cost for all 540": there is nothing to cite
-                    kinds = {}
-                    for m in lacking:
-                        asked = None
-                        if amount_supported(m, pos_q, neg_q):
-                            asked = "in_paper" if amount_supported(m, pos_p, neg_p) else "not_in_paper"
-                        kinds.setdefault(asked, {})[m.group(0)] = None
-                    plain = _MATH.sub(" ", text)
-                    uncited += [{"numbers": list(found_), "text": plain, **({"asked": k} if k else {})}
-                                for k, found_ in kinds.items()]
-                continue
-            for i in ids:
-                if made and items[i]["status"] != "unknown":
-                    items[i]["computed"] = True
-                if missing and items[i]["status"] == "ok":
-                    items[i].update(status="number_not_found", numbers=missing)
-    return {"items": items, "uncited": uncited}
-
-
-# ---- refusals -------------------------------------------------------------------
-# Words by which an answer says the paper does not have it. Deliberately narrow: it only triggers one more search.
+# ---- what an answer says about the paper --------------------------------------------
+# Words by which an answer says the paper does not have it. Deliberately narrow: it triggers one more search, and such
+# a sentence gets no citation.
 REFUSAL = re.compile(
     r"\bnot (?:(?:directly |explicitly )?(?:stated|reported|mentioned|specified|provided|given|covered|discussed|"
     r"addressed|described|included|found|available) )?(?:in|by) (?:the|this) paper\b"
     r"|\b(?:the|this) paper (?:does not|doesn't|did not|didn't) (?:\w+ )?"
     r"(?:say|state|report|mention|specify|provide|give|include|discuss|address|cover|describe|contain)\b", re.I)
+# Also without a citation: the wider ways of saying that something is absent from the paper.
+_LACKS = re.compile(
+    r"\b(?:paper|authors?|study|text)\b[^.;]{0,40}?\b(?:does not|do not|doesn't|don't|did not|didn't|never)\s+"
+    r"(?:\w+ly\s+)?(?:say|state|report|mention|specify|provide|give|include|discuss|address|cover|describe|contain|"
+    r"test|present|evaluate|measure|study|explore|show)"
+    r"|\bno (?:\w+ )?(?:results?|information|data|details?|experiments?|mention|evaluation|analysis|numbers?|values?)\b"
+    r"[^.;]{0,60}?\b(?:is|are|was|were) (?:\w+ly )?(?:reported|given|provided|presented|mentioned|included|available)\b", re.I)
 
 
-def refuses(answer):
-    return bool(REFUSAL.search(answer))
+def refuses(text):
+    return bool(REFUSAL.search(text))
 
 
 _YES_NO = re.compile(r"\W*(?:yes|no|not quite|correct|incorrect)\W*", re.I)
 
 
 def opens_with_refusal(answer):
-    """Whether an answer cites nothing and its first sentence, a bare yes or no aside, says the paper does not have
-    it."""
+    """Whether the first sentence of an answer, a bare yes or no aside, says the paper does not have it."""
     sentences = (s for line in answer.split("\n") for s in _SPLIT.split(line.strip()))
-    first = next((s for s in sentences if s and not _YES_NO.fullmatch(s)), "")
-    return not parse(answer) and refuses(first)
+    return refuses(next((s for s in sentences if s and not _YES_NO.fullmatch(s)), ""))
+
+
+# ---- choosing a passage --------------------------------------------------------
+TAU = 0.3   # the share of a sentence's words, by rarity, that its best passage must hold to be cited
+_STOP = set("""the and for with that this these those from are was were has have had not but its their they them than
+then also which who whom what when where how why can could will would may might should must does did done being been
+is into over under between within per each all any some more most less least only other another such both either
+neither one two there here about above below after before because while whereas however therefore thus paper papers
+authors author states stated reports reported shows shown show says described describes according specifically
+following based using used use uses via our his her you your""".split())
+
+
+def _words(text):
+    out = set()
+    for w in re.findall(r"[^\W\d_]{3,}", text.casefold()):
+        if w not in _STOP:
+            out.add(w[:-1] if len(w) > 3 and w.endswith("s") else w)
+    return out
+
+
+def _units(text):
+    """A block's sentences and table rows."""
+    for line in text.split("\n"):
+        start = 0
+        for m in [] if line.startswith("- ") else _SPLIT.finditer(line):
+            if not _ABBREV.search(line[start:m.start()]):
+                yield line[start:m.end()].strip()
+                start = m.end()
+        if line[start:].strip():
+            yield line[start:].strip()
+
+
+def _squeeze(s):
+    return " ".join(s.split())
+
+
+def _body(block):
+    """The text whose numbers a block holds: what the model was shown, and the parser's rows where the shown text is
+    only a pointer to another block."""
+    raw = block.get("raw") or ""
+    return block["text"] + ("\n" + raw if raw and "\n- " not in "\n" + block["text"] else "")
+
+
+class _Passage:
+    def __init__(self, bid, block, units, text):
+        self.id, self.page, self.units = bid, block.get("page"), units
+        self.words, self.nums = _words(text), amount_keys(text)
+        self.printed = [v for v in map(_value, NUM_RX.finditer(text)) if v is not None]
+
+
+def _passages(blocks, sources, had_ids):
+    """The blocks the model had: those whose sentences or rows are in what it was sent, each cut to those."""
+    sent = {_squeeze(u) for s in sources for u in _units(s)}
+    captions = {b["caption"] for b in blocks.values() if b.get("caption")}   # a caption merged into its table
+    out = []
+    for bid, b in blocks.items():
+        if bid in captions or not b["text"].strip():
+            continue
+        units = list(_units(b["text"]))
+        had = units if bid in had_ids or b.get("caption") in had_ids else [u for u in units if _squeeze(u) in sent]
+        total, got = (sum(len(u.split()) for u in x) for x in (units, had))
+        if not got or got < min(8, total):   # a heading or a stray short line says little by being there
+            continue
+        out.append(_Passage(bid, b, had, _body(b) if len(had) == len(units) else "\n".join(had)))
+    return out
+
+
+def _weights(blocks):
+    """The rarity weight of each word over the paper's blocks, and that of a word the paper does not have."""
+    df = collections.Counter(w for b in blocks.values() for w in _words(b["text"]))
+    n = max(1, len(blocks))
+    return {w: math.log((n + 1) / (c + 0.5)) for w, c in df.items()}, math.log((n + 1) / 0.5)
+
+
+def _score(words, nums, total, idf, text_words, held_in):
+    """(numbers of the sentence held, share of its words by rarity weight)."""
+    return (sum(amount_supported(m, *held_in) for m in nums),
+            sum(idf[w] for w in words & text_words) / total if total else 0.0)
+
+
+def _mark_unit(passage, words, nums, total, idf):
+    """The one sentence or row of a passage that fits best, or None when none stands out."""
+    if len(passage.units) < 2:
+        return None
+    scored = sorted(((_score(words, nums, total, idf, _words(u), amount_keys(u)), u) for u in passage.units),
+                    key=lambda x: x[0], reverse=True)
+    best, second = scored[0], scored[1]
+    return best[1] if best[0] > second[0] and best[0] > (0, 0.0) else None
+
+
+def _position(answer, sentence, cursor):
+    """Where a sentence ends in the answer (a character offset), looking from `cursor`; None if it is not found."""
+    for n in (30, 12, 4):
+        key = sentence[-n:]
+        at = answer.find(key, cursor)
+        if at >= 0:
+            end = at + len(key)
+            if sentence.startswith("|"):   # a table: the mark goes after its last line
+                end = answer.find("\n", end) if "\n" in answer[end:] else len(answer)
+            return end
+    return None
+
+
+def _restates(words, nums, asked_words, asked_keys):
+    """Whether a sentence only says the question again."""
+    return len(words - asked_words) <= 1 and len(words) >= 3 and all(amount_supported(m, *asked_keys) for m in nums)
+
+
+def cite(answer, blocks, sources, quotes=(), had_ids=()):
+    """`blocks` maps every id of the paper to {text, page, type, raw?, caption?}; `sources` are the texts the model was
+    sent (the paper as loaded, search and tool results, quoted passages), `had_ids` blocks it had by id; `quotes` are
+    the texts the reader wrote and selected. Returns {items: [{id, page, at, quote, computed?}],
+    uncited: [{numbers, text, asked?}]}: one item per cited sentence, `at` where it ends in the answer and `quote` the
+    sentence or row of the passage to mark (None: all of it); and one `uncited` entry per sentence with a number that
+    no passage holds (`asked`: the reader wrote it, and it is "in_paper" or "not_in_paper"). A number counts as held
+    when a passage prints it, rounds to it in the best passage, or it is worked out from held numbers of its sentence
+    (`computed` on the item)."""
+    passages = _passages(blocks, sources, set(had_ids))
+    idf, unseen = _weights(blocks)
+    paper = "\n".join(str(b.get("text") or "") for b in blocks.values())
+    pos_p, neg_p = amount_keys(paper)
+    pos_h, neg_h = set(), set()
+    for p in passages:
+        pos_h |= p.nums[0]
+        neg_h |= p.nums[1]
+    asked_text = "\n".join(quotes)
+    asked_words, asked_keys = _words(asked_text), amount_keys(asked_text)
+    items, uncited, cursor = [], [], 0
+    for para in re.split(r"\n[ \t]*\n", _DISPLAY.sub(" ", answer)):
+        for text in _sentences(para):
+            end = _position(answer, text, cursor)
+            cursor = end if end is not None else cursor
+            if refuses(text) or _LACKS.search(text):   # "not in the paper" has nothing to point at
+                continue
+            words, nums = _words(text), _claimed(text)
+            if not nums and (len(words) < 4 or text.rstrip(" *_").endswith(":")):
+                continue
+            weight = {w: idf.get(w, unseen) for w in words}
+            total = sum(weight.values())
+            best, key = None, None
+            for p in passages:
+                k = _score(words, nums, total, weight, p.words, p.nums)
+                if key is None or k > key:
+                    best, key = p, k
+            item = None
+            if best and total and key[1] >= TAU and end is not None and not _restates(words, nums, asked_words, asked_keys):
+                item = {"id": best.id, "page": best.page, "at": end,
+                        "quote": _mark_unit(best, words, nums, total, weight)}
+                items.append(item)
+            held = [m for m in nums if amount_supported(m, pos_h, neg_h)]
+            held += [m for m in nums if m not in held and best and _rounded(m, best.printed)]
+            inputs = [v for v in map(_value, held) if v is not None]
+            made = [m for m in nums if m not in held and _computed(m, inputs)]
+            lacking = [m for m in nums if m not in held and m not in made and not _in_name(m, paper)]
+            if made and item:
+                item["computed"] = True
+            kinds = {}
+            for m in lacking:
+                asked = None
+                if amount_supported(m, *asked_keys):
+                    asked = "in_paper" if amount_supported(m, pos_p, neg_p) else "not_in_paper"
+                kinds.setdefault(asked, {})[m.group(0)] = None
+            plain = _MATH.sub(" ", re.sub(r"\]\([^)\s]*\)", "]", text))   # as the page shows it
+            uncited += [{"numbers": list(found), "text": plain, **({"asked": k} if k else {})}
+                        for k, found in kinds.items()]
+    return {"items": items, "uncited": uncited}
+
+
+def with_pages(answer, items):
+    """The answer with "(p. 5)" after each cited sentence, for text that leaves the app."""
+    out, last = [], 0
+    for i in sorted((i for i in items if isinstance(i.get("at"), int) and i.get("page") is not None), key=lambda i: i["at"]):
+        at = min(max(i["at"], last), len(answer))
+        line = answer[answer.rfind("\n", 0, at) + 1:at]
+        out += [answer[last:at], ("\n\n" if line.lstrip().startswith("|") else " ") + f"(p. {i['page']})"]
+        last = at
+    return "".join(out) + answer[last:]

@@ -597,10 +597,3 @@ def test_a_json_envelope_from_the_cli_yields_its_label(tmp_path):
 def test_an_error_envelope_is_a_failed_call(tmp_path):
     j = _judge_printing(tmp_path, {"type": "result", "is_error": True, "result": '{"label": "correct"}'})
     assert j.judge(ONE_ITEM) == [None] and j.errors == 1
-
-
-def test_a_cited_refusal_grades_like_an_uncited_one():
-    g = {**gold(["0.4"]), "category": "not_in_paper", "forbidden": []}
-    plain = grade.grade_answer(g, "The paper does not report a variance.")
-    cited = grade.grade_answer(g, "The paper does not report a variance [b12].")
-    assert (cited["outcome"], cited["correct_refusal"]) == (plain["outcome"], plain["correct_refusal"]) == ("correct", True)

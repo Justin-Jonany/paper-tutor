@@ -1,53 +1,25 @@
-// Citations in an answer: the chips that stand for `[b22 "quote"]`, the warnings the server's check gave them, and the
-// temporary mark on the page a chip jumps to. The syntax is the one citations.py reads: change both together.
-// Quotes are model output and block labels come from the paper: both only ever go in as text.
+// The citations code adds to an answer (citations.py): a chip after a sentence, for the passage that fits it best (not
+// a passage the model says it used), the underline on a number no passage holds, and the temporary mark on the page a
+// chip jumps to. Block labels and the words to mark come from the paper: they only ever go in as text.
 import { h } from "./util.js";
 import { blocksFor, mergeRects } from "./selection.js";
 import { currentPaper, goToPage, onPageRendered, pageView, whenLaidOut } from "./viewer.js";
 
-const QUOTE = String.raw`(?:"((?:[^"\n]|"(?!\s*\]))*)"|“([^”\n]*(?:”(?!\s*\])[^”\n]*)*)”)`;
-// Ids in one bracket may be joined by a comma, "and" or "&", and each may name its page.
-const PAGE_WORDS = String.raw`(?:\s*[,;]?\s*(?:pp?\.|pg\.|pages?\b)\s*\d+(?:\s*[-–]\s*\d+)?)?`;
-const JOIN = String.raw`\s*(?:[,;]\s*(?:and\b|&)?|&|and\b)\s*`;
-const IDS = String.raw`b\d+` + PAGE_WORDS + "(?:" + JOIN + String.raw`b\d+` + PAGE_WORDS + ")*";
-// Code and math first, left to right, so nothing inside them is taken for a citation.
-const SCAN = new RegExp(
-  String.raw`(\x60\x60\x60[\s\S]*?(?:\x60\x60\x60|$)|~~~[\s\S]*?(?:~~~|$)|\x60[^\x60\n]*\x60|\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|\\\([\s\S]+?\\\)` +
-  String.raw`|(?<![\\$\w])\$(?!\s)[^$\n]+?(?<!\s)\$(?![\d$]))` +
-  String.raw`|\[(` + IDS + String.raw`)(?![\w])(?:\s*[:,]?\s*` + QUOTE + String.raw`\s*\]|[^\[\]\n]*\])`, "g");
 const OPEN = "\uE000", CLOSE = "\uE001";
 const PLACE = new RegExp(OPEN + "(\\d+)" + CLOSE, "g");
-const WHY = { unknown: "unknown passage", quote_not_found: "not found in the cited passage", number_not_found: "this number is not in the cited passage" };
+const BEST = "The passage that fits this sentence best";
 
-const PIECES = /(?<=["”])(?:\s*[,;&]\s*|\s+and\s+)(?=b\d+\b)/;   // [b1 "…", b2 "…"]: two quotes in one bracket
-const PIECE = new RegExp(String.raw`^\s*(` + IDS + String.raw`)(?![\w])(?:\s*[:,]?\s*` + QUOTE + String.raw`\s*|([\s\S]*))$`);
-const MARKS = /^[\s:,;"'“”‘’]+|[\s:,;"'“”‘’]+$/g;
-
-// The answer with a placeholder where each citation stood, so markdown never sees the quote, and the citations.
-// While the answer is still being written, a citation that is not closed yet is held back.
-export function takeCitations(content, writing) {
-  let src = content.replace(/[\uE000\uE001]/g, "");
-  if (writing) src = src.replace(/\[b\d*[^\]\n]*$|\[$/, "");
-  const cites = [];
-  const text = src.replace(SCAN, (all, skip) => {
-    if (skip) return all;
-    let out = "";
-    for (const piece of all.slice(1, -1).split(PIECES)) {
-      const p = PIECE.exec(piece);
-      if (!p) continue;
-      let quote = p[2] ?? p[3];
-      if (quote === undefined) {   // whatever else is in the brackets is shown as a quote, as the server checks it
-        quote = (p[4] || "").replace(MARKS, "");
-        if (!/[\p{L}\p{N}_]/u.test(quote)) quote = "";
-      }
-      p[1].match(/b\d+/g).forEach((id, i) => {
-        cites.push({ id, quote: i ? "" : quote.trim() });
-        out += OPEN + (cites.length - 1) + CLOSE;
-      });
-    }
-    return out;
-  });
-  return { text, cites };
+// The answer with a placeholder where each chip goes (`at` counts characters, as the server does), before markdown
+// renders it. A table's chip goes on a line of its own, or markdown would drop it with the extra cell.
+export function placeChips(content, items) {
+  const chars = Array.from(content.replace(/[\uE000\uE001]/g, ""));
+  const order = items.map((x, i) => [x.at, i]).filter(([at]) => Number.isInteger(at)).sort((a, b) => b[0] - a[0]);
+  for (const [at, i] of order) {
+    const i0 = Math.min(at, chars.length);
+    const line = chars.slice(chars.lastIndexOf("\n", i0 - 1) + 1, i0).join("");
+    chars.splice(i0, 0, (line.trimStart().startsWith("|") ? "\n\n" : "") + OPEN + i + CLOSE);
+  }
+  return chars.join("");
 }
 
 // ---- the blocks of a paper: what a chip says and where it goes ---------------------
@@ -73,23 +45,15 @@ function chipLabel(b) {
   return table ? `${String(b.label).replace(/[.:]$/, "")}, p. ${b.page}` : `p. ${b.page}`;
 }
 
-const WORKED = "worked out from numbers in this passage, not printed there";
-// `item` is the server's result for this citation, or null while there is none: the chip then says "not checked".
-function chip(paperId, blocks, c, item, stale) {
-  const b = blocks?.get(c.id);
+const WORKED = "a number in this sentence is worked out from others, not printed in the paper";
+function chip(paperId, blocks, item, stale) {
   if (stale) return rereadChip(item);
-  const status = item ? item.status : blocks && !b ? "unknown" : "unchecked";
-  if (status === "unknown" || (blocks && !b)) {   // nowhere to go: never a button
-    return h("span", { class: "cite bad", title: WHY.unknown }, h("span", { "aria-hidden": "true", text: "? !" }), h("span", { class: "vh", text: "Citation of an unknown passage" }));
-  }
-  const why = WHY[status] || "";
-  const note = why ? "" : status === "unchecked" ? "not checked" : item.computed ? WORKED : "";
-  const quote = item ? item.quote || "" : c.quote;
-  const label = b ? chipLabel(b) : item?.page ? `p. ${item.page}` : "source";
-  const said = `Show the cited passage, ${label.replace("p. ", "page ")}` + (quote ? `: "${quote}"` : "") + (why ? `. Warning: ${why}` : note ? `. ${note[0].toUpperCase()}${note.slice(1)}` : "");
-  return button({ class: "cite" + (why ? " bad" : status === "unchecked" ? " unchecked" : note ? " computed" : ""), "aria-label": said,
-    title: [quote && `"${quote}"`, why || note].filter(Boolean).join("\n") || "Show this passage" },
-    () => showPassage(paperId, c.id, quote), label, why ? h("span", { class: "cmark", "aria-hidden": "true", text: " !" }) : null);
+  const b = blocks?.get(item.id);
+  const label = b ? chipLabel(b) : `p. ${item.page}`;
+  const note = item.computed ? WORKED : "";
+  const said = `Show the passage that fits this sentence best, ${label.replace("p. ", "page ")}` + (note ? `. ${note[0].toUpperCase()}${note.slice(1)}` : "");
+  return button({ class: "cite" + (note ? " computed" : ""), "aria-label": said, title: [BEST, note].filter(Boolean).join("\n") },
+    () => showPassage(paperId, item.id, item.quote), label);
 }
 // The paper has been parsed again since the answer: its block ids may name other passages, so only the stored page is used.
 function rereadChip(item) {
@@ -102,35 +66,24 @@ function button(attrs, act, ...kids) {
   return h("button", { type: "button", ...attrs, onclick: (e) => { e.preventDefault(); e.stopPropagation(); act(); }, onauxclick: (e) => e.preventDefault() }, ...kids);
 }
 
-// Put the chips where the placeholders are, and underline the numbers the check found without a citation.
-export function decorate(root, { cites, checked, paperId, repaint }) {
-  if (checked?.uncited?.length) underlineUncited(root, checked.uncited);
-  if (!cites.length) return;
+// Put the chips where the placeholders are, and underline the numbers no passage holds.
+export function decorate(root, { checked, paperId, repaint }) {
+  if (checked.uncited?.length) underlineUncited(root, checked.uncited);
+  if (!checked.items?.length) return;
   const blocks = blockMap(paperId, repaint);
-  // The server's results are in the answer's order; each is matched by what it cites, so a difference between the two
-  // readers of the syntax cannot put a warning on the wrong chip.
-  const pool = [...(checked?.items || [])];
-  const items = cites.map(() => null);
-  // Same id and quote first; then by id alone, since the server moves a list's quote to the block that holds it.
-  for (const same of [(x, c) => x.id === c.id && (x.quote || "") === c.quote, (x, c) => x.id === c.id]) {
-    cites.forEach((c, n) => {
-      const i = items[n] ? -1 : pool.findIndex((x) => same(x, c));
-      if (i >= 0) items[n] = pool.splice(i, 1)[0];
-    });
-  }
   const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
   const nodes = [];
   while (walk.nextNode()) if (walk.currentNode.nodeValue.includes(OPEN)) nodes.push(walk.currentNode);
   for (const n of nodes) {
     const parts = n.nodeValue.split(PLACE);   // text, index, text, index, ..., text
-    n.replaceWith(...parts.map((p, i) => (i % 2 ? (cites[+p] ? chip(paperId, blocks, cites[+p], items[+p], checked?.stale) : "") : p)));
+    n.replaceWith(...parts.map((p, i) => (i % 2 ? (checked.items[+p] ? chip(paperId, blocks, checked.items[+p], checked.stale) : "") : p)));
   }
 }
 
 const squash = (s) => s.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
 const NUM = /(?:(?<![\w.])[+\-−])?(?<![\d.])(?:\d+(?:,\d{3})*(?:\.\d+)?|\.\d+)(?:%|[kKmM](?![A-Za-z]))?/g;
-const ASKED = { in_paper: "From your question; no citation", not_in_paper: "From your question, not found in the paper" };
-// Each uncited sentence is found in the shown text by its letters and digits (markdown and chips are not part of
+const ASKED = { in_paper: "From your question; not in the passages the model had", not_in_paper: "From your question, not found in the paper" };
+// Each sentence with such a number is found in the shown text by its letters and digits (markdown and chips are not part of
 // either), and only its own numbers are underlined.
 function underlineUncited(root, uncited) {
   const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
@@ -169,7 +122,7 @@ function underlineUncited(root, uncited) {
     const frag = document.createDocumentFragment();
     let done = 0;
     for (const [s, e, asked] of found.sort((x, y) => x[0] - y[0])) {
-      frag.append(t.slice(done, s), h("u", { class: asked ? "unv asked" : "unv", title: ASKED[asked] || "No citation for this number", text: t.slice(s, e) }));
+      frag.append(t.slice(done, s), h("u", { class: asked ? "unv asked" : "unv", title: ASKED[asked] || "Not found in the paper text the model had", text: t.slice(s, e) }));
       done = e;
     }
     frag.append(t.slice(done));
@@ -179,9 +132,8 @@ function underlineUncited(root, uncited) {
 
 // One line for the context panel.
 export function citationsLine(c) {
-  const bad = c.items.filter((x) => x.status !== "ok").length;
-  return `Citations in the last answer: ${c.items.length}, ${c.items.length - bad} found, ${bad} with a warning; `
-    + `${c.uncited.filter((u) => !u.asked).length} sentence(s) with a number and no citation.`;
+  return `Last answer: ${c.items.length} sentence(s) matched to a passage; `
+    + `${c.uncited.filter((u) => !u.asked).length} sentence(s) with a number not found in the paper.`;
 }
 
 // ---- the mark on the page ------------------------------------------------------------
@@ -209,8 +161,8 @@ function clearMark() {
   if (was) draw(was.page);
 }
 
-// The boxes (block units) of the quote's own words on a page, or null. A match inside the block wins; one elsewhere on
-// the page is taken only when the quote is long enough not to be chance.
+// The boxes (block units) of a sentence's words on a page, or null. A match inside the block wins; one elsewhere on
+// the page is taken only when the sentence is long enough not to be chance.
 function findQuote(view, quote, box) {
   const layer = view.div.querySelector(".textLayer");
   const walk = document.createTreeWalker(layer, NodeFilter.SHOW_TEXT);
@@ -248,6 +200,29 @@ function findQuote(view, quote, box) {
   return found.length ? found : null;
 }
 
+// The box of the printed line that holds most of a table row's cells, within the table's box, or null when none
+// stands out.
+function findRow(view, row, box) {
+  const layer = view.div.querySelector(".textLayer");
+  const origin = layer.getBoundingClientRect(), scale = view.viewport.scale;
+  const tokens = (t) => t.normalize("NFKC").toLowerCase().match(/\d+(?:[.,]\d+)*|\p{L}{2,}/gu) || [];
+  const wanted = new Set(row.replace(/^- /, "").split(";").flatMap((c) => tokens(c.slice(c.lastIndexOf("=") + 1))));
+  const lines = [];   // {mid, rect, have}
+  for (const span of layer.querySelectorAll("span")) {
+    const c = span.getBoundingClientRect();
+    const r = [(c.left - origin.left) / scale, (c.top - origin.top) / scale, (c.right - origin.left) / scale, (c.bottom - origin.top) / scale];
+    const x = (r[0] + r[2]) / 2, y = (r[1] + r[3]) / 2;
+    if (!span.textContent.trim() || (box && (x < box[0] - 2 || x > box[2] + 2 || y < box[1] - 2 || y > box[3] + 2))) continue;
+    let line = lines.find((l) => Math.abs(l.mid - y) < (r[3] - r[1]) / 2);
+    if (!line) lines.push(line = { mid: y, rect: [...r], have: new Set() });
+    line.rect = [Math.min(line.rect[0], r[0]), Math.min(line.rect[1], r[1]), Math.max(line.rect[2], r[2]), Math.max(line.rect[3], r[3])];
+    tokens(span.textContent).forEach((t) => line.have.add(t));
+  }
+  const scored = lines.map((l) => [[...wanted].filter((t) => l.have.has(t)).length, l]).sort((a, b) => b[0] - a[0]);
+  const [best, second] = scored;
+  return best && best[0] >= Math.max(2, wanted.size / 2) && best[0] > (second?.[0] || 0) ? [best[1].rect] : null;
+}
+
 function say(text) {
   let live = document.getElementById("cite-live");
   if (!live) { live = h("div", { id: "cite-live", class: "vh", role: "status" }); document.body.append(live); }
@@ -270,11 +245,12 @@ export async function showPassage(paperId, blockId, quote) {
     if (seq !== jumpSeq || currentPaper() !== paperId) return;
   }
   if (!view) return;
-  const words = quote && view.div.querySelector(".textLayer") ? findQuote(view, quote, block.bbox) : null;
+  const find = quote?.startsWith("- ") ? findRow : findQuote;
+  const words = quote && view.div.querySelector(".textLayer") ? find(view, quote, block.bbox) : null;
   const rects = words || (Array.isArray(block.bbox) ? [block.bbox] : []);
   mark = { page: block.page, rects };
   draw(block.page);
   view.div.querySelector(".cite-mark")?.scrollIntoView({ block: "center", inline: "nearest" });
-  say(`Page ${block.page}: ${words ? "the quoted words are" : "the cited passage is"} highlighted.`);
+  say(`Page ${block.page}: ${words ? (quote.startsWith("- ") ? "a table row is" : "a sentence is") : "the passage that fits best is"} highlighted.`);
   markTimer = setTimeout(clearMark, SHOW_MS);
 }

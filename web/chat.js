@@ -3,7 +3,7 @@
 // switching chat or paper while an answer streams never puts text in the wrong place.
 import { $, esc, fmt, h } from "./util.js";
 import { api, ApiError, q as enc } from "./api.js";
-import { citationsLine, decorate, takeCitations } from "./cite.js";
+import { citationsLine, decorate, placeChips } from "./cite.js";
 import { initComposer } from "./composer.js";
 import { models } from "./models.js";
 import { pictureMark, picturesLine } from "./picture.js";
@@ -246,7 +246,7 @@ function attNode(c, a) {
       a.image ? h("img", { src: `/api/chats/${enc(c.chat.id)}/images/${enc(a.image)}`, alt: `The selected region of page ${a.page}` }) : null,
       h("figcaption", { text: `Region of page ${a.page}` + (a.picture ? ` · ${pictureMark(a.picture, a.picture_why)}` : "") }));
   }
-  return h("blockquote", { class: "qt" }, h("span", { class: "qmeta", text: `Page ${a.page}` }), h("div", { class: "qbody", text: a.text }));
+  return h("blockquote", { class: "qt" }, h("span", { class: "qmeta", text: `Page ${a.page}` + (a.block_id ? ` · block ${a.block_id}` : "") }), h("div", { class: "qbody", text: a.text }));
 }
 
 function paintBot(m) {
@@ -254,9 +254,9 @@ function paintBot(m) {
   if (!r) return;
   const meta = m.meta || {}, warn = meta.warnings || [];
   const body = h("div");
-  const cited = takeCitations(m.content || "", m.status === "generating");
-  body.innerHTML = renderMarkdown(cited.text);
-  decorate(body, { cites: cited.cites, checked: meta.citations, paperId: S.cur.chat.paper_id, repaint: () => { if (rows.get(m.id) === r) paintBot(m); } });
+  const checked = m.status === "generating" ? null : meta.citations;   // chips come when the answer has ended
+  body.innerHTML = renderMarkdown(checked ? placeChips(m.content || "", checked.items || []) : m.content || "");
+  if (checked) decorate(body, { checked, paperId: S.cur.chat.paper_id, repaint: () => { if (rows.get(m.id) === r) paintBot(m); } });
   const chips = (meta.tool_calls || []).length ? h("div", {}, ...meta.tool_calls.map((t) =>
     h("span", { class: "chip", text: `${t.name}(${Object.values(t.args || {}).join(", ")})${t.cut ? " [cut]" : ""}` }))) : null;
   r.bubble.replaceChildren(...(chips ? [chips] : []), body);
@@ -269,7 +269,7 @@ function paintBot(m) {
   const uncited = meta.citations?.uncited || [];
   const numbers = (list) => [...new Set(list.flatMap((u) => u.numbers))].join(", ");
   const own = uncited.filter((u) => !u.asked), theirs = uncited.filter((u) => u.asked === "not_in_paper");
-  if (own.length) r.bubble.append(h("div", { class: "cut", text: `Underlined numbers have no citation: ${numbers(own)}` }));
+  if (own.length) r.bubble.append(h("div", { class: "cut", text: `Underlined numbers were not found in the paper: ${numbers(own)}` }));
   if (theirs.length) r.bubble.append(h("div", { class: "mut", text: `From your question, not found in the paper: ${numbers(theirs)}` }));
   r.bubble.hidden = !m.content && m.status !== "generating" && m.status !== "complete";
   if (!m.content && m.status === "complete") r.bubble.append(h("div", { class: "mut", text: "[no answer]" }));

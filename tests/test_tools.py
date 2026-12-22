@@ -84,11 +84,9 @@ def test_read_section_pagination_loses_nothing(big_app, engine):
         lines = out.splitlines()
         assert lines[0] == "[2608.26762 | Appendix C Long digression | appendix]"
         last = out
-        assert re.match(r"\[b\d+\]", lines[1])   # a part that starts inside a block names it again
         seen += lines[1:-1]   # drop the head repeated on every part and the "[Part n of m]" footer
     # A long line is cut on word boundaries, so compare words rather than lines: none lost, none repeated.
-    words = lambda text: re.sub(r"\[b\d+\]", "", text).split()   # ids repeat at part starts  # noqa: E731
-    assert words(" ".join(seen)) == words(section["tagged"])
+    assert " ".join(seen).split() == section["text"].split()
     assert "no part" in big_app.tool_read_section({"section": "Appendix C", "part": total + 1}, PAPER_ID)
     assert "This is the last part." in last
 
@@ -97,14 +95,14 @@ def test_read_section_pagination_loses_nothing(big_app, engine):
 def test_get_table_by_number_in_any_spelling(app):
     for n in ("1", "Table 1", "table 1", "Table 1:", " 1 "):
         out = app.tool_get_table({"number": n}, PAPER_ID)
-        assert out.startswith("[2608.26762 | 5 Results]\n[b22] Table 1: Relative error and effort on Creek-9")
+        assert out.startswith("[2608.26762 | 5 Results]\nTable 1: Relative error and effort on Creek-9")
         assert out.count("\n- ") == 3   # every row, nothing from Table 2
         assert "Method = Quadrat; Error (%) = 2.7" in out   # the fixture's table has a single header row
 
 
 def test_get_table_appendix_number_and_group_label(app):
     out = app.tool_get_table({"number": "B.1"}, PAPER_ID)
-    assert out.startswith("[2608.26762 | Appendix B Extra results]\n[b35] Table B.1: Per-reach")
+    assert out.startswith("[2608.26762 | Appendix B Extra results]\nTable B.1: Per-reach")
     assert "- [Flood year] Reach = Reach C; Error (%) = 3.8" in out
 
 
@@ -122,7 +120,7 @@ def test_get_table_row_filter_on_a_big_table_adds_the_rows_that_continue_the_mat
     big_app.CFG["tool_cap"] = 500
     out = big_app.tool_get_table({"number": "8", "rows": "m07"}, PAPER_ID)
     assert engine.count(out) <= 500
-    assert out.splitlines()[1].startswith("[b903] Table 8: Scores")
+    assert out.splitlines()[1].startswith("Table 8: Scores")
     assert re.findall(r"^- .*$", out, re.M) == ["- Model = M07; Setting = base; Score = 7.1",
                                                   "- Setting = tuned; Score = 7.2", "- Setting = full; Score = 7.3"]
     assert "117 other row(s) of 120 left out" in out
@@ -173,7 +171,7 @@ def test_get_table_pagination_repeats_caption_and_loses_no_row(big_app, engine):
     rows = []
     for part in range(1, total + 1):
         out = big_app.tool_get_table({"number": "7", "part": part}, PAPER_ID)
-        assert out.splitlines()[1].startswith("[b902] Table 7: Per-station errors")   # caption on every part
+        assert out.splitlines()[1].startswith("Table 7: Per-station errors")   # caption on every part
         assert "Note: errors are means of five seeds." in out                  # and the footnote
         assert engine.count(out) <= 500
         rows += re.findall(r"^- Station = (S\d+);", out, re.M)

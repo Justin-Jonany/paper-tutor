@@ -532,7 +532,7 @@ def test_an_extended_corrupt_code_counts_as_damage_and_a_busy_one_does_not():
 
 
 def test_export_uses_the_pages_stored_with_an_answer_when_the_paper_is_gone():
-    meta = {"citations": {"items": [{"id": "b20", "page": 2, "status": "ok", "quote": None}], "uncited": []}}
-    messages = [{"role": "assistant", "content": "2.7% [b20].", "status": "complete", "meta": meta}]
+    meta = {"citations": {"items": [{"id": "b20", "page": 2, "at": 5, "quote": None}], "uncited": []}}
+    messages = [{"role": "assistant", "content": "2.7%.", "status": "complete", "meta": meta}]
     chat = {"title": "t", "paper_id": "gone", "created": "now"}
-    assert "2.7% (p. 2)." in chats.export_markdown(chat, "gone", messages, {})
+    assert "2.7%. (p. 2)" in chats.export_markdown(chat, "gone", messages)

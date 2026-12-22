@@ -743,7 +743,7 @@ def region_text(blocks, page, box):
     parts = []
     for b in blocks:
         bb = b.get("bbox")
-        text = citations.defuse_tags((b.get("text") or b.get("caption") or "").strip()) if isinstance(b, dict) else ""
+        text = (b.get("text") or b.get("caption") or "").strip() if isinstance(b, dict) else ""
         if not text or b.get("page") != page or not (isinstance(bb, list) and len(bb) == 4 and all(number(v) for v in bb)):
             continue
         w = min(bb[2], box[2]) - max(bb[0], box[0])
@@ -782,10 +782,7 @@ def prompt_text(content, attachments, pictures=None):
     for i, a in enumerate(attachments, 1):
         if a["type"] == "quote":
             ref = f'page {a["page"]}' + (f', block {a["block_id"]}' if a.get("block_id") else "")
-            body = defuse_markers(citations.defuse_tags(a["text"]))
-            if a.get("block_id") and re.fullmatch(r"b\d+", a["block_id"]):
-                body = citations.tagged(a["block_id"], body)
-            parts.append(f'<quote n="{i}">\n({ref})\n{_fence(body, "quote")}\n</quote>')
+            parts.append(f'<quote n="{i}">\n({ref})\n{_fence(defuse_markers(a["text"]), "quote")}\n</quote>')
         else:
             seen = (f"its picture is image {pictures[i - 1]} of this message; below it is the text of the blocks that "
                     "overlap it, with the exact numbers" if pictures and (i - 1) in pictures else
@@ -796,9 +793,9 @@ def prompt_text(content, attachments, pictures=None):
 
 
 # ---- export ------------------------------------------------------------------
-def export_markdown(chat, paper_title, messages, pages=None):
+def export_markdown(chat, paper_title, messages):
     """The active branch as Markdown. Everything is text; nothing here is turned into HTML. An answer's citations are
-    written as pages (`pages`: block id -> page): block ids mean nothing outside the app."""
+    written as the pages stored with it: the paper may have been read again or removed since."""
     lines = [f"# {one_line(chat['title'], MAX_TITLE)}", ""]
     lines.append(f"- Paper: {one_line(paper_title, MAX_TITLE)} (`{chat['paper_id']}`)")
     if chat.get("model"):
@@ -810,14 +807,12 @@ def export_markdown(chat, paper_title, messages, pages=None):
             if a["type"] == "quote":
                 body, tag = a["text"], f'page {a["page"]}'
             else:
-                body = re.sub(r"(?m)^\[b\d+\] ", "", a.get("text") or "(region selection, no text under it)")
+                body = a.get("text") or "(region selection, no text under it)"
                 tag = f'page {a["page"]}, region selection'
             lines += [f"> {l}" if l else ">" for l in body.splitlines() or [""]]
             lines += [f"> *(from {tag})*", ""]
-        # The pages stored with an answer are the ones it cited: the paper may have been read again or removed since.
         stored = m["meta"].get("citations")
-        found = {i["id"]: i["page"] for i in stored["items"] if i.get("page") is not None} if stored else pages or {}
-        lines.append(citations.replace(m["content"], found) if m["role"] == "assistant" else m["content"])
+        lines.append(citations.with_pages(m["content"], stored["items"]) if stored else m["content"])
         if m["role"] == "assistant" and isinstance(m["meta"].get("model"), dict):
             lines += ["", f"*Written by {one_line(m['meta']['model'].get('label') or m['meta']['model'].get('id') or '?', MAX_MODEL)}*"]
         if m["status"] in ("partial", "generating"):

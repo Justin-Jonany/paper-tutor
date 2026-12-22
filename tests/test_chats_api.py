@@ -401,7 +401,7 @@ def test_quotes_and_regions_reach_the_model_as_delimited_passages(srv, engine):
     region = {"type": "region", "page": 1, "box": [0, 90, 612, 140], "image": image, "text": "FORGED BY THE CLIENT"}
     events = ask_saved(srv, chat, "Explain these.", parent=None, attachments=[quote, region])
     prompt = engine.chat_requests()[-1]["body"]["messages"][-1]["content"]
-    assert '<quote n="1">\n(page 1, block b2)\n[b2] relative error of 2.7% on the benchmark\n</quote>' in prompt
+    assert '<quote n="1">\n(page 1, block b2)\nrelative error of 2.7% on the benchmark\n</quote>' in prompt
     assert '<region n="2">' in prompt and "rectangular region of page 1" in prompt and "no picture" in prompt
     assert "[b2] We present Quadrat" in prompt and "FORGED" not in prompt   # the text under the box comes from the paper
     assert prompt.endswith("\n\nExplain these.") and prompt.index("</region>") < prompt.index("Explain these.")
@@ -949,22 +949,22 @@ def test_a_failed_final_write_after_the_page_closed_still_ends_the_answer(srv, e
     assert path_texts(srv, chat)[-1] == "Next."
 
 
-def test_a_stopped_answer_is_stored_with_its_check(srv, engine, monkeypatch):
+def test_a_stopped_answer_is_stored_with_its_citations(srv, engine, monkeypatch):
     monkeypatch.setattr(chats, "FLUSH_SECONDS", 0.0)
     chat = new_chat(srv)
-    engine.script(Turn(text='It took 99 hours [b20 "no such words"]. ' + "and so on " * 60, delay=0.03))
+    engine.script(Turn(text="Quadrat reaches a relative error of 2.7% with 3 field days. " + "and so on " * 60, delay=0.03))
     c, r = srv.request("POST", "/api/chat", {"chat_id": chat["id"], "parent_id": None, "message": "long please"})
-    assert wait_for(lambda: "]" in ok(srv, "GET", f"/api/chats/{chat['id']}")["messages"][-1]["content"], timeout=10)
+    assert wait_for(lambda: "so on" in ok(srv, "GET", f"/api/chats/{chat['id']}")["messages"][-1]["content"], timeout=10)
     r.close()
     c.close()
     assert wait_for(lambda: ok(srv, "GET", f"/api/chats/{chat['id']}")["messages"][-1]["status"] == "partial", timeout=10)
     got = ok(srv, "GET", f"/api/chats/{chat['id']}")["messages"][-1]["meta"]["citations"]
-    assert got["items"][0]["status"] == "quote_not_found" and got["blocks"]
+    assert got["items"][0]["page"] and got["blocks"]
 
 
 def test_a_paper_read_again_marks_old_answers_and_exports_their_stored_pages(srv, engine, app):
     chat = new_chat(srv)
-    engine.script(say("It is 2.7% [b20]."))
+    engine.script(say("Quadrat reaches a relative error of 2.7% with 3 field days."))
     ask_saved(srv, chat, "Error?", parent=None)
     before = ok(srv, "GET", f"/api/chats/{chat['id']}")["messages"][-1]["meta"]["citations"]
     assert "stale" not in before

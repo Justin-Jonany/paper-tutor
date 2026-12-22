@@ -76,7 +76,7 @@ def test_the_prompt_has_the_paper_and_the_question_and_no_notes(arm, tmp_path, m
     paper = run_frontier.library.paper_from_blocks(json.loads((FIX / "synth" / "blocks.json").read_text()), PAPER)
     assert p.startswith("SYSTEM RULES")
     assert BY_ID[Q1]["turns"][0] in p
-    assert all(s["tagged"] in p for s in paper["sections"] if s["tagged"]) and p.count("=== HOW TO ANSWER ===") == 1   # every section, appendix too
+    assert all(s["text"] in p for s in paper["sections"] if s["text"])   # every section, appendix too
     assert "PERSONAL-NOTE-MARKER" not in p
     assert Path(arm.calls()[0]["cwd"]) != Path.cwd()                     # not the repo
 

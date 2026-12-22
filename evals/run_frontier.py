@@ -33,7 +33,6 @@ import common  # noqa: E402
 import run  # noqa: E402
 
 sys.path.insert(0, str(common.HERE.parent))
-import citations  # noqa: E402
 import library  # noqa: E402
 
 CLAUDE_CMD = ["claude", "-p", "--tools", "", "--no-session-persistence", "--output-format", "json",
@@ -47,7 +46,7 @@ NO_TOOLS = "In this session you have no tools: the whole paper is above, so read
 def paper_text(paper):
     """The paper as the app's fixed prompt lays it out: header, then '## title' and text per section."""
     head = f"=== PAPER: {paper['title']} (id {paper['id']}) ==="
-    return "\n\n".join([head] + [f"## {s['title']}\n{s['tagged']}" for s in paper["sections"]] + [citations.REMINDER])
+    return "\n\n".join([head] + [f"## {s['title']}\n{s['text']}" for s in paper["sections"]])
 
 
 def build_prompt(system, paper, turns, answers):
