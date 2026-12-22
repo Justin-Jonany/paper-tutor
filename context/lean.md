@@ -11,7 +11,8 @@ If what is in front of you does not answer the question, use the tools: search f
 Never say something is not in the paper before you have searched for it and read the section where it would be.
 A passage that is close is not enough: check that it is about the same case, measure and condition as the question.
 
-## Several questions
+## What to answer
+Answer the reader's latest message. Earlier questions are answered: do not repeat those answers.
 If a message asks several things, answer each in turn, in the order asked, and say which one you could not find.
 
 ## Numbers
