@@ -15,19 +15,33 @@ const OPEN = "\uE000", CLOSE = "\uE001";
 const PLACE = new RegExp(OPEN + "(\\d+)" + CLOSE, "g");
 const WHY = { unknown: "unknown passage", quote_not_found: "not found in the cited passage", number_not_found: "this number is not in the cited passage" };
 
+const PIECES = /(?<=["”])\s*[,;]\s*(?=b\d+\b)/;   // [b1 "…", b2 "…"]: two quotes in one bracket
+const PIECE = new RegExp(String.raw`^\s*(b\d+(?:\s*[,;]\s*b\d+)*)(?![\w])(?:\s*[:,]?\s*` + QUOTE + String.raw`\s*|([\s\S]*))$`);
+const MARKS = /^[\s:,;"'“”‘’]+|[\s:,;"'“”‘’]+$/g;
+
 // The answer with a placeholder where each citation stood, so markdown never sees the quote, and the citations.
 // While the answer is still being written, a citation that is not closed yet is held back.
 export function takeCitations(content, writing) {
   let src = content.replace(/[\uE000\uE001]/g, "");
   if (writing) src = src.replace(/\[b\d*[^\]\n]*$|\[$/, "");
   const cites = [];
-  const text = src.replace(SCAN, (all, skip, ids, q1, q2) => {
+  const text = src.replace(SCAN, (all, skip) => {
     if (skip) return all;
-    const quote = (q1 ?? q2 ?? "").trim();
-    return ids.match(/b\d+/g).map((id, i) => {
-      cites.push({ id, quote: i ? "" : quote });
-      return OPEN + (cites.length - 1) + CLOSE;
-    }).join("");
+    let out = "";
+    for (const piece of all.slice(1, -1).split(PIECES)) {
+      const p = PIECE.exec(piece);
+      if (!p) continue;
+      let quote = p[2] ?? p[3];
+      if (quote === undefined) {   // whatever else is in the brackets is shown as a quote, as the server checks it
+        quote = (p[4] || "").replace(MARKS, "");
+        if (!/[\p{L}\p{N}_]/u.test(quote)) quote = "";
+      }
+      p[1].match(/b\d+/g).forEach((id, i) => {
+        cites.push({ id, quote: i ? "" : quote.trim() });
+        out += OPEN + (cites.length - 1) + CLOSE;
+      });
+    }
+    return out;
   });
   return { text, cites };
 }
@@ -55,18 +69,33 @@ function chipLabel(b) {
   return table ? `${String(b.label).replace(/[.:]$/, "")}, p. ${b.page}` : `p. ${b.page}`;
 }
 
-function chip(paperId, blocks, c, item) {
+const WORKED = "worked out from numbers in this passage, not printed there";
+// `item` is the server's result for this citation, or null while there is none: the chip then says "not checked".
+function chip(paperId, blocks, c, item, stale) {
   const b = blocks?.get(c.id);
-  const status = item?.status || (blocks && !b ? "unknown" : "ok");
-  const why = status === "ok" ? "" : WHY[status] || "";
+  if (stale) return rereadChip(item);
+  const status = item ? item.status : blocks && !b ? "unknown" : "unchecked";
   if (status === "unknown" || (blocks && !b)) {   // nowhere to go: never a button
     return h("span", { class: "cite bad", title: WHY.unknown }, h("span", { "aria-hidden": "true", text: "? !" }), h("span", { class: "vh", text: "Citation of an unknown passage" }));
   }
+  const why = WHY[status] || "";
+  const note = why ? "" : status === "unchecked" ? "not checked" : item.computed ? WORKED : "";
+  const quote = item ? item.quote || "" : c.quote;
   const label = b ? chipLabel(b) : item?.page ? `p. ${item.page}` : "source";
-  const said = `Show the cited passage, ${label.replace("p. ", "page ")}` + (c.quote ? `: "${c.quote}"` : "") + (why ? `. Warning: ${why}` : "");
-  return h("button", { type: "button", class: "cite" + (why ? " bad" : ""), "aria-label": said, title: [c.quote && `"${c.quote}"`, why].filter(Boolean).join("\n") || "Show this passage",
-    onclick: () => showPassage(paperId, c.id, c.quote) },
-    label, why ? h("span", { class: "cmark", "aria-hidden": "true", text: " !" }) : null);
+  const said = `Show the cited passage, ${label.replace("p. ", "page ")}` + (quote ? `: "${quote}"` : "") + (why ? `. Warning: ${why}` : note ? `. ${note[0].toUpperCase()}${note.slice(1)}` : "");
+  return button({ class: "cite" + (why ? " bad" : status === "unchecked" ? " unchecked" : note ? " computed" : ""), "aria-label": said,
+    title: [quote && `"${quote}"`, why || note].filter(Boolean).join("\n") || "Show this passage" },
+    () => showPassage(paperId, c.id, quote), label, why ? h("span", { class: "cmark", "aria-hidden": "true", text: " !" }) : null);
+}
+// The paper has been parsed again since the answer: its block ids may name other passages, so only the stored page is used.
+function rereadChip(item) {
+  if (!item?.page) return h("span", { class: "cite stale", title: "The paper was read again" }, "source", h("span", { class: "vh", text: ": the paper was read again" }));
+  return button({ class: "cite stale", "aria-label": `Show page ${item.page}. The paper was read again, so the passage is not marked`, title: "The paper was read again" },
+    () => goToPage(item.page), `p. ${item.page}`);
+}
+// preventDefault: a chip inside a link in the answer must not open the link.
+function button(attrs, act, ...kids) {
+  return h("button", { type: "button", ...attrs, onclick: (e) => { e.preventDefault(); e.stopPropagation(); act(); }, onauxclick: (e) => e.preventDefault() }, ...kids);
 }
 
 // Put the chips where the placeholders are, and underline the numbers the check found without a citation.
@@ -77,16 +106,20 @@ export function decorate(root, { cites, checked, paperId, repaint }) {
   // The server's results are in the answer's order; each is matched by what it cites, so a difference between the two
   // readers of the syntax cannot put a warning on the wrong chip.
   const pool = [...(checked?.items || [])];
-  const items = cites.map((c) => {
-    const i = pool.findIndex((x) => x.id === c.id && (x.quote || "") === c.quote);
-    return i < 0 ? null : pool.splice(i, 1)[0];
-  });
+  const items = cites.map(() => null);
+  // Same id and quote first; then by id alone, since the server moves a list's quote to the block that holds it.
+  for (const same of [(x, c) => x.id === c.id && (x.quote || "") === c.quote, (x, c) => x.id === c.id]) {
+    cites.forEach((c, n) => {
+      const i = items[n] ? -1 : pool.findIndex((x) => same(x, c));
+      if (i >= 0) items[n] = pool.splice(i, 1)[0];
+    });
+  }
   const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
   const nodes = [];
   while (walk.nextNode()) if (walk.currentNode.nodeValue.includes(OPEN)) nodes.push(walk.currentNode);
   for (const n of nodes) {
     const parts = n.nodeValue.split(PLACE);   // text, index, text, index, ..., text
-    n.replaceWith(...parts.map((p, i) => (i % 2 ? (cites[+p] ? chip(paperId, blocks, cites[+p], items[+p]) : "") : p)));
+    n.replaceWith(...parts.map((p, i) => (i % 2 ? (cites[+p] ? chip(paperId, blocks, cites[+p], items[+p], checked?.stale) : "") : p)));
   }
 }
 

@@ -814,7 +814,10 @@ def export_markdown(chat, paper_title, messages, pages=None):
                 tag = f'page {a["page"]}, region selection'
             lines += [f"> {l}" if l else ">" for l in body.splitlines() or [""]]
             lines += [f"> *(from {tag})*", ""]
-        lines.append(citations.replace(m["content"], pages or {}) if m["role"] == "assistant" else m["content"])
+        # The pages stored with an answer are the ones it cited: the paper may have been read again or removed since.
+        stored = m["meta"].get("citations")
+        found = {i["id"]: i["page"] for i in stored["items"] if i.get("page") is not None} if stored else pages or {}
+        lines.append(citations.replace(m["content"], found) if m["role"] == "assistant" else m["content"])
         if m["role"] == "assistant" and isinstance(m["meta"].get("model"), dict):
             lines += ["", f"*Written by {one_line(m['meta']['model'].get('label') or m['meta']['model'].get('id') or '?', MAX_MODEL)}*"]
         if m["status"] in ("partial", "generating"):

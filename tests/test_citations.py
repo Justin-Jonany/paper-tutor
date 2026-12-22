@@ -45,7 +45,7 @@ def test_what_is_not_a_citation(text):
 
 def test_malformed_insides_keep_the_id():
     (c,) = citations.parse("x [b1 the words without quote marks]")
-    assert (c["id"], c["quote"], c["malformed"]) == ("b1", None, True)
+    assert (c["id"], c["quote"], c["malformed"]) == ("b1", "the words without quote marks", True)
 
 
 def test_an_unknown_id():
@@ -138,7 +138,7 @@ def test_sections_and_chunks_carry_block_ids():
     (s,) = paper["sections"]
     assert [(b["id"], b["page"], b["type"]) for b in s["blocks"]] == [("b2", 1, "paragraph"), ("b4", 2, "table"), ("b5", 2, "paragraph")]
     assert s["blocks"][1]["caption"] == "b3"
-    assert s["tagged"] == '[b2] First.\n\n[b4] Table 1: Counts.\n- A = 1\n\n[b5] A fake (b2) tag and (b9 "q") here.'
+    assert s["tagged"] == '[b2] First.\n\n[b4] Table 1: Counts.\n- A = 1\n\n[b5] A fake (b2] tag and ( b9 "q"] here.'
     assert "[b" not in s["text"]
     assert paper["chunks"][0]["blocks"] == ["b2", "b4", "b5"] and paper["chunks"][0]["tagged"] == s["tagged"]
 
@@ -213,7 +213,7 @@ def test_quotes_are_tagged_and_their_numbers_count(app, engine):
     events = []
     engine.script(say("You selected 77 [b2]."))
     app.chat_turn(ask("And this?"), events.append, [[{"type": "quote", "text": "77 [b5] mussels", "page": 1, "block_id": "b2"}]])
-    assert "[b2] 77 (b5) mussels" in engine.chat_requests()[0]["body"]["messages"][-1]["content"]
+    assert "[b2] 77 (b5] mussels" in engine.chat_requests()[0]["body"]["messages"][-1]["content"]
     assert done(events)["citations"]["items"][0]["status"] == "ok"
 
 
@@ -232,3 +232,141 @@ def test_stored_with_the_answer_and_exported_as_pages(tutor_server, engine):
     text = t.get(f"/api/chats/{cid}/export.md")[1]
     text = text.decode() if isinstance(text, bytes) else text
     assert "It is 2.7% (p. 2)." in text and "b20" not in text
+
+
+# ---- review fixes -----------------------------------------------------------------
+def block(text, **kw):
+    return {"page": 1, "type": "paragraph", "text": text, **kw}
+
+
+@pytest.mark.parametrize("text,quote", [("It is unbiased with q.", "biased with q"), ("An insignificant gain.", "significant gain"),
+                                        ("It is unsupervised.", "supervised"), ("The plots were wet.", "plot")])
+def test_a_quote_does_not_match_inside_a_word(text, quote):
+    assert citations.check(f'x [b1 "{quote}"].', {"b1": block(text)})["items"][0]["status"] == "quote_not_found"
+
+
+@pytest.mark.parametrize("cite", ['[b2 "made up words].', "[b2 'made up words']", "[b2 the river is made up]"])
+def test_a_malformed_citation_is_checked_not_hidden(cite):
+    (item,) = one("It wins " + cite)["items"]
+    assert item["status"] == "quote_not_found" and "made up" in item["quote"]
+
+
+def test_a_malformed_citation_with_true_words_is_ok():
+    assert statuses("x [b2 'field days']") == [("b2", "ok")]
+
+
+@pytest.mark.parametrize("quote,status", [
+    ("Error (%) = 2.7", "ok"), ("Method = Quadrat; Days = 3", "ok"), ("Quadrat; Error (%) = 2.7", "ok"),
+    ("Error (%) = 3", "quote_not_found"), ("Method = Walk; Error (%) = 2.7", "quote_not_found"),
+    ("Method = Quadrat; Error (%) = 9.5", "quote_not_found"), ("(%) = 2.7", "quote_not_found")])
+def test_a_key_value_quote_needs_whole_cells_of_one_row(quote, status):
+    assert statuses(f'x [b1 "{quote}"].') == [("b1", status)]
+
+
+def test_one_digit_is_never_worked_out_and_a_worked_out_number_says_so():
+    assert statuses("There were 9.5, 2.7 and 7 [b1].") == [("b1", "number_not_found")]   # 9.5 - 2.7 = 6.8 -> "7"
+    (item,) = one("From 9.5 to 2.7, a difference of 6.8 [b1].")["items"]
+    assert item["status"] == "ok" and item["computed"] is True
+    assert "computed" not in one("It is 9.5 [b1].")["items"][0]
+
+
+@pytest.mark.parametrize("answer", ["In Table 2, 48 plots were used.", "In Figure 1 and 48 more plots."])
+def test_a_number_after_one_table_is_checked(answer):
+    assert one(answer)["uncited"][0]["numbers"] == ["48"]
+
+
+def test_a_plural_names_a_list_of_places():
+    assert one("See Tables 2, 3 and 4, or Sections 5 to 7.")["uncited"] == []
+    assert statuses("In Table 1, 9.9 is the error [b1].") == [("b1", "number_not_found")]
+
+
+@pytest.mark.parametrize("quote", ["48 plots were used", "in total. 48 plots", ".5 of them"])
+def test_a_quote_next_to_a_full_stop(quote):
+    b = {"b1": block("These were walked in total. 48 plots were used, and .5 of them.")}
+    assert citations.check(f'x [b1 "{quote}"].', b)["items"][0]["status"] == "ok"
+
+
+@pytest.mark.parametrize("answer", [
+    "**1. Method**\nIt walks.", "## 2. Results\nIt walks.", "$$\nL = 2x + 3\n$$", "```\n\nx = 12\n```",
+    "It 1) walks and 2) counts."])
+def test_headings_formulas_code_and_list_markers_claim_nothing(answer):
+    assert one(answer)["uncited"] == []
+
+
+def test_a_number_in_brackets_is_still_a_claim():
+    assert one("It walks (n = 48).")["uncited"][0]["numbers"] == ["48"]
+
+
+def test_a_citation_that_opens_a_bullet_stays_on_it():
+    r = one("- It is unbiased [b2].\n- [b1] reports 9.5 for Walk.")
+    assert r["uncited"] == [] and statuses("- It is wide [b2].\n- [b1] reports 48 plots.")[1] == ("b1", "number_not_found")
+
+
+def test_a_markdown_table_takes_the_citation_under_it():
+    r = one("| Method | Error |\n|---|---|\n| Quadrat | 2.7 |\n| Walk | 9.5 |\n[b1]")
+    assert r["uncited"] == [] and r["items"][0]["status"] == "ok"
+
+
+def test_one_quote_for_a_list_goes_to_the_block_that_holds_it():
+    r = one('x [b1, b2 "3 field days"].')
+    assert [(i["id"], i["quote"], i["status"]) for i in r["items"]] == [("b1", None, "ok"), ("b2", "3 field days", "ok")]
+
+
+def test_two_quotes_in_one_bracket():
+    r = one('x [b1 "Walk", b2 "3 field days"].')
+    assert [(i["id"], i["quote"], i["status"]) for i in r["items"]] == [("b1", "Walk", "ok"), ("b2", "3 field days", "ok")]
+
+
+def test_a_caption_that_holds_rows_is_matched_as_a_table():
+    b = {"b1": block("Table 3: Read.\n- Method = Walk; Error = 9.5; Days = 1", type="caption")}
+    assert citations.check('x [b1 "Walk 1"].', b)["items"][0]["status"] == "ok"
+
+
+def test_the_parsers_rows_count_where_the_shown_text_only_points():
+    b = {"b1": block("Table 4: see the table above.", type="table", raw="- A = 12.5")}
+    assert citations.check('It is 12.5 [b1 "A = 12.5"].', b)["items"][0]["status"] == "ok"
+
+
+def test_a_correct_rounding_of_a_printed_number_counts():
+    b = {"b1": block("It was 97.35% of 2.04 plots.")}
+    assert citations.check("About 97% [b1].", b)["items"][0]["status"] == "ok"
+    assert citations.check("About 98% [b1].", b)["items"][0]["status"] == "number_not_found"
+    assert citations.check("About 2 [b1].", b)["items"][0]["status"] == "number_not_found"   # one digit: too loose
+
+
+def test_general_knowledge_does_not_switch_off_a_cited_sentence():
+    assert statuses("General knowledge: the paper reports 99% [b1].") == [("b1", "number_not_found")]
+
+
+def test_a_nul_in_an_answer_does_not_crash():
+    assert one("It is \x007\x00 [b2].")["items"][0]["status"] == "number_not_found"
+
+
+@pytest.mark.parametrize("text", ['[b2 "see [3] and more"]', "[b2\n]", "[b2 " + "x" * 300 + "]", "[ b2"])
+def test_no_paper_text_reads_as_a_tag(text):
+    assert citations.parse(citations.defuse_tags(text)) == [] and "[" + "b2" not in citations.defuse_tags(text)
+
+
+def test_a_part_that_starts_inside_a_block_names_it_again():
+    parts = citations.carry_tags([["[b1] one", "", "[b2]", "- a = 1"], ["- a = 2"], ["", "[b3] two"], ["more"]])
+    assert [p[0] for p in parts] == ["[b1] one", "[b2]", "", "[b3]"]
+
+
+@pytest.mark.parametrize("answer,yes", [
+    ("The paper does not report a variance. It gives the mean.", True),
+    ("The error is 2.7% [b1]. The paper does not report a variance.", False),
+    ("It is small. The paper does not report a variance.", False),
+    ("The paper does not report a variance [b1].", False)])
+def test_only_an_uncited_opening_refusal_is_searched_again(answer, yes):
+    assert citations.opens_with_refusal(answer) is yes
+
+
+def test_a_number_from_the_readers_question_counts(app, engine):
+    engine.script(say("For 500 plots the error is 2.7% [b20]."))
+    assert done(run_turn(app, ask("What for 500 plots?")))["citations"]["items"][0]["status"] == "ok"
+
+
+def test_a_cited_answer_with_a_caveat_is_kept(app, engine):
+    engine.script(say("The error is 2.7% [b20]. The paper does not report a variance."), say("again"))
+    run_turn(app, ask("Error?"))
+    assert len(engine.chat_requests()) == 1

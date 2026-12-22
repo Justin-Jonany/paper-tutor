@@ -84,9 +84,11 @@ def test_read_section_pagination_loses_nothing(big_app, engine):
         lines = out.splitlines()
         assert lines[0] == "[2608.26762 | Appendix C Long digression | appendix]"
         last = out
+        assert re.match(r"\[b\d+\]", lines[1])   # a part that starts inside a block names it again
         seen += lines[1:-1]   # drop the head repeated on every part and the "[Part n of m]" footer
     # A long line is cut on word boundaries, so compare words rather than lines: none lost, none repeated.
-    assert " ".join(seen).split() == section["tagged"].split()
+    words = lambda text: re.sub(r"\[b\d+\]", "", text).split()   # ids repeat at part starts  # noqa: E731
+    assert words(" ".join(seen)) == words(section["tagged"])
     assert "no part" in big_app.tool_read_section({"section": "Appendix C", "part": total + 1}, PAPER_ID)
     assert "This is the last part." in last
 

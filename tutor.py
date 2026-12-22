@@ -74,9 +74,6 @@ DROP_ORDER = [
 # Last resort keeps method and results as long as anything else is left.
 KEEP_LAST = re.compile(r"method|result", re.I)
 
-# Said again after the paper: a small model loses a rule that sits before tens of thousands of tokens.
-CITE_REMINDER = ('=== HOW TO ANSWER ===\nEnd every sentence about the paper with the id of its block, such as [b12]; '
-                 'for a number or a specific fact, [b12 "short exact quote"].')
 DROPPED_FOR_PASSAGES = "to make room for the passages found for this question"
 RESERVE_TOOL = 2500   # room kept for one tool result when trimming history
 MARGIN = 300          # chat-template overhead
@@ -510,7 +507,7 @@ def build_fixed(pid):
             notice = {"name": "loading notice", "kind": "notice", "status": "loaded",
                       "text": "=== LOADING NOTICE ===\n" + "\n".join(lines)}
             notice["tokens"] = count_tokens(notice["text"])
-        texts = [p["text"] for p in loaded] + ([notice["text"]] if notice else []) + [CITE_REMINDER]
+        texts = [p["text"] for p in loaded] + ([notice["text"]] if notice else []) + [citations.REMINDER]
         return "\n\n".join(texts), notice
 
     def drop_order():
@@ -789,7 +786,7 @@ def to_int(v, default=1):
         return default
 
 
-def paginate(head, units, tail, part, hint):
+def paginate(head, units, tail, part, hint, tags=False):
     """Pack units into parts that each fit the tool cap with head and tail repeated."""
     room = CFG["tool_cap"] - 110 - count_tokens(head) - count_tokens(tail)
     if room < 200:
@@ -813,6 +810,8 @@ def paginate(head, units, tail, part, hint):
         cur.append(u)
         used += n
     parts.append(cur)
+    if tags:
+        citations.carry_tags(parts)
     total = len(parts)
     if part > total:
         return f"{head.splitlines()[0]}\nThere is no part {part}: only {total} part(s)."
@@ -839,7 +838,7 @@ def tool_read_section(args, default_pid):
     head = f"[{pid} | {s['title']}{' | appendix' if s['appendix'] else ''}]"
     body = s["tagged"] if pid == default_pid else s["text"]
     text = paginate(head, body.split("\n"), "", to_int(args.get("part")),
-                    f"read_section(section={s['title']!r})")
+                    f"read_section(section={s['title']!r})", tags=pid == default_pid)
     if len(found) > 1:
         text += "\n\n[Other sections that also matched: " + "; ".join(x["title"] for x in found[1:6]) + "]"
     return text
@@ -1052,6 +1051,30 @@ def paper_blocks(pid):
     return blocks if isinstance(blocks, list) else []
 
 
+def blocks_hash(pid):
+    """Which parse of the paper an answer's block ids point into: a paper read again may number its blocks otherwise."""
+    path = lib().blocks_path(pid)
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest()[:16] if path else None
+    except OSError:
+        return None
+
+
+def check_citations(pid, answer, quoted):
+    """What is stored and shown about an answer's citations; `quoted` is what the reader typed and sent."""
+    return {**citations.check(answer, cite_blocks(pid), quoted), "blocks": blocks_hash(pid)}
+
+
+def mark_reread(view):
+    """A chat as the page gets it: answers checked against an earlier parse of the paper say so."""
+    now = blocks_hash(view["chat"]["paper_id"])
+    for m in view["messages"]:
+        c = m["meta"].get("citations")
+        if c and c.get("blocks") and c["blocks"] != now:
+            c["stale"] = True
+    return view
+
+
 def cite_blocks(pid):
     """{block id: {text, page, type}} a citation can point into: every block of the paper, with the text the model was
     shown (table readings applied, a table together with its caption) where it was shown one."""
@@ -1059,9 +1082,11 @@ def cite_blocks(pid):
            for b in paper_blocks(pid) if isinstance(b, dict) and isinstance(b.get("id"), str)}
     for s in (load_paper(pid) or {}).get("sections", []):
         for b in s["blocks"]:
-            out[b["id"]] = b
+            # `raw` is the parser's own text: a region sends it even where a reading has replaced it.
+            entry = {**b, "raw": out.get(b["id"], {}).get("text", "")}
+            out[b["id"]] = entry
             if b.get("caption"):   # merged into its table: citing it means the table
-                out[b["caption"]] = b
+                out[b["caption"]] = entry
     return out
 
 
@@ -1240,11 +1265,14 @@ def saved_turn(turn, user, answer, emit):
     store, chat = chat_store(), turn["chat"]
     aid = answer["id"]
     st = {"text": "", "tools": [], "context": {}, "flushed": 0.0, "ended": False, "cut": 0, "paper_cache": None}
+    quoted = []   # what the reader typed and sent, for the check of an answer that was stopped
     # The question lock is held, so no switch can change the model while this answer is written.
     model = MODELS.current()
 
     def end(status, extra, warnings=()):
         ctx = st["context"]
+        if not extra.get("citations") and st["text"]:   # stopped or failed: check what there is
+            extra = {**extra, "citations": check_citations(chat["paper_id"], st["text"], quoted)}
         trimmed = st["cut"] + len(ctx.get("dropped_turns") or [])
         if trimmed:
             warnings = [{"kind": "history_trimmed", "dropped_turns": trimmed}, *warnings]
@@ -1298,6 +1326,8 @@ def saved_turn(turn, user, answer, emit):
         leaf = user["id"] if user else turn["parent_id"]
         messages, st["cut"] = saved_messages(store, chat["id"], leaf)
         atts = [m.pop("attachments", []) for m in messages]
+        quoted += [m["content"] for m in messages if m["role"] == "user"]
+        quoted += [a["text"] for one in atts for a in one if isinstance(a.get("text"), str)]
         # The search runs on the reader's own words, not on the quoted passages the model also gets.
         payload = {"paper": chat["paper_id"], "messages": messages, "search_text": last_question(store, chat["id"], leaf)}
         emit({"type": "saved", "chat_id": chat["id"], "message_id": aid, "user_message": user,
@@ -1532,7 +1562,7 @@ def chat_turn(payload, emit, attachments=None, pictures=None):
                 emit({"type": "replace", "text": answer})
         # "The paper does not say" without having looked: search for the question and ask once more, within the
         # same limits. The reader sees the second answer only.
-        if not calls and not forced and not searched and not found and allow and citations.refuses(answer):
+        if not calls and not forced and not searched and not found and allow and citations.opens_with_refusal(answer):
             forced, answer = True, ""
             calls = [{"id": "", "name": "search", "args": json.dumps({"query": query})}]
         if not calls:
@@ -1600,9 +1630,10 @@ def chat_turn(payload, emit, attachments=None, pictures=None):
     if pc and use.key:
         pc.after(use, first_cache_n, finish is not None, images=any(isinstance(m["content"], list) for m in messages))
     bad = unverified_numbers(answer, sources)
-    quoted = [a["text"] for _, atts in pairs for a in atts if isinstance(a.get("text"), str)]
+    # What the reader typed and selected: a number of theirs repeated back needs no support in the paper.
+    quoted = [t for (t, _), m in zip(shown, msgs) if m["role"] == "user"]
     emit({"type": "done", "finish": finish, "paper_cache": use.info, "unverified": bad,
-          "citations": citations.check(answer, cite_blocks(key), quoted),
+          "citations": check_citations(key, answer, quoted),
           "prompt_tokens": usage.get("prompt_tokens"), "completion_tokens": usage.get("completion_tokens"),
           "tool_calls": n_calls, "truncated": finish == "length",
           "prompt_tokens_total": prompt_total, "completion_tokens_total": completion_total,
@@ -2012,7 +2043,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(404, {"error": "not found"})
         if sub is None:
             if method == "GET":
-                return self._send(200, store.view(cid))
+                return self._send(200, mark_reread(store.view(cid)))
             if method == "DELETE":
                 store.delete_chat(cid)
                 return self._send(200, {"removed": cid})
@@ -2026,7 +2057,7 @@ class Handler(BaseHTTPRequestHandler):
                     if not isinstance(value, str):
                         return self._send(400, {"error": f"{key} must be text"})
                 store.update_chat(cid, **body)
-                return self._send(200, store.view(cid))
+                return self._send(200, mark_reread(store.view(cid)))
             return self._send(405, {"error": "method not allowed"})
         if sub == "tree" and method == "GET":
             return self._send(200, store.tree(cid))

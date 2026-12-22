@@ -281,7 +281,8 @@ def forbidden_hits(forbidden, ans_text, ans_nums, required_nums):
 # ------------------------------------------------------------ one answer
 
 def grade_answer(gold, answer):
-    ans = Answer(common.reader_text(answer))
+    text = common.reader_text(answer)
+    ans = Answer(text)
     refused = is_refusal(ans.text)
     req_nums = set()
     for f in gold["required"]:
@@ -296,7 +297,7 @@ def grade_answer(gold, answer):
         inv = any(common.distinctive(n) for n in ans.nums)
         # A clean refusal is certain only when it says no figure of any kind (digits, number words)
         # and no forbidden entry is a claim that wording could make without a number.
-        says_number = bool(re.search(r"\d", answer or "")) or bool(ans.number_words)
+        says_number = bool(re.search(r"\d", text)) or bool(ans.number_words)
         claim_key = any(not common.number_seq(common.MODEL_NAME.sub(" ", f)) for f in gold["forbidden"])
         if wording:
             g["outcome"] = "invented"

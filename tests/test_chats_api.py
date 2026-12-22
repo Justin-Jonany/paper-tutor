@@ -947,3 +947,33 @@ def test_a_failed_final_write_after_the_page_closed_still_ends_the_answer(srv, e
     engine.script(say("Next."))
     ask_saved(srv, chat, "again")   # not refused with 409
     assert path_texts(srv, chat)[-1] == "Next."
+
+
+def test_a_stopped_answer_is_stored_with_its_check(srv, engine, monkeypatch):
+    monkeypatch.setattr(chats, "FLUSH_SECONDS", 0.0)
+    chat = new_chat(srv)
+    engine.script(Turn(text='It took 99 hours [b20 "no such words"]. ' + "and so on " * 60, delay=0.03))
+    c, r = srv.request("POST", "/api/chat", {"chat_id": chat["id"], "parent_id": None, "message": "long please"})
+    assert wait_for(lambda: "]" in ok(srv, "GET", f"/api/chats/{chat['id']}")["messages"][-1]["content"], timeout=10)
+    r.close()
+    c.close()
+    assert wait_for(lambda: ok(srv, "GET", f"/api/chats/{chat['id']}")["messages"][-1]["status"] == "partial", timeout=10)
+    got = ok(srv, "GET", f"/api/chats/{chat['id']}")["messages"][-1]["meta"]["citations"]
+    assert got["items"][0]["status"] == "quote_not_found" and got["blocks"]
+
+
+def test_a_paper_read_again_marks_old_answers_and_exports_their_stored_pages(srv, engine, app):
+    chat = new_chat(srv)
+    engine.script(say("It is 2.7% [b20]."))
+    ask_saved(srv, chat, "Error?", parent=None)
+    before = ok(srv, "GET", f"/api/chats/{chat['id']}")["messages"][-1]["meta"]["citations"]
+    assert "stale" not in before
+    path = app.lib().blocks_path(PAPER_ID)
+    doc = json.loads(path.read_text())
+    for b in doc["blocks"]:
+        b["page"] += 7   # the same ids now name other places
+    path.write_text(json.dumps(doc))
+    got = ok(srv, "GET", f"/api/chats/{chat['id']}")["messages"][-1]["meta"]["citations"]
+    assert got["stale"] is True and got["items"] == before["items"]
+    text = req(srv, "GET", f"/api/chats/{chat['id']}/export.md")[1]
+    assert f"(p. {before['items'][0]['page']})" in text
