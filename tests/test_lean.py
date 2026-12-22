@@ -3,6 +3,7 @@ search that runs on every question, the four tools, and the choice between the w
 engine, synthetic paper; no real model."""
 import json
 import re
+import time
 
 import pytest
 
@@ -324,3 +325,25 @@ def test_get_table_takes_the_block_ids_of_the_overview(leanapp):
     assert isinstance(figure, leanapp.Rejected) and figure == "b3 is Figure 1; use view_figure."
     assert "pots = 4" not in figure
     assert "pots = 9" in ran("b7") and "pots = 4" not in ran("Table [b7]")
+
+
+def test_a_slow_picture_is_tried_once_a_turn_and_is_not_remembered_against_the_figure(leanapp, engine, monkeypatch, tmp_path):
+    root = leanapp.CFG["data_dir"] / "library"
+    base = {"zone": "body", "section": "s1", "page": 1}
+    make_package(root, "kiln", {"title": "Kiln log", "pages": [{"page": 1, "width": 595, "height": 842}],
+        "sections": [{"id": "s1", "title": "1 Firing", "level": 1, "page": 1, "parent": None}],
+        "blocks": [{**base, "id": f"b{i}", "type": "figure", "label": f"Figure {i}", "text": "",
+                    "bbox": [60, 40 * i, 500, 40 * i + 35]} for i in range(1, 9)]}, pdf=make_doc_pdf(1))
+    started = tmp_path / "started"
+    slow = tmp_path / "slow.py"   # stands in for the child that renders: it notes that it began and never ends
+    slow.write_text(f"import time\nopen({str(started)!r}, 'a').write('x')\ntime.sleep(60)\n")
+    monkeypatch.setattr(regionpic, "__file__", str(slow))
+    monkeypatch.setattr(leanapp, "FIGURE_RUN", 0.5)
+    monkeypatch.setattr(leanapp.MODELS, "loaded_has_vision", lambda: True)
+    engine.script(*[call("view_figure", figure=str(i)) for i in range(1, 9)], say("Done."))
+    began = time.monotonic()
+    events = run_turn(leanapp, {"paper": "kiln", "messages": [{"role": "user", "content": "Show me every figure."}]})
+    tools = ev(events, "tool_call")
+    assert len(tools) == 8 and time.monotonic() - began < 6 and started.read_text() == "x"
+    assert all("Figure" in t["result"] and "cannot see its picture" in t["result"] for t in tools)
+    assert not regionpic.Pictures._failed   # 0.5 s is this turn's patience, not a fault of the figure

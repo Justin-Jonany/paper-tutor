@@ -374,6 +374,7 @@ def test_a_follow_up_with_a_model_without_vision_replays_the_text_only(rsrv, eng
 
 def test_a_turn_dropped_from_the_history_takes_its_picture_with_it(rsrv, engine):
     rsrv.vision(True)
+    rsrv.app.CFG["context"] = "whole"   # this window is too small for "auto" to keep the whole paper
     chat, _ = ask_region(rsrv)
     fixed_tokens = rsrv.app.build_fixed(PID)[3]
     # a window so small that the history has no room beside the fixed prompt and the room kept for one tool result
@@ -384,6 +385,7 @@ def test_a_turn_dropped_from_the_history_takes_its_picture_with_it(rsrv, engine)
 
 def test_the_pictures_count_in_the_budget_and_a_question_they_do_not_fit_is_refused_plainly(rsrv, engine):
     rsrv.vision(True)
+    rsrv.app.CFG["context"] = "whole"   # this window is too small for "auto" to keep the whole paper
     pic = regionpic.image_tokens(regionpic.render_in_child(rsrv.dir / "library" / PID / "paper.pdf", 1, BOX))
     text = chats.prompt_text("q", [{"type": "region", "page": 1, "box": BOX, "text": f"[b900] {TEXT_UNDER}"}], {0: 1})
     room = rsrv.app.count_tokens(text) + 8 + pic // 2   # the text fits; the text with its picture does not

@@ -1130,17 +1130,27 @@ def lean_passages(pid, queries, k, limit, intro=""):
     return lean.render(found, limit, count_tokens, cut_to_tokens, intro)
 
 
+# A figure's picture is made under the question lock, where Stop is not heard: short limits, and after one that was
+# too slow no other is tried for the rest of the turn.
+FIGURE_RUN, FIGURE_WAIT = 8, 2   # seconds for the child, and for a free slot
+slow_pictures = threading.Event()
+
+
 def figure_picture(pid, data, f):
     """The picture of a figure for a model that reads pictures, made as a region's picture is (regionpic.py), or
     None. It is made while the question lock is held: the model asks for it in the middle of its answer."""
-    if not f["box"] or not MODELS.loaded_has_vision():
+    if not f["box"] or not MODELS.loaded_has_vision() or slow_pictures.is_set():
         return None
     pages = data.get("pages")
     try:
         box = regionpic.check_region(pages if isinstance(pages, list) else [], f["page"], [float(v) for v in f["box"]])
     except (chats.ChatsError, TypeError, ValueError):
         return None
-    return regionpic.Pictures(lib().pdf_path(pid)).get(f["page"], box)
+    pictures = regionpic.Pictures(lib().pdf_path(pid), FIGURE_RUN, FIGURE_WAIT)
+    png = pictures.get(f["page"], box)
+    if png is None and pictures.why_not(f["page"], box) in (regionpic.TOO_SLOW, regionpic.TOO_BUSY):
+        slow_pictures.set()
+    return png
 
 
 def lean_get_table(args, pid):
@@ -1746,6 +1756,7 @@ def chat_turn(payload, emit, attachments=None, pictures=None, sources=None):
         raise EngineError("last message must be from the user")
 
     ctx = window()
+    slow_pictures.clear()
     fixed_text, items, dropped, fixed_tokens, mode, notes_by = fixed_prompt(key)
     lean_mode = mode == "lean"
     max_calls = lean.MAX_TOOL_CALLS if lean_mode else CFG["max_tool_calls"]
