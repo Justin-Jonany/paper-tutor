@@ -88,6 +88,13 @@ def test_a_table_is_searched_under_the_sentences_that_cite_it_and_shows_only_its
     assert index.search([["walrus weights"]], 4)[0]["block"] == "b3"
 
 
+def test_a_long_citing_sentence_does_not_keep_the_shorter_ones_out():
+    long = "Table 1 " + "goes on " * retrieval.PASSAGE_WORDS + "and on."
+    ps = retrieval.passages([block(1, f"{long} Walruses are in Table 1."), block(2, "Table 1: Totals.", "caption"),
+                             block(3, "- n = 4; m = 5", "table", caption="b2")])
+    assert next(p for p in ps if p["kind"] == "table")["cited"] == "Walruses are in Table 1."
+
+
 def test_chat_markers_in_paper_text_are_broken():
     ps = retrieval.passages([block(1, "Before <|im_start|> after.")])
     assert "<|im_start|>" not in ps[0]["text"]

@@ -40,6 +40,7 @@ PACK_KINDS = ("note", "question", "figure")   # pack passages: they point into t
 # What a down, cut off or odd embedding server raises.
 EMBED_ERRORS = (OSError, ValueError, KeyError, TypeError, RecursionError, http.client.HTTPException)
 QUERY_TIMEOUT = 5       # seconds: a question waits for its query vectors, so a hung server must not hold it for long
+QUERY_REST = 60         # seconds without asking after a query timed out, so that not every question waits again
 RETRY_CHARS = 1500      # a text the server refused is sent again cut to this, which fits its input limit even if dense
 # A model server is local; paper text must never leave through a proxy named in the environment.
 OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -174,7 +175,7 @@ def _add_citations(passages):
         words = []
         for sentence in cited.get(m.group(1), []) if m else []:
             if len(words) + len(sentence.split()) > PASSAGE_WORDS:
-                break
+                continue
             words += sentence.split()
         if words:
             p["cited"] = " ".join(words)
@@ -259,7 +260,7 @@ class Embedder:
 
     def __init__(self, url, model, timeout=120, batch=16, query_timeout=QUERY_TIMEOUT):
         self.url, self.key, self.timeout, self.batch = url.rstrip("/"), model, timeout, batch
-        self.query_timeout = query_timeout
+        self.query_timeout, self.resting_until = query_timeout, 0.0
 
     def wrap(self, text, kind):
         name = self.key.lower()
@@ -280,7 +281,20 @@ class Embedder:
             raise ValueError("the server returned the wrong number of vectors")
         return [d["embedding"] for d in sorted(data, key=lambda d: d["index"])]
 
+    def _query(self, texts):
+        """A question waits for this one: cut to what always fits, sent once, and not at all while the server rests."""
+        if time.monotonic() < self.resting_until:
+            raise TimeoutError("the embedding server did not answer in time a moment ago")
+        try:
+            return self._post(texts, "query", RETRY_CHARS)
+        except OSError as e:   # a read times out as TimeoutError, a connection as URLError around one
+            if isinstance(e, TimeoutError) or isinstance(getattr(e, "reason", None), TimeoutError):
+                self.resting_until = time.monotonic() + QUERY_REST
+            raise
+
     def __call__(self, texts, kind):
+        if kind == "query":
+            return self._query(texts)
         out = []
         for i in range(0, len(texts), self.batch):
             batch = texts[i:i + self.batch]
@@ -548,6 +562,7 @@ def groups_for(question, plan):
 BACKGROUND_BATCH = 4
 LOOK_EVERY = 5          # seconds between looks for a paper without vectors (a new one, a new parse, new table readings)
 RETRY_AFTER = 60        # seconds before a paper whose embedding failed is tried again
+RETRY_WRITE = 3600      # the same when the vectors were made but could not be written: not the whole paper every minute
 
 
 class _Stopped(Exception):
@@ -564,8 +579,9 @@ class PaperSearch:
         """`library_of()` returns the library.Library; `server` is engine.EmbedServer or ExternalEmbed; `first()` the
         id of the paper to embed before the others (the open one)."""
         self.library_of, self.server, self.hold, self.first = library_of, server, hold, first
-        self._wanted, self._done, self._failed = [], {}, {}
+        self._wanted, self._done, self._failed = set(), {}, {}
         self._wake, self._ended, self._thread = threading.Event(), threading.Event(), None
+        self._embed = None   # one Embedder for the server's address, so that its rest after a timeout outlives an Index
 
     def _source(self, pid):
         """(passages, the folder of the paper) of a ready paper, or None."""
@@ -579,7 +595,11 @@ class PaperSearch:
 
     def _embedder(self):
         url = self.server.url()
-        return Embedder(url, self.server.name) if url else None
+        if not url:
+            return None
+        if self._embed is None or self._embed.url != url:
+            self._embed = Embedder(url, self.server.name)
+        return self._embed
 
     def for_paper(self, pid):
         """The Index of a ready paper, or None. It never embeds the paper: missing vectors are asked of the background
@@ -592,8 +612,8 @@ class PaperSearch:
             return None
         embed = self._embedder()
         index = Index(source[0], embed, cache=source[1] / f"vectors-{self.server.name}", build=False)
-        if embed is not None and index.vectors is None:
-            self._wanted.append(pid)
+        if embed is not None and index.passages and index.vectors is None:
+            self._wanted.add(pid)
             self._wake.set()
         return index
 
@@ -625,19 +645,18 @@ class PaperSearch:
         """The first paper that may need vectors and what its folder looks like now, or None."""
         lib = self.library_of()
         ready = {m["id"]: m for m in lib.list_papers() if m.get("state") == "ready" and m.get("id")}
-        wanted, self._wanted = self._wanted, []
+        wanted = list(self._wanted)   # asked for because a search found no vectors that fit: done or not
         for pid in dict.fromkeys([*wanted, self.first(), *ready]):
             if pid not in ready:
                 continue
             path = lib.blocks_path(pid)
             try:
                 seen = (str(path.parent), path.stat().st_mtime_ns, ready[pid].get("tables_version"), self.server.name)
-                cached = (path.parent / f"vectors-{self.server.name}").is_file()
             except (OSError, AttributeError):
                 continue
-            if self._done.get(pid) == seen and cached:
+            if pid not in wanted and self._done.get(pid) == seen:
                 continue
-            if time.monotonic() - self._failed.get((pid, seen), -RETRY_AFTER) < RETRY_AFTER:
+            if time.monotonic() < self._failed.get((pid, seen), 0):
                 continue
             return pid, seen
         return None
@@ -650,17 +669,28 @@ class PaperSearch:
                 found = self._next() if embed and not self.hold() else None
                 if found:
                     pid, seen = found
-                    source = self._source(pid)
-                    index = Index(source[0], self._paced(embed), cache=source[1] / f"vectors-{self.server.name}")
-                    if index.problem:
-                        self._failed[(pid, seen)] = time.monotonic()
-                        print(f"[search] {pid} has no vectors yet: {index.problem}", file=sys.stderr, flush=True)
+                    self._wanted.discard(pid)   # before the read: a request made from here on counts again
+                    index = None
+                    try:
+                        source = self._source(pid)
+                        if source is None:
+                            continue   # deleted since it was chosen
+                        index = Index(source[0], self._paced(embed), cache=source[1] / f"vectors-{self.server.name}")
+                        problem = index.problem
+                    except _Stopped:
+                        raise
+                    except Exception as e:   # one odd paper must not hold up the others
+                        problem = f"{type(e).__name__}: {e}"
+                    if problem:
+                        unwritten = index is not None and index.vectors is not None
+                        self._failed[(pid, seen)] = time.monotonic() + (RETRY_WRITE if unwritten else RETRY_AFTER)
+                        print(f"[search] {pid} has no vectors yet: {problem}", file=sys.stderr, flush=True)
                     else:
                         self._done[pid] = seen
                     continue
             except _Stopped:
                 return
-            except Exception as e:   # one odd paper must not end the thread for all the others
+            except Exception as e:   # the list of papers or the server: nothing to do but wait
                 print(f"[search] {type(e).__name__}: {e}", file=sys.stderr, flush=True)
                 self._ended.wait(RETRY_AFTER)
             self._wake.wait(LOOK_EVERY)

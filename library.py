@@ -367,7 +367,13 @@ class Library:
                 raise LibraryError("unknown paper", 404)
             if meta and meta.get("state") == "parsing" and not self._left_over(pid):
                 raise LibraryError("this paper is being parsed; remove it when that has finished", 409)
-            shutil.rmtree(pkg)
+            # Moved out first: a file written into the folder meanwhile (search's vectors) would leave it half removed.
+            # What cannot be deleted now is in .reparse, which the next start empties.
+            gone = self.root / REPARSE / f"{pid}.deleted"
+            gone.parent.mkdir(exist_ok=True)
+            shutil.rmtree(gone, ignore_errors=True)
+            os.replace(pkg, gone)
+            shutil.rmtree(gone, ignore_errors=True)
             self._cache.pop(pid, None)
 
     def _left_over(self, pid):

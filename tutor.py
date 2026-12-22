@@ -2335,6 +2335,8 @@ def main():
                     f"{engine.EMBED_FILE} is in the models folder")
     ap.add_argument("--embed-url", default=None, help="with --engine only: URL of an embedding server that is already "
                     "running, for search by meaning (off without it)")
+    ap.add_argument("--embed-model", default=None, metavar="NAME", help="with --embed-url: the file name of the model "
+                    "that server runs; it decides how queries are worded and names the vector cache")
     ap.add_argument("--engine-cache-mib", default=None, metavar="N",
                     help="the llama-server's own prompt cache limit in MiB, passed as its --cache-ram: N sets a limit, "
                          "'default' passes nothing so llama-server's default applies (8192 MiB); omitted: 0, which turns it "
@@ -2362,6 +2364,8 @@ def main():
     a = ap.parse_args()
     if a.embed_url and not a.engine:
         ap.error("--embed-url goes with --engine: without it the app starts its own embedding server")
+    if bool(a.embed_url) != bool(a.embed_model):
+        ap.error("--embed-url and --embed-model go together: the server's address and the model it runs")
     if a.engine and a.model:
         ap.error("--model cannot be used with --engine: an engine that is already running is used as it is, so no "
                  "model would be loaded. Drop one of the two.")
@@ -2382,7 +2386,8 @@ def main():
     if a.meaning_search == "off":
         EMBED = engine.ExternalEmbed(why="turned off (--meaning-search off)")
     elif a.engine:
-        EMBED = engine.ExternalEmbed(a.embed_url, why="--engine was given without --embed-url")
+        EMBED = engine.ExternalEmbed(a.embed_url, name=a.embed_model or engine.EMBED_FILE,
+                                     why="--engine was given without --embed-url")
     else:
         EMBED = engine.EmbedServer(Path(a.models_dir) / engine.EMBED_FILE, Path(a.log_dir))
     SEARCH = make_search(EMBED)
@@ -2398,6 +2403,8 @@ def main():
     # an interrupt it takes the same way out as Ctrl-C, through the `finally` below. Installed before the library's
     # worker starts: a parse child can exist from that moment, and a stop in the gap would orphan it.
     signal.signal(signal.SIGTERM, signal.default_int_handler)
+    if signal.getsignal(signal.SIGHUP) is not signal.SIG_IGN:   # a closed terminal stops it too; not under nohup
+        signal.signal(signal.SIGHUP, signal.default_int_handler)
     srv = None
     try:
         lib().reparsed = paper_reparsed
@@ -2430,6 +2437,8 @@ def main():
     except KeyboardInterrupt:
         print("\nstopped", flush=True)
     finally:
+        for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):   # a second signal must not cut the clean-up short
+            signal.signal(sig, signal.SIG_IGN)
         if srv is not None:
             srv.server_close()
         if WARM is not None:

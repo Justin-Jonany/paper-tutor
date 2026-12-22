@@ -47,7 +47,7 @@ if mode == "deaf":
     signal.signal(signal.SIGTERM, lambda *_: (ctl / f"{model}.term").write_text(""))
 
 e = FakeEngine()
-e.port, e.model = port, model
+e.port, e.model, e.model_path = port, model, args[args.index("-m") + 1]
 if "--slot-save-path" in args:
     e.slot_dir = args[args.index("--slot-save-path") + 1]
     e.slot_log = str(ctl / f"{model}.slots.log")

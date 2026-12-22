@@ -6,6 +6,8 @@ import signal
 import subprocess
 import sys
 import time
+import urllib.error
+from pathlib import Path
 
 import pytest
 
@@ -200,11 +202,169 @@ def test_the_app_without_search_by_meaning_starts_no_second_server(app_proc, rig
 def test_with_an_engine_the_embedding_server_is_the_one_given_or_none(start_tutor, fake):
     plain = start_tutor()
     assert search_of(plain)["meaning"] == "off"
-    given = start_tutor("--embed-url", fake.url)
+    given = start_tutor("--embed-url", fake.url, "--embed-model", "other-model.gguf")
     assert search_of(given) == {"meaning": "on", "why": ""}
 
 
-def test_embed_url_needs_engine():
-    r = subprocess.run([sys.executable, str(ROOT / "tutor.py"), "--embed-url", "http://127.0.0.1:1"],
-                       capture_output=True, text=True, timeout=30)
-    assert r.returncode == 2 and "--engine" in r.stderr
+@pytest.mark.parametrize("args, why", [
+    (("--embed-url", "http://127.0.0.1:1", "--embed-model", "m.gguf"), "--engine"),
+    (("--engine", "http://127.0.0.1:1", "--embed-url", "http://127.0.0.1:1"), "--embed-model"),
+    (("--engine", "http://127.0.0.1:1", "--embed-model", "m.gguf"), "--embed-url")])
+def test_embed_url_needs_an_engine_and_the_name_of_its_model(args, why):
+    r = subprocess.run([sys.executable, str(ROOT / "tutor.py"), *args], capture_output=True, text=True, timeout=30)
+    assert r.returncode == 2 and why in r.stderr
+
+
+# ---- the background thread and what goes wrong --------------------------------------
+OTHER = "zz-other"
+
+
+def add_paper(lib, pid=OTHER, data=None):
+    make_package(lib.root, pid, data or json.loads((FIX / "synth" / "blocks.json").read_text()))
+    return lib.root / pid / VECTORS
+
+
+def texts(data):
+    return [b for b in data["blocks"] if b.get("type") == "paragraph" and b.get("zone") == "body"]
+
+
+def embeddings(fake):
+    return [r["body"]["input"] for r in fake.requests if r["path"] == "/v1/embeddings"]
+
+
+def test_a_paper_with_no_searchable_text_does_not_keep_the_thread_busy(lib, search, fake, monkeypatch):
+    empty = json.loads((FIX / "synth" / "blocks.json").read_text())
+    empty["blocks"] = []
+    add_paper(lib, "aa-empty", empty)
+    s = search(engine.ExternalEmbed(fake.url), first=lambda: "aa-empty")
+    looks, real = [], s._next
+    monkeypatch.setattr(s, "_next", lambda: looks.append(1) or real())
+    assert not s.for_paper("aa-empty").passages
+    s.start()
+    assert wait_for((lib.root / PAPER_ID / VECTORS).is_file)
+    time.sleep(0.5)
+    assert len(looks) < 10
+
+
+@pytest.mark.parametrize("how", ["damaged", "deleted"])
+def test_one_paper_that_cannot_be_embedded_does_not_hold_up_the_others(lib, search, fake, monkeypatch, how):
+    cache = add_paper(lib)
+    if how == "damaged":
+        path = lib.root / PAPER_ID / "blocks.json"
+        data = json.loads(path.read_text())
+        data["blocks"].insert(0, "not a block")
+        path.write_text(json.dumps(data))
+    s = search(engine.ExternalEmbed(fake.url), first=lambda: PAPER_ID)
+    if how == "deleted":
+        real = s._source
+        monkeypatch.setattr(s, "_source", lambda pid: None if pid == PAPER_ID else real(pid))
+        real_next = s._next
+        chosen = []   # the deleted paper is chosen once, then gone from the list
+        monkeypatch.setattr(s, "_next", lambda: real_next() if not chosen.append(1) and len(chosen) == 1
+                            else (OTHER, "seen") if not cache.is_file() else None)
+    s.start()
+    assert wait_for(cache.is_file, 5)
+
+
+def test_vectors_that_no_longer_fit_are_made_again_when_asked_for(lib, search, fake, monkeypatch):
+    monkeypatch.setattr(retrieval, "LOOK_EVERY", 0.05)
+    s = search(engine.ExternalEmbed(fake.url))
+    s.start()
+    cache = lib.root / PAPER_ID / VECTORS
+    assert wait_for(cache.is_file)
+    whole = cache.read_bytes()
+    cache.write_bytes(whole[:len(whole) // 2])
+    assert s.for_paper(PAPER_ID).vectors is None
+    assert wait_for(lambda: cache.read_bytes() == whole, 5)
+
+
+def test_vectors_that_cannot_be_written_are_not_made_again_every_minute(lib, search, fake, monkeypatch):
+    monkeypatch.setattr(retrieval, "LOOK_EVERY", 0.05)
+    monkeypatch.setattr(retrieval, "RETRY_AFTER", 0.1)
+    (lib.root / PAPER_ID / (VECTORS + ".tmp")).mkdir()   # in the way of the write
+    s = search(engine.ExternalEmbed(fake.url))
+    s.start()
+    assert wait_for(lambda: embeddings(fake))
+    time.sleep(0.3)
+    made = len(embeddings(fake))
+    time.sleep(0.6)
+    assert len(embeddings(fake)) == made
+
+
+def test_a_query_is_cut_at_once_sent_once_and_rests_after_a_timeout(fake):
+    embed = retrieval.Embedder(fake.url, "m", query_timeout=0.2)
+    embed(["x " * 4000], "query")
+    assert [len(t) for t in embeddings(fake)[0]] == [retrieval.RETRY_CHARS]
+    fake.embed_delay = 1
+    with pytest.raises(OSError):
+        embed(["a"], "query")
+    asked, t = len(embeddings(fake)), time.monotonic()
+    with pytest.raises(OSError):
+        embed(["a"], "query")
+    assert time.monotonic() - t < 0.1 and len(embeddings(fake)) == asked
+    embed.resting_until = 0   # the rest is over
+    fake.embed_delay = 0
+    assert embed(["a"], "query")
+
+
+def test_the_rest_holds_for_the_next_question_too(search, fake):
+    s = search(engine.ExternalEmbed(fake.url))
+    assert s.for_paper(PAPER_ID).embed is s.for_paper(PAPER_ID).embed
+
+
+def test_a_refused_query_is_not_sent_again(fake, monkeypatch):
+    sent = []
+
+    def refuse(self, texts, kind, cut):
+        sent.append(cut)
+        raise urllib.error.HTTPError(fake.url, 400, "too long", {}, None)
+    monkeypatch.setattr(retrieval.Embedder, "_post", refuse)
+    with pytest.raises(OSError):
+        retrieval.Embedder(fake.url, "m")(["a", "b"], "query")
+    assert sent == [retrieval.RETRY_CHARS]
+
+
+def test_a_paper_is_removed_whole_while_its_folder_is_being_written_to(lib, monkeypatch):
+    pkg, real = lib.root / PAPER_ID, library.shutil.rmtree
+
+    def rmtree(path, *a, **kw):
+        if Path(path) == pkg:   # emptying the folder writers still know: a write lands before it can be removed
+            raise OSError("Directory not empty")
+        return real(path, *a, **kw)
+    monkeypatch.setattr(library.shutil, "rmtree", rmtree)
+    lib.remove(PAPER_ID)
+    assert not pkg.exists() and lib.get(PAPER_ID) is None and not list((lib.root / library.REPARSE).iterdir())
+
+
+def test_another_program_on_the_port_is_not_taken_for_the_server(rig, server, fake, monkeypatch):
+    ports = [fake.port]
+    real = engine.free_port
+    monkeypatch.setattr(engine, "free_port", lambda host="127.0.0.1": ports.pop() if ports else real(host))
+    s = server()
+    s.start()
+    on(s)
+    assert s.url() != fake.url
+
+
+@pytest.mark.parametrize("second", [signal.SIGTERM, signal.SIGINT, signal.SIGHUP])
+def test_a_second_signal_does_not_cut_the_clean_up_short(app_proc, rig, second):
+    tiny_gguf(rig.models / EMBED)
+    rig.mode(F9, "deaf")   # the chat model's program is slow to stop
+    t, _ = app_proc()
+    assert wait_for(lambda: search_of(t)["meaning"] == "on" and models_of(t)["loaded"] == "9b")
+    chat, embed = rig.pid(F9), rig.pid(EMBED)
+    t.proc.terminate()
+    assert wait_for(lambda: (rig.ctl / f"{F9}.term").exists())
+    t.proc.send_signal(second)
+    t.proc.wait(timeout=40)
+    assert wait_for(lambda: not alive(chat) and not alive(embed), 5)
+
+
+def test_a_closed_terminal_stops_both_servers(app_proc, rig):
+    tiny_gguf(rig.models / EMBED)
+    t, _ = app_proc()
+    assert wait_for(lambda: search_of(t)["meaning"] == "on" and models_of(t)["loaded"] == "9b")
+    chat, embed = rig.pid(F9), rig.pid(EMBED)
+    t.proc.send_signal(signal.SIGHUP)
+    t.proc.wait(timeout=40)
+    assert wait_for(lambda: not alive(chat) and not alive(embed), 5)

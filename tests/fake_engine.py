@@ -150,6 +150,7 @@ class FakeEngine:
             self.table_log, self.table_log_file = [], None
             self.chat_log_file = None                     # a file that gets one JSON line per question
             self.embed_delay = 0
+            self.model_path = None                        # what /props says the model file is (llama-server does)
 
     def script(self, *turns):
         with self._lock:
@@ -247,7 +248,8 @@ class _Handler(BaseHTTPRequestHandler):
             return self._json(e.health_status, {"status": "ok" if e.health_status == 200 else "loading model"})
         if self.path == "/props":
             return self._json(200, {"default_generation_settings": {"n_ctx": e.n_ctx},
-                                    **({"build_info": e.build_info} if e.build_info else {})})
+                                    **({"build_info": e.build_info} if e.build_info else {}),
+                                    **({"model_path": e.model_path} if e.model_path else {})})
         if self.path == "/v1/models":
             if e.models_delays:
                 time.sleep(e.models_delays.pop(0))

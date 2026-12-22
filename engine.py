@@ -175,6 +175,20 @@ def healthy(host, port):
         c.close()
 
 
+def props(host, port):
+    """What the server at this address says of itself (/props), or {} when it does not."""
+    c = http.client.HTTPConnection(host, port, timeout=5)
+    try:
+        c.request("GET", "/props")
+        r = c.getresponse()
+        said = json.loads(r.read()) if r.status == 200 else None
+    except (OSError, http.client.HTTPException, ValueError):
+        return {}
+    finally:
+        c.close()
+    return said if isinstance(said, dict) else {}
+
+
 def log_tail(path, n=15):
     try:
         with open(path, "rb") as f:
@@ -556,15 +570,7 @@ class ModelManager:
     def _build(self):
         """The build string llama-server reports in /props, or None when it does not say (it is then left out of
         what a saved state depends on)."""
-        c = http.client.HTTPConnection(self.host, self.port, timeout=5)
-        try:
-            c.request("GET", "/props")
-            r = c.getresponse()
-            build = json.loads(r.read()).get("build_info") if r.status == 200 else None
-        except (OSError, http.client.HTTPException, ValueError, AttributeError):
-            return None
-        finally:
-            c.close()
+        build = props(self.host, self.port).get("build_info")
         return build if isinstance(build, str) and build else None
 
     def _stop_child(self):
@@ -649,32 +655,48 @@ class EmbedServer:
         exe = shutil.which(self.binary)
         if not exe:
             return self._off(f"{self.binary} was not found on PATH")
+        # Twice: another program can take the free port between finding it and the server listening on it.
+        why, again = self._launch(exe)
+        if again and not self._closing:
+            self._end()
+            why, again = self._launch(exe)
+        if why:
+            self._off(why)
+            self._end()
+
+    def _launch(self, exe):
+        """Start the program on a free port and wait for it. (None, False) when it is on or the app is stopping, else
+        why not and whether another port could help."""
         try:
             self.log_path.parent.mkdir(parents=True, exist_ok=True)
             port = free_port(self.host)
             with open(self.log_path, "wb") as log, self._lock:   # as for the chat model: a stop sees every child
                 if self._closing:
-                    return
+                    return None, False
                 child = subprocess.Popen(
                     [exe, "-m", str(self.path), "--host", self.host, "--port", str(port), *EMBED_FLAGS],
                     stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
                 self._child, self._port = child, port
         except OSError as e:
-            return self._off(f"{self.binary} could not be started: {e}")
+            return f"{self.binary} could not be started: {e}", False
         deadline = time.monotonic() + self.health_timeout
         while not self._closing:
             code = child.poll()
             if code is not None:
-                return self._off(f"its program stopped with exit code {code} before it was ready (log {self.log_path})")
+                return f"its program stopped with exit code {code} before it was ready (log {self.log_path})", True
             if healthy(self.host, port):
+                # Paper text goes to this address: it must be our model that answers, not whatever got the port first.
+                said = props(self.host, port).get("model_path")
+                if not isinstance(said, str) or os.path.realpath(said) != os.path.realpath(self.path):
+                    return f"another program answers on the port it was given (log {self.log_path})", True
                 with self._lock:
                     if not self._closing:
                         self._state = "on"
-                return
+                return None, False
             if time.monotonic() > deadline:
-                self._off(f"not ready after {self.health_timeout:g} s (log {self.log_path})")
-                return self._end()
+                return f"not ready after {self.health_timeout:g} s (log {self.log_path})", False
             time.sleep(self.poll)
+        return None, False
 
     def status(self):
         with self._lock:
@@ -711,7 +733,7 @@ class EmbedServer:
             self._state, self._why = "off", "the app is stopping"
         self._end()
         if self._thread is not None:
-            self._thread.join(self.stop_timeout)
+            self._thread.join(self.stop_timeout + 5)   # it may be the one ending a child
 
 
 class ExternalEmbed:
