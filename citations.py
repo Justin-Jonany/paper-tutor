@@ -73,8 +73,11 @@ def tagged(block_id, text):
     return f"[{block_id}]" + ("\n" if text.startswith("- ") else " ") + text
 
 
-# Said again after the paper: a small model loses a rule that sits before tens of thousands of tokens.
-REMINDER = ('=== HOW TO ANSWER ===\nEnd every sentence about the paper with the id of its block, such as [b12]; '
+# Said again after the paper: a small model loses a rule that sits before tens of thousands of tokens. The line on
+# tables is there because a citation asked for in one breath with the value made it take the cell next to the right one.
+REMINDER = ('=== HOW TO ANSWER ===\n'
+            'For a value from a table, first name its row and its column as the table writes them, then give the value.\n'
+            'End every sentence about the paper with the id of its block, such as [b12]; '
             'for a number or a specific fact, [b12 "short exact quote"].')
 _OPENING_TAG = re.compile(r"\[(b\d+)\]")
 
