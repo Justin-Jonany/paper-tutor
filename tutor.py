@@ -1637,8 +1637,6 @@ def chat_turn(payload, emit, attachments=None, pictures=None, sources=None):
     n_calls, answer, usage, finish = 0, "", {}, None
     made = set()   # (tool, arguments) of the calls run in this turn whose result the model was shown
     blocked = 0    # rounds in which the model asked for tools after the limit
-    searched = False   # a search tool call ran in this turn
-    forced = False
     prompt_total = completion_total = engine_calls = 0
     gen_seconds, cap_hit = 0.0, False
     first_cache_n = None
@@ -1664,11 +1662,6 @@ def chat_turn(payload, emit, attachments=None, pictures=None, sources=None):
                           + ("" if allow else " after the tool-call limit")
                           + ", so it is hidden. Ask again.]")
                 emit({"type": "replace", "text": answer})
-        # "The paper does not say" without having looked: search for the question and ask once more, within the
-        # same limits. The reader sees the second answer only.
-        if not calls and not forced and not searched and not found and allow and citations.opens_with_refusal(answer):
-            forced, answer = True, ""
-            calls = [{"id": "", "name": "search", "args": json.dumps({"query": query})}]
         if not calls:
             break
         if not allow:
@@ -1706,7 +1699,6 @@ def chat_turn(payload, emit, attachments=None, pictures=None, sources=None):
                     result, tok, cut = REPEATED, 0, False   # a rerun would give the same text again
                 else:
                     raw = run_tool(c["name"], args, key)
-                    searched = searched or c["name"] == "search"
                     if not isinstance(raw, Rejected):
                         ran_key = call_key(c["name"], args)
                     result, tok, cut = capped(raw)

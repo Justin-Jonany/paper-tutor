@@ -270,8 +270,7 @@ class _Computed:
 
 
 # ---- what an answer says about the paper --------------------------------------------
-# Words by which an answer says the paper does not have it. Deliberately narrow: it triggers one more search, and such
-# a sentence gets no citation.
+# Words by which an answer says the paper does not have it: such a sentence gets no citation.
 REFUSAL = re.compile(
     r"\bnot (?:(?:directly |explicitly )?(?:stated|reported|mentioned|specified|provided|given|covered|discussed|"
     r"addressed|described|included|found|available) )?(?:in|by) (?:the|this) paper\b"
@@ -288,15 +287,6 @@ _LACKS = re.compile(
 
 def refuses(text):
     return bool(REFUSAL.search(text))
-
-
-_YES_NO = re.compile(r"\W*(?:yes|no|not quite|correct|incorrect)\W*", re.I)
-
-
-def opens_with_refusal(answer):
-    """Whether the first sentence of an answer, a bare yes or no aside, says the paper does not have it."""
-    sentences = (s for line in answer.split("\n") for s in _SPLIT.split(line.strip()))
-    return refuses(next((s for s in sentences if s and not _YES_NO.fullmatch(s)), ""))
 
 
 # ---- choosing a passage --------------------------------------------------------

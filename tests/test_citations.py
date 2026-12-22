@@ -1,5 +1,5 @@
 """citations.py (the passage chosen for a sentence, the sentence or row to mark, the numbers no passage holds) and the
-turn: what `done` says, the forced search, what is stored and exported."""
+turn: what `done` says, what is stored and exported."""
 import hashlib
 import json
 import time
@@ -146,17 +146,6 @@ def test_a_block_id_the_model_writes_by_itself_is_only_text():
     assert r == {"items": [], "uncited": []}
 
 
-@pytest.mark.parametrize("answer,yes", [
-    ("The paper does not report a variance. It gives the mean.", True),
-    ("No. The paper does not report a variance.", True),
-    ("Yes.\nThe paper does not report it.", True),
-    ("It is small. The paper does not report a variance.", False),
-    ("The paper does not only test one reach, it tests nine.", False),
-    ("The paper reports 2.7%.", False)])
-def test_only_an_opening_refusal_is_searched_again(answer, yes):
-    assert citations.opens_with_refusal(answer) is yes
-
-
 # ---- the turn ---------------------------------------------------------------------
 def ask(text):
     return {"paper": PAPER_ID, "messages": [{"role": "user", "content": text}]}
@@ -177,33 +166,13 @@ def test_done_reports_a_citation_for_each_sentence_and_the_model_sees_no_ids(app
     assert done(events)["unverified"] == ["41"]
 
 
-def test_a_refusal_without_a_search_gets_one_and_a_second_try(app, engine):
-    engine.script(say("That is not in the paper."), say("Quadrat reaches a relative error of 2.7%."))
-    events = run_turn(app, ask("What is the relative error of Quadrat?"))
-    assert engine.chat_requests()[1]["body"]["messages"][-1]["role"] == "tool"
-    assert [e["name"] for e in events if e["type"] == "tool_call"] == ["search"]
-    assert any(e["type"] == "tool_break" for e in events)
-    assert done(events)["tool_calls"] == 1 and done(events)["citations"]["items"]
-    assert len(engine.chat_requests()) == 2
-
-
-def test_a_second_refusal_is_the_answer(app, engine):
-    engine.script(say("That is not in the paper."), say("Still not in the paper."))
-    run_turn(app, ask("What colour is the river?"))
-    assert len(engine.chat_requests()) == 2
-
-
-def test_a_refusal_after_the_models_own_search_is_not_asked_again(app, engine):
-    engine.script(call("search", query="river colour"), say("That is not in the paper."))
-    run_turn(app, ask("What colour is the river?"))
-    assert len(engine.chat_requests()) == 2
-
-
-def test_no_second_try_without_a_tool_call_left(app, engine):
-    app.CFG["max_tool_calls"] = 0
-    engine.script(say("That is not in the paper."))
-    run_turn(app, ask("What colour is the river?"))
+def test_a_refusal_without_a_search_is_sent_on_as_it_is(app, engine):
+    engine.script(say("The paper does not report the colour of the river."))
+    events = run_turn(app, ask("What colour is the river?"))
     assert len(engine.chat_requests()) == 1
+    assert not any(e["type"] in ("tool_call", "tool_break") for e in events)
+    assert "".join(e["text"] for e in events if e["type"] == "token") == "The paper does not report the colour of the river."
+    assert done(events)["tool_calls"] == 0
 
 
 def test_stored_with_the_answer_and_exported_as_pages(tutor_server, engine):
@@ -225,9 +194,9 @@ def test_stored_with_the_answer_and_exported_as_pages(tutor_server, engine):
 
 # ---- what the model is sent -------------------------------------------------------
 # Citations are added after the answer: everything the model is sent stays as it was before them. This is the digest of
-# every request of one turn (fixed prompt, searched passages, tool definitions and results, a quoted passage), taken
-# from the code without citations. A deliberate change of the prompt or of a tool's output updates it.
-SENT = "e6df251f0908624a"
+# every request of two turns (fixed prompt, searched passages, tool definitions and results, a quoted passage, and an
+# answer that says the paper does not have it), taken from the code without citations. A deliberate change of the prompt or of a tool's output updates it.
+SENT = "1fd69783ab4c9d51"
 
 
 def test_the_model_is_sent_nothing_for_citations(app, engine):
@@ -236,8 +205,10 @@ def test_the_model_is_sent_nothing_for_citations(app, engine):
                   call("search", query="results accuracy"), say("Done."))
     app.chat_turn(ask("What are the main results?"), lambda e: None,
                   [[{"type": "quote", "text": "some [b5] words", "page": 1, "block_id": "b2"}]])
+    engine.script(say("The paper does not report the colour of the river."))
+    app.chat_turn(ask("What colour is the river?"), lambda e: None)
     sent = [[r["body"]["messages"], r["body"].get("tools")] for r in engine.chat_requests()]
-    assert len(sent) == 4
+    assert len(sent) == 5
     assert hashlib.sha256(json.dumps(sent).encode()).hexdigest()[:16] == SENT
 
 
