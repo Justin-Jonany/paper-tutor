@@ -287,6 +287,12 @@ def test_client_disconnect_stops_the_engine_and_frees_the_server(tutor_server, e
     assert tokens(tutor_server.chat(ask("next"))[1]) == "fresh answer"   # busy lock released, no 409
 
 
+def test_a_question_uses_the_engines_slot_0(tutor_server, engine):
+    """The other slots are the table readings'; the paper stays in the chat's."""
+    tutor_server.chat(ask("a question"))
+    assert engine.chat_requests()[-1]["body"]["id_slot"] == 0
+
+
 def reply_by_question(body):
     last = body["messages"][-1]["content"]
     return Turn(text=("ALPHA " * 6 if "first tab" in last else "BETA " * 6), delay=0.05)

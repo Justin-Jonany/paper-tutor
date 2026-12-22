@@ -267,7 +267,8 @@ def make_table_queue(mode="auto", idle=tablequeue.IDLE):
     return tablequeue.TableQueue(
         library=lib(), store=store, gate=busy, engine_url=lambda: CFG["engine"], engine_state=table_engine_state,
         identity=lambda: MODELS.files_identity(READER) if MODELS.managed else "external",
-        forget=lambda: (c := paper_cache()) and c.forget(), idle=idle,
+        forget=lambda: (c := paper_cache()) and c.forget(), idle=idle, slots=lambda: MODELS.table_slots(),
+        room=lambda: MODELS.table_room(),
         hold_off=lambda: WARM is not None and WARM.blocking(), applied=lambda pid: WARM is not None and WARM.reread(pid),
         open_paper=lambda: OPEN_PAPER)
 
@@ -288,11 +289,17 @@ def discard_tables(pid):
 YIELD_TRIES = 21     # a refused lock is tried again this many times, 50 ms apart (about 1 s), while a table queue runs
 
 
-def yield_tables():
-    """Before a question, a switch or a delete takes the question lock: the table queue and the warm-up let go of it
-    (at once, the table or the paper being read is cut off and done again later)."""
+def yield_tables(all=False, paper=None):
+    """Before a question, a switch or a delete takes the question lock: the warm-up lets go of it and the table queue
+    cuts what it must (at once; what is cut off is done again later). A question leaves one table running beside it, a
+    switch (`all`) none, a delete none of that `paper`."""
     if TABLEQ is not None:
-        TABLEQ.yield_now()
+        if all:
+            TABLEQ.yield_all()
+        elif paper is not None:
+            TABLEQ.yield_all(paper)
+        else:
+            TABLEQ.yield_now()
     if WARM is not None:
         WARM.yield_now()
 
@@ -301,12 +308,12 @@ def background_runs():
     return TABLEQ is not None or WARM is not None
 
 
-def take_busy():
+def take_busy(paper):
     """Make the table queue and the warm-up let go, then take the question lock without waiting. Their workers may
     take the lock again in the instant after they let go (they check, take, and only then see the activity and let
     go), so with one running a refusal is tried again for about a second before it is believed."""
     for _ in range(YIELD_TRIES):
-        yield_tables()
+        yield_tables(paper=paper)
         if busy.acquire(blocking=False):
             return True
         if not background_runs():
@@ -393,6 +400,7 @@ def paper_cache_status():
 
 
 # ---- warm-up (warmup.py) ------------------------------------------------------
+CHAT_SLOT = 0        # the engine's slot that holds the paper: questions and warm-up (and papercache's save and restore)
 WARM = None          # the running warmup.WarmUp, or None with --warm-up off
 WARM_USER = "Ready?"   # the user turn of the warm-up request; its one-token answer is thrown away
 
@@ -413,7 +421,7 @@ def warm_paper(pid, stop, reading):
     fixed_text, _, _, fixed_tokens = build_fixed(pid)
     if stop():
         raise tablequeue.Aborted()
-    use = pc.before(fixed_text, fixed_tokens)
+    use = pc.before(fixed_text, fixed_tokens, paper=pid)
     if use.key is None:
         return False
     if use.held or use.info["restored"]:
@@ -422,7 +430,7 @@ def warm_paper(pid, stop, reading):
     # The tools go in too: the engine renders them before the system text, so without them its prompt would not begin
     # with the same tokens as a question's and nothing would be reused.
     body = {"messages": [{"role": "system", "content": fixed_text}, {"role": "user", "content": WARM_USER}],
-            "tools": TOOLS, "stream": True, "max_tokens": 1, "temperature": CFG["temperature"]}
+            "tools": TOOLS, "stream": True, "max_tokens": 1, "temperature": CFG["temperature"], "id_slot": CHAT_SLOT}
     try:
         tablequeue.post_chat(CFG["engine"], body, stop)
     except BaseException:
@@ -440,6 +448,18 @@ def make_warmup(idle=warmup.IDLE):
 def warm_info():
     """What GET and POST /api/warm say: fixed words only."""
     return {"enabled": WARM is not None, **(WARM.state() if WARM is not None else {"paper": None, "state": "none"})}
+
+
+def paper_reparsed(pid, moved):
+    """library.py swapped in a new parse: what points at block ids follows, and the open paper's text is read into
+    the model again."""
+    if moved:
+        try:
+            chat_store().remap_blocks(pid, moved)
+        except (chats.ChatsError, sqlite3.Error) as e:
+            print(f"[tutor] the block ids of {pid} could not be moved in the chats: {e}", file=sys.stderr, flush=True)
+    if WARM is not None:
+        WARM.reread(pid)
 
 
 # ---- fixed prompt -----------------------------------------------------------
@@ -1371,7 +1391,7 @@ def sampling_overrides(payload):
 def stream_completion(messages, tools, emit, overrides=None):
     """Run one engine call; stream text to the page. Returns (text, tool_calls, finish, usage)."""
     body = {"messages": messages, "stream": True, "temperature": CFG["temperature"],
-            "max_tokens": CFG["max_gen"], "stream_options": {"include_usage": True}}
+            "max_tokens": CFG["max_gen"], "stream_options": {"include_usage": True}, "id_slot": CHAT_SLOT}
     body.update(overrides or {})
     if tools:
         body["tools"] = TOOLS
@@ -1502,7 +1522,7 @@ def chat_turn(payload, emit, attachments=None, pictures=None):
     # Restore the saved state of this paper for this model, if the engine does not hold it. Under the question lock
     # (every caller holds it), so it never overlaps a generation.
     pc = paper_cache()
-    use = pc.before(fixed_text, fixed_tokens) if pc else papercache.off(paper_cache_status()["reason"])
+    use = pc.before(fixed_text, fixed_tokens, paper=key) if pc else papercache.off(paper_cache_status()["reason"])
     shown_now = list(range(start, len(msgs)))   # the messages the model is shown, the question last
     pics = picture_report(vision, [(pairs[i][1], plans[i]) for i in shown_now])
     emit({"type": "context", "paper": key, "items": items, "dropped": dropped, "paper_cache": dict(use.info),
@@ -1811,7 +1831,7 @@ class Handler(BaseHTTPRequestHandler):
         pid = urllib.parse.unquote(m[1])
         # The question lock is held from the check to the delete: an answer that began in between would otherwise be
         # refused inside delete_paper after the paper had already left the library, leaving its chats behind.
-        if not take_busy():
+        if not take_busy(pid):
             return self._send(409, {"error": "an answer is being written; wait for it to end or stop it first"})
         try:
             # A paper's chats and highlights go with it. Refused first if chats are down or one is being written,
@@ -1827,6 +1847,8 @@ class Handler(BaseHTTPRequestHandler):
                     raise
             n, h = chat_store().delete_paper(pid)
             discard_tables(pid)
+            if MODELS.managed:
+                papercache.delete_paper(MODELS.slot_dir, pid)
         except library.LibraryError as e:
             return self._send(e.status, {"error": str(e)})
         except (chats.ChatsError, sqlite3.Error) as e:
@@ -1880,7 +1902,7 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(mid, str) or not mid:
             return self._send(400, {"error": 'expected {"id": "<model id>"}'})
         for tries in range(YIELD_TRIES):   # as take_busy: the queue's worker may hold the lock for an instant
-            yield_tables()   # a table being read must not make the switch look like an answer in progress
+            yield_tables(all=True)   # a table being read must not make the switch look like an answer in progress
             try:
                 started = MODELS.select(mid)
                 break
@@ -2317,6 +2339,7 @@ def main():
     signal.signal(signal.SIGTERM, signal.default_int_handler)
     srv = None
     try:
+        lib().reparsed = paper_reparsed
         lib().start()
         try:
             chat_store()   # opened now so a file left by a crash is repaired before the first request
@@ -2325,6 +2348,8 @@ def main():
         TABLEQ = make_table_queue(a.table_reader, a.table_idle)
         if TABLEQ is not None:
             TABLEQ.start()
+            if MODELS.managed:
+                MODELS.before_stop = TABLEQ.yield_all
         if a.warm_up == "on":
             WARM = make_warmup(a.table_idle)
             WARM.start()

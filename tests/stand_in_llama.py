@@ -13,6 +13,7 @@ With `--slot-save-path DIR` it serves the slot save and restore calls, writing o
 holding "save" and/or "restore" makes those calls fail, and $STAND_IN_BUILD is the build it reports in /props.
 $STAND_IN_ANSWER_HOLD=N makes every answer stop after N words and wait (at most 60 s) until <model>.release exists,
 so a test decides when an answer ends instead of racing a clock.
+It has several slots (see fake_engine.py); a held table waits for <model>.table_release whichever slot it is on.
 A request with a picture is a table reading (see fake_engine.TableReply): <model>.table.json, read at each request, is
 {"text": ..., "finish": "stop"|"length", "status": 200, "hold": false}; with "hold" the answer waits for
 <model>.table_release (or for the client to go away); <model>.tables.log gets one line per request: start, done, cut
