@@ -26,6 +26,7 @@ SEARCH_TOKENS = 4000
 SEARCH_K = 8           # results of the search before the answer (retrieval was measured at 8)
 TOOL_K = 5             # results of the search tool
 HIT_TOKENS = 600       # the most one result takes
+EARLIER_WORDS = 60
 SHORT_FOLLOWUP = 12    # words: a message no longer than this is searched together with the question before it
 ABSTRACT_WORDS = 450
 SUMMARY_WORDS = 350
@@ -133,6 +134,13 @@ def floats(data):
     return out
 
 
+def _first(rows, n):
+    """The first `n` rows (all when None), and how many are left out."""
+    if n is None or n >= len(rows):
+        return rows
+    return [*rows[:n], f"... and {len(rows) - n} more; search finds them."]
+
+
 def _prose(text):
     """The first paragraph of a section's text that is a sentence of the paper, not a table, caption or list row."""
     for para in text.split("\n\n"):
@@ -161,7 +169,7 @@ def paper_prompt(paper, data, pack, count, room):
     described = {e.get("sid"): e.get("text") for e in _entries(pack, "sections") if isinstance(e.get("text"), str)}
     by = writer(pack)
 
-    def build(main, sub, deep, terms, caption):
+    def build(main, sub, deep, terms, caption, rows_kept=None, lines_kept=None):
         parts = [("title", f"Title: {paper['title']}")]
         if abstract:
             parts.append(("abstract", "## Abstract (the paper's own words)\n" + clip(abstract["text"], ABSTRACT_WORDS)))
@@ -186,11 +194,11 @@ def paper_prompt(paper, data, pack, count, room):
             where = f" (page {m['page']}{', appendix' if s['appendix'] else ''})" if m.get("page") else ""
             mark = f"[{s['sid']}] " if s.get("sid") else ""
             lines.append(f"{'  ' * (min(level, 3) - 1)}- {mark}{s['title']}{where}" + (f": {text}" if text else ""))
-        parts.append(("outline", "\n".join(lines)))
+        parts.append(("outline", "\n".join(_first(lines, None if lines_kept is None else lines_kept + 1))))
         rows = [f"- {f['label']} [{f['block']}], page {f['page']}: {clip(f['caption'], caption)}" for f in floats(data)]
         if rows:
             parts.append(("tables and figures", "## Tables and figures (the paper's captions; numbers for get_table "
-                                                "and view_figure)\n" + "\n".join(rows)))
+                                                "and view_figure)\n" + "\n".join(_first(rows, rows_kept))))
         known = [f"- {clip(e['term'], 12)}: {clip(e['meaning'], 30)}" for e in _entries(pack, "terms")
                  if isinstance(e.get("term"), str) and isinstance(e.get("meaning"), str)]
         if terms is not None:
@@ -204,6 +212,17 @@ def paper_prompt(paper, data, pack, count, room):
 
     for step in STEPS:
         text, parts = build(*step)
+        if count(text) <= room:
+            return text, parts
+    # Hundreds of sections or tables: the list of tables and figures loses its end first, then the outline.
+    n_rows, n_lines = len(floats(data)), sum(s is not abstract for s in secs)
+    for total, cut in ((n_rows, lambda n: build(*STEPS[-1], rows_kept=n)),
+                       (n_lines, lambda n: build(*STEPS[-1], rows_kept=0, lines_kept=n))):
+        low, high = 0, total
+        while low < high:   # the most that still fits
+            mid = (low + high + 1) // 2
+            low, high = (mid, high) if count(cut(mid)[0]) <= room else (low, mid - 1)
+        text, parts = cut(low)
         if count(text) <= room:
             break
     return text, parts
@@ -247,7 +266,8 @@ def queries(question, earlier):
     """What the search before an answer looks for: the reader's own words, and after a short follow-up also those of
     the question before, which is what it usually leans on."""
     if earlier and len(question.split()) <= SHORT_FOLLOWUP:
-        return [question, f"{earlier}\n{question}"]
+        # cut, so that a long earlier question cannot push the new one past what the embedding model reads
+        return [question, " ".join(earlier.split()[:EARLIER_WORDS]) + f"\n{question}"]
     return [question]
 
 

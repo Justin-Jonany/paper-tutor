@@ -2,6 +2,7 @@
 search that runs on every question, the four tools, and the choice between the whole paper and the overview. Fake
 engine, synthetic paper; no real model."""
 import json
+import re
 
 import pytest
 
@@ -10,7 +11,7 @@ import library
 import regionpic
 from conftest import FIX, PAPER_ID, ask, ev, make_doc_pdf, make_package, run_turn
 from fake_engine import call, image_parts, message_text, say
-from test_chats_api import of, srv  # noqa: F401  (srv is a fixture)
+from test_chats_api import ask_saved, new_chat, of, srv  # noqa: F401  (srv is a fixture)
 from test_models import api, make, rig  # noqa: F401  (fixtures)
 from test_paper_cache import ask_paper, load, pc, slot_calls
 from test_warmup import counting_post, ready, warm  # noqa: F401  (warm is a fixture)
@@ -192,7 +193,7 @@ def test_a_very_long_paper_shortens_subsections_before_terms():
     main = next(line for line in less.split("\n") if "[s4] Part 4" in line)
     assert len(subsection) < len(main)
     least, _ = lean.paper_prompt(paper, data, pack, words, 0)
-    assert "term0" not in least and "[s4] Part 4" in least
+    assert "term0" not in least and "... and 60 more; search finds them." in least   # with no room at all
 
 
 def test_pack_and_paper_text_cannot_close_the_fence_or_fake_a_turn():
@@ -240,3 +241,57 @@ def test_an_id_and_a_title_that_look_alike():
     assert lean.section_named(paper, {}, "S2") == (None, None)   # left to the title
     assert lean.section_named(paper, {}, "[s2]") == ("1 Start", None)
     assert lean.section_named(paper, {}, "s3") == ("S2 Extra results", None)
+
+
+def test_a_short_follow_up_of_a_saved_chat_is_searched_with_the_question_before(srv, engine, monkeypatch):
+    monkeypatch.setitem(srv.app.CFG, "context", "lean")
+    seen = []
+    real = lean.queries
+    monkeypatch.setattr(lean, "queries", lambda q, earlier: seen.append(real(q, earlier)) or seen[-1])
+    chat = new_chat(srv)
+    engine.script(say("One square metre."), say("Twelve."))
+    ask_saved(srv, chat, "How big is each plot in the layout?")
+    events = ask_saved(srv, chat, "And how many?")
+    assert seen[-1] == ["And how many?", "How big is each plot in the layout?\nAnd how many?"]
+    assert "plot" in of(events, "context")[0]["auto_search"]["passages"][0]["text"].lower()
+
+
+def test_a_long_earlier_question_is_cut_before_it_is_searched():
+    assert len(lean.queries("And then?", "word " * 500)[1].split()) == 62
+
+
+def many_tables(sections=100, tables=260):
+    metas = [{"id": f"s{i}", "title": f"{i} Part", "level": 1, "page": i + 1, "parent": None} for i in range(sections)]
+    secs = [{"sid": f"s{i}", "title": f"{i} Part", "appendix": False, "blocks": [],
+             "text": "Alpha beta gamma delta epsilon zeta eta theta iota kappa."} for i in range(sections)]
+    blocks = [{"id": f"b{i}", "type": "table", "label": f"Table {i}", "section": "s0", "page": 1, "text": "x"}
+              for i in range(tables)]
+    return {"id": "big", "title": "Big", "sections": secs}, {"sections": metas, "blocks": blocks}
+
+
+def test_hundreds_of_sections_and_tables_still_fit_the_cap():
+    paper, data = many_tables()
+    words = lambda text: len(text.split())   # noqa: E731
+    text, _ = lean.paper_prompt(paper, data, None, words, 1500)
+    assert words(text) <= 1500 and re.search(r"\.\.\. and \d+ more; search finds them\.", text)
+    assert "[s99] 99 Part" in text and "[b259]" not in text   # the table list gave way first
+    least, _ = lean.paper_prompt(paper, data, None, words, 500)
+    assert words(least) <= 500 and "[s0] 0 Part" in least and "[s99]" not in least
+
+
+def test_auto_uses_the_whole_paper_when_no_overview_fits(leanapp, engine, monkeypatch):
+    monkeypatch.setitem(leanapp.CFG, "context", "auto")
+    monkeypatch.setattr(leanapp, "TALK_ROOM", 10 ** 9)   # auto wants lean
+
+    def no_overview(pid):
+        raise leanapp.EngineError("the lean prompt is too long")
+    monkeypatch.setattr(leanapp, "build_lean", no_overview)
+    assert leanapp.fixed_prompt(PAPER_ID)[4] == "whole"
+
+
+def test_auto_goes_lean_when_the_window_is_too_small_for_the_whole_paper(leanapp, engine, monkeypatch):
+    monkeypatch.setitem(leanapp.CFG, "context", "auto")
+    whole = leanapp.build_fixed(PAPER_ID)[3]
+    engine.n_ctx = whole + leanapp.CFG["max_gen"] + leanapp.RESERVE_TOOL + leanapp.MARGIN + 100   # nothing left to talk in
+    events = run_turn(leanapp, ask("How big is each plot?"))
+    assert ev(events, "context")[0]["mode"] == "lean" and ev(events, "done") and not ev(events, "error")

@@ -690,7 +690,7 @@ def build_lean(pid):
                       **({"reason": body} if state == "error" else {})})
     pack = current_pack(pid)
     cap = min(lean.CAP, CFG["fixed_limit"])
-    text, parts = lean.paper_prompt(paper, paper_doc(pid), pack, count_tokens, cap - sum(i["tokens"] for i in items))
+    text, parts = lean.paper_prompt(paper, paper_doc(pid), pack, count_tokens, cap - sum(i["tokens"] + 2 for i in items))   # 2: the blank line after each file
     text = "\n\n".join(texts + [text])
     tokens = count_tokens(text)
     if tokens > cap:
@@ -699,19 +699,36 @@ def build_lean(pid):
     return text, items, (pack or {}).get("by") or "code", tokens
 
 
+def window():
+    """The context of a conversation: the app's setting, or the engine's own when that is smaller."""
+    real = engine_ctx()
+    return min(CFG["ctx"], real) if real else CFG["ctx"]
+
+
+TALK_ROOM = 4000   # "auto": what a whole-paper prompt must still leave for the conversation
+
+
 def fixed_prompt(pid):
     """The part of the prompt that is the same for every question about a paper:
     (text, items, dropped, tokens, mode, notes_by), as CFG["context"] says."""
+    whole = None
     if CFG["context"] != "lean":
         try:
-            whole = build_fixed(pid)
+            whole = (*build_fixed(pid), "whole", None)
         except EngineError:
             if CFG["context"] == "whole":
                 raise
         else:
-            if CFG["context"] == "whole" or not whole[2]:   # "auto": whole when nothing had to be dropped
-                return (*whole, "whole", None)
-    text, items, notes_by, tokens = build_lean(pid)
+            # "auto": whole when nothing had to be dropped and the window still has room to talk in
+            if CFG["context"] == "whole" or (not whole[2] and
+                                             whole[3] + CFG["max_gen"] + RESERVE_TOOL + MARGIN + TALK_ROOM <= window()):
+                return whole
+    try:
+        text, items, notes_by, tokens = build_lean(pid)
+    except EngineError:
+        if whole is None:
+            raise
+        return whole   # no overview fits either: the whole paper, cut, is better than no answer
     return text, items, [], tokens, "lean", notes_by
 
 
@@ -1711,10 +1728,7 @@ def chat_turn(payload, emit, attachments=None, pictures=None, sources=None):
     if not msgs or msgs[-1]["role"] != "user":
         raise EngineError("last message must be from the user")
 
-    ctx = CFG["ctx"]
-    real = engine_ctx()
-    if real and real < ctx:
-        ctx = real
+    ctx = window()
     fixed_text, items, dropped, fixed_tokens, mode, notes_by = fixed_prompt(key)
     lean_mode = mode == "lean"
     max_calls = lean.MAX_TOOL_CALLS if lean_mode else CFG["max_tool_calls"]
@@ -1745,7 +1759,7 @@ def chat_turn(payload, emit, attachments=None, pictures=None, sources=None):
     # a paper too long for that limit is exactly the one whose dropped sections the search is for.
     if lean_mode:
         earlier = next((m["content"] for m in reversed(hist) if m["role"] == "user"), None)
-        searched = [query] if isinstance(payload.get("search_text"), str) else lean.queries(query, earlier)
+        searched = lean.queries(query, earlier)
         block, found = lean_passages(key, searched, lean.SEARCH_K, min(lean.SEARCH_TOKENS, budget - q_tokens),
                                      lean.SEARCH_INTRO)
         auto_tokens = count_tokens(block)
