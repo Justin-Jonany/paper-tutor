@@ -810,3 +810,49 @@ def test_a_label_of_several_rows_is_printed_once_in_their_middle():
     wrong_row[2][0] = "South"
     for wrong in (swapped_names, wrong_row):
         assert not prepare.placed(reading(head, *wrong), words, spans)
+
+
+def test_nothing_typed_onto_the_pdf_reaches_claude(tmp_path, monkeypatch):
+    """Text typed on a page, a filled form field, a sticky note, metadata and an attachment: the reader's own, not the
+    paper's. Neither the PDF nor the text handed to Claude holds any of it."""
+    import pymupdf
+
+    from pdfparse import parse_pdf
+    src = tmp_path / "typed.pdf"
+    with pymupdf.open() as doc:
+        page = doc.new_page()
+        page.insert_textbox(pymupdf.Rect(72, 60, 540, 200),
+                            "1 Results\n" + "Entries were sorted into sets before any measurement was taken. " * 4, fontsize=10)
+        note = page.add_text_annot((400, 100), "CANARY-sticky")
+        note.set_info(title="CANARY-author-of-note")
+        note.update()
+        page.add_freetext_annot(pymupdf.Rect(72, 440, 400, 470), "CANARY-typed")
+        field = pymupdf.Widget()
+        field.field_type, field.field_name, field.field_value = pymupdf.PDF_WIDGET_TYPE_TEXT, "CANARY-name", "CANARY-filled"
+        field.rect = pymupdf.Rect(72, 500, 400, 520)
+        page.add_widget(field)
+        doc.set_metadata({"author": "CANARY-metadata"})
+        doc.embfile_add("e.txt", b"CANARY-attached")
+        doc.save(src)
+    data = json.loads(json.dumps(parse_pdf(src, tmp_path / "parsed", "p")))
+    seen = []
+
+    def run(folder, prompt, schema, stop, timeout):
+        with pymupdf.open(folder / "paper.pdf") as copy:   # streams are compressed: look at them opened out
+            raw = [copy.xref_object(x) for x in range(1, copy.xref_length())]
+            raw += [(copy.xref_stream(x) or b"").decode("latin-1") for x in range(1, copy.xref_length()) if copy.xref_is_stream(x)]
+            seen.append((" ".join(raw) + " ".join(p.get_text() for p in copy) + str(copy.metadata),
+                         (folder / "blocks.txt").read_text() + prompt))
+        return (TEXT_OK if "notes" in schema["properties"] else {"tables": [], "equations": []}), {"model": "stub"}
+
+    monkeypatch.setattr(prepare, "run_claude", run)
+    import library
+    make_package(tmp_path / "library", PID, data, pdf=src.read_bytes())
+    lib = library.Library(tmp_path / "library")
+    p = prepare.Preparer(library=lambda: lib, gate=threading.Lock(), engine_url=lambda: "",
+                         engine_state=lambda: (True, "", "m", False), idle=0)
+    p.request(PID, "claude")
+    assert drive(p)["state"] == "ready"
+    assert seen and "sorted into sets" in seen[0][1]
+    for pdf, text in seen:
+        assert "CANARY" not in pdf and "CANARY" not in text
