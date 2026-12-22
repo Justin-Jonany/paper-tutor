@@ -370,3 +370,37 @@ def test_a_cited_answer_with_a_caveat_is_kept(app, engine):
     engine.script(say("The error is 2.7% [b20]. The paper does not report a variance."), say("again"))
     run_turn(app, ask("Error?"))
     assert len(engine.chat_requests()) == 1
+
+
+# ---- names and written-out amounts ------------------------------------------------
+NAMED = {"b1": block("The 13F forms were read by Opus 5.5 in 7ms. In 12 cases, on January 3, the cases ran in order."),
+         "b2": block("It took 4 days.")}
+
+
+@pytest.mark.parametrize("answer", ["The 13F forms took 4 days [b2].", "Opus 5.5 took 4 days [b2].", "The 13F forms were read."])
+def test_a_number_inside_a_name_the_paper_prints_is_no_claim(answer):
+    r = citations.check(answer, NAMED)
+    assert r["uncited"] == [] and [i["status"] for i in r["items"]] in ([], ["ok"])
+
+
+@pytest.mark.parametrize("answer,wrong", [
+    ("The 14F forms [b2].", "14"), ("Opus 5.6 ran [b2].", "5.6"), ("Sonnet 5.5 ran [b2].", "5.5"),
+    ("It took 7ms [b2].", "7"), ("Opus 5.5% of them [b2].", "5.5%"), ("opus 5.5 ran [b2].", "5.5"),
+    ("In 12 of them [b2].", "12"), ("On January 3 it ran [b2].", "3")])   # printed pairs, but not names
+def test_a_number_that_is_not_a_printed_name_is_still_checked(answer, wrong):
+    (item,) = citations.check(answer, NAMED)["items"]
+    assert item["status"] == "number_not_found" and item["numbers"] == [wrong]
+
+
+@pytest.mark.parametrize("printed,said", [("$0.54 million", "540,000"), ("540,000 dollars", "$0.54 million"),
+                                          ("2 billion", "2,000,000,000"), ("$0.54 million", "$0.54 million")])
+def test_an_amount_written_out_is_the_same_amount(printed, said):
+    r = citations.check(f"It was {said} [b1].", {"b1": block(f"It cost {printed} then.")})
+    assert r["items"][0]["status"] == "ok"
+
+
+@pytest.mark.parametrize("printed,said", [("$0.54 million", "54,000"), ("$0.54 million", "$0.54 billion in full 540,000,000"),
+                                          ("540,000 dollars", "$0.55 million"), ("0.54 metres", "540,000")])
+def test_a_wrong_amount_is_still_wrong(printed, said):
+    r = citations.check(f"It was {said} [b1].", {"b1": block(f"It cost {printed} then.")})
+    assert r["items"][0]["status"] == "number_not_found"

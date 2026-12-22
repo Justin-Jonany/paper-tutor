@@ -52,6 +52,42 @@ def supported(m, pos, neg):
     return bool(vals & (pos | neg))
 
 
+# An amount may have its magnitude written out: "$0.54 million" is 540,000.
+_MAGNITUDE = re.compile(r"(?:\s|\\[ ,;])*-?(thousand|million|billion|trillion)\b", re.I)
+_TIMES = {"thousand": 10 ** 3, "million": 10 ** 6, "billion": 10 ** 9, "trillion": 10 ** 12}
+
+
+def amount(m):
+    """The value of a match followed by a magnitude word, or None."""
+    word = None if m.group(3) else _MAGNITUDE.match(m.string, m.end())
+    if not word:
+        return None
+    try:
+        return (Decimal(m.group(2).replace(",", "")) * _TIMES[word.group(1).lower()]).normalize()
+    except InvalidOperation:
+        return None
+
+
+def amount_keys(text):
+    """`number_keys`, plus the written-out amounts of `text` in full."""
+    pos, neg = number_keys(text)
+    for m in NUM_RX.finditer(text):
+        v = amount(m)
+        if v is not None:
+            (neg if m.group(1) in ("-", "\u2212") else pos).add(v)
+    return pos, neg
+
+
+def amount_supported(m, pos, neg):
+    """`supported`, where a match followed by a magnitude word may also be met by the amount in full."""
+    v = amount(m)
+    if supported(m, pos, neg):
+        return True
+    if v is None:
+        return False
+    return v in (neg if m.group(1) in ("-", "\u2212") else pos | neg)
+
+
 # ---- tags -----------------------------------------------------------------------
 TAG_ID = re.compile(r"\[(b\d+)")
 # Paper text that would read as a tag or a citation: its bracket is turned round where paper text enters, whatever
@@ -328,6 +364,36 @@ def _rounded(m, printed):
     return False
 
 
+# Letters after a digit that make it a quantity ("2B parameters", "64GB"), not part of a name.
+_UNITS = {"B", "K", "M", "G", "T", "KB", "MB", "GB", "TB", "PB", "Hz", "KHz", "MHz", "GHz", "W", "V", "A", "J", "L"}
+
+
+_DATES = {"January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November",
+          "December", "Jan", "Feb", "Mar", "Apr", "Jun", "Jul", "Aug", "Sep", "Sept", "Oct", "Nov", "Dec"}
+
+
+def _is_name(word, paper):
+    """A capitalised word the paper never writes without the capital: "Opus", not "In", "Only" or "Recall"."""
+    return word not in _DATES and not re.search(r"(?<![\w\-])" + re.escape(word.lower()) + r"(?![\w\-])", paper)
+
+
+def _in_name(m, paper):
+    """Whether a number is part of a name the paper itself prints: digits joined to capital letters ("13F"), or a
+    name and the number after it ("Opus 5.5"). Anything the paper does not print that way stays a claim."""
+    s, digits = m.string, m.group(2)
+    if m.group(1) or m.group(3):
+        return False
+    letters = re.match(r"[A-Za-z]*", s[m.end():]).group(0)
+    token = re.escape(digits + letters) + r"(?![A-Za-z0-9]|[.,]\d)"
+    if letters and letters[0].isupper() and letters not in _UNITS and re.search(r"(?<![\w.,])" + token, paper):
+        return True
+    word = re.search(r"(?<![\w\-])([A-Z][A-Za-z]+) $", s[:m.start()])
+    if not word or "," in digits or _MAGNITUDE.match(s, m.end()) or re.match(r"\s*(?:%|percent\b)", s[m.end():]):
+        return False
+    return (_is_name(word.group(1), paper)
+            and bool(re.search(r"(?<!\w)" + re.escape(word.group(1)) + " " + token, paper)))
+
+
 def _computed(m, inputs):
     """Whether a number is the sum, difference, product, ratio or relative change of two supported numbers of the same
     sentence, rounded as it is written."""
@@ -395,7 +461,8 @@ def check(answer, blocks, quotes=()):
             last = c["end"]
         marked.append(f"{_MARK}{i}{_MARK}")
     marked.append(answer[last:])
-    pos_q, neg_q = number_keys(strip_ids("\n".join(quotes)))
+    pos_q, neg_q = amount_keys(strip_ids("\n".join(quotes)))
+    paper = strip_ids("\n".join(str(b.get("text") or "") for b in blocks.values()))
     uncited = []
     for para in re.split(r"\n[ \t]*\n", _DISPLAY.sub(" ", "".join(marked))):
         general = bool(_GENERAL.match(para))   # background the answer says is not from the paper cites nothing
@@ -406,14 +473,15 @@ def check(answer, blocks, quotes=()):
             if not nums:
                 continue
             body = strip_ids("\n".join(_body(blocks[items[i]["id"]]) for i in ids if items[i]["id"] in blocks))
-            p, n = number_keys(body)
+            p, n = amount_keys(body)
             pos, neg = p | pos_q, n | neg_q
-            ok = [m for m in nums if supported(m, pos, neg)]
+            ok = [m for m in nums if amount_supported(m, pos, neg)]
             printed = [v for v in map(_value, NUM_RX.finditer(body)) if v is not None]
             ok += [m for m in nums if m not in ok and _rounded(m, printed)]
             inputs = [v for v in map(_value, ok) if v is not None]
             made = [m for m in nums if m not in ok and ids and _computed(m, inputs)]
-            missing = list(dict.fromkeys(m.group(0) for m in nums if m not in ok and m not in made))
+            missing = list(dict.fromkeys(m.group(0) for m in nums
+                                         if m not in ok and m not in made and not _in_name(m, paper)))
             if missing and not ids:
                 if not refuses(text):   # "the paper does not give the cost for all 540": there is nothing to cite
                     uncited.append({"numbers": missing, "text": _MATH.sub(" ", text)})
