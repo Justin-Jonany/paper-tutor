@@ -1982,14 +1982,18 @@ def open_pdf(pdf_path):
         doc.close()
         raise PdfError(f"the PDF has {n} pages; the limit is {MAX_PAGES}")
     for i in range(doc.page_count):
-        # What a reader typed onto a page or into a form is not the paper: left out of the text and the crops by
-        # dropping the page's annotations (form fields are annotations too) from the copy in memory, never the file.
-        doc.xref_set_key(doc.page_xref(i), "Annots", "null")
+        drop_typed(doc, i)
         r = doc[i].rect
         if max(r.width, r.height) > MAX_PAGE_PT:
             doc.close()
             raise PdfError(f"page {i + 1} is {r.width:.0f} x {r.height:.0f} points; the limit is {MAX_PAGE_PT} on a side")
     return doc
+
+
+def drop_typed(doc, i):
+    """What a reader typed onto page `i` or into a form is not the paper: left out of the text and the pictures by
+    dropping the page's annotations (form fields are annotations too) from the copy in memory, never the file."""
+    doc.xref_set_key(doc.page_xref(i), "Annots", "null")
 
 
 def parse_pdf(pdf_path, out_dir, paper_id, progress=None, repair=None):

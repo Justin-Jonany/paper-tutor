@@ -1625,3 +1625,19 @@ def test_block_hash_follows_text_page_and_box_only():
     h = T.block_hash(b)
     assert h == T.block_hash({**b, "id": "other", "bbox": [10.02, 20, 30, 40]})   # a hundredth of a point is not a change
     assert len({h, T.block_hash({**b, "text": "- a = 2"}), T.block_hash({**b, "page": 3}), T.block_hash({**b, "bbox": [11, 20, 30, 40]})}) == 4
+
+
+def test_a_note_typed_over_a_table_is_neither_in_its_words_nor_in_its_picture(tmp_path):
+    clean = tmp_path / "clean.pdf"
+    make_pdf(clean)
+    blocks = parse_pdf(clean, tmp_path / "pkg", "p")["blocks"]
+    doc = pymupdf.open(clean)
+    table = next(b for b in blocks if b["type"] == "table")
+    x0, y0, x1, y1 = table["bbox"]
+    doc[table["page"] - 1].add_freetext_annot(pymupdf.Rect(x0 + 5, y0 + 5, x1 - 5, y1 - 5), "TYPEDNOTE 123456",
+                                              fill_color=(1, 0, 0))
+    typed = tmp_path / "typed.pdf"
+    doc.save(typed)
+    [job], [same] = T.table_jobs(typed, blocks), T.table_jobs(clean, blocks)
+    assert job["words"] == same["words"] and "TYPEDNOTE" not in job["words"]
+    assert T.render(typed, job) == T.render(clean, same)
