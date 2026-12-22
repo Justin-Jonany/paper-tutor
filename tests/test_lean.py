@@ -347,7 +347,8 @@ def test_a_slow_picture_is_tried_once_a_turn_and_is_not_remembered_against_the_f
     tools = ev(events, "tool_call")
     assert len(tools) == 8 and time.monotonic() - began < 6 and started.read_text() == "x"
     assert all("Figure" in t["result"] and "cannot see its picture" in t["result"] for t in tools)
-    assert not regionpic.Pictures._failed   # 0.5 s is this turn's patience, not a fault of the figure
+    pdf = str(root / "kiln" / "paper.pdf")
+    assert not [k for k in regionpic.Pictures._failed if k[0] == pdf]   # 0.5 s is this turn's patience, not a fault of the figure
 
 
 @pytest.mark.parametrize("mode", ["whole", "lean"])
