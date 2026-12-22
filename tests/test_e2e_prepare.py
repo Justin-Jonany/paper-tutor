@@ -43,6 +43,13 @@ def test_prepare_cancel_and_read(page, start_tutor, tmp_path, watched):
     expect(page.locator("#v-page")).to_have_value("2")
     view.get_by_role("button", name="Back to the library").click()
     expect(card).to_be_visible()
+    path = a.data / "library" / PAPER_ID / "blocks.json"
+    data = json.loads(path.read_text())
+    data["blocks"][0]["text"] += " Read again."   # what a new parse does to the file
+    path.write_text(json.dumps(data))
+    page.reload()
+    expect(card.locator(".pstatus")).to_contain_text("Out of date")
+    expect(card.locator(".prepare button")).to_have_text(["Read", "Prepare again with Claude", "Prepare again offline"])
     assert not watched, watched
 
 
