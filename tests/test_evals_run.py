@@ -328,8 +328,13 @@ def test_final_run_without_heldout_is_refused(tutor_server, tmp_path):
 
 
 def test_the_real_split_lists_are_the_five_papers():
-    assert set(common.DEV_PAPERS) == {"2611.32917", "2610.34887"}
-    assert set(common.HELDOUT_PAPERS) == {"2608.12875", "2610.12083", "2611.20423"}
+    assert set(common.DEV_PAPERS) == {"2611.32917", "2610.34887", "2607.27584"}
+    assert set(common.HELDOUT_PAPERS) == {"2608.12875", "2610.12083", "2611.20423", "2608.09064"}
+    # the long papers stay out of a default run, so its questions are the same as before they were added
+    assert common.papers_of("dev") == ["2611.32917", "2610.34887"]
+    assert common.papers_of("heldout") == ["2608.12875", "2610.12083", "2611.20423"]
+    assert common.papers_of("dev", "long") == ["2607.27584"]
+    assert common.papers_of("heldout", "long") == ["2608.09064"]
     assert common.split_of("2608.26762") == "dev"      # the synthetic paper is not held out
 
 

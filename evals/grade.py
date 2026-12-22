@@ -319,6 +319,10 @@ def grade_answer(gold, answer):
     g["rule_unparsed"] = not parsed
     lo, hi = outcome_for(present, n, k), outcome_for(present + unknown, n, k)
     outcome = lo if lo == hi and n else "needs_judge"
+    # A figure read by eye comes close, not exact, and an explanation is judged on meaning: code may
+    # confirm such an answer but never fail it.
+    if gold["category"] in ("figure", "explain") and outcome != "correct":
+        outcome = "needs_judge"
     if wording or number_only:   # a forbidden entry said as context may be fine; only a missing fact makes it certain
         outcome = "wrong" if outcome == "wrong" else "needs_judge"
     g["outcome"] = outcome

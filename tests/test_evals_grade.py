@@ -35,6 +35,14 @@ def test_the_synthetic_goldens_pass_the_validator():
     assert errors == []
 
 
+@pytest.mark.parametrize("category", ["figure", "explain"])
+def test_code_confirms_but_never_fails_an_answer_read_from_a_picture_or_explained(category):
+    g = gold(["about 27%"], category=category)
+    assert outcome(g, "It is 27%.") == "correct"
+    assert outcome(g, "Roughly a quarter, 26%.") == "needs_judge"
+    assert outcome(gold(["about 27%"]), "Roughly a quarter, 26%.") == "wrong"
+
+
 # ---- numbers ----------------------------------------------------------------
 @pytest.mark.parametrize("required,answer", [
     ("73.9%", "Accuracy rose to 73.9%."),

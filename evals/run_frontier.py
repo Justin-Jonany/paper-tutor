@@ -128,6 +128,7 @@ def main(argv=None):
     ap.add_argument("--condition", default="A", help="same label as the local models' cell, so the report lines them up")
     ap.add_argument("--goldens", nargs="*", help="goldens files (default: every file of the split)")
     ap.add_argument("--split", choices=["dev", "heldout"], default="dev")
+    ap.add_argument("--set", choices=["short", "long"], default="short", dest="which")
     ap.add_argument("--final-run", action="store_true", help="required for --split heldout")
     ap.add_argument("--out", required=True)
     ap.add_argument("--only", help="comma-separated item ids to run")
@@ -150,7 +151,7 @@ def main(argv=None):
         print("REFUSED: a dev run may not write into a heldout folder", file=sys.stderr)
         return 2
     try:
-        items = run.collect_goldens(a.goldens, a.split)
+        items = run.collect_goldens(a.goldens, a.split, a.which)
     except SystemExit as e:
         print(e, file=sys.stderr)
         return 2

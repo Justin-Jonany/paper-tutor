@@ -1,6 +1,6 @@
 # Goldens spec
 
-You write 25 questions and 3 two-turn follow-ups for ONE paper. Grading code and answering models will use them, so every key must be checkable and unambiguous.
+You write 25 questions and 3 two-turn follow-ups for ONE paper (a long paper gets a different set: see "The long set" at the end). Grading code and answering models will use them, so every key must be checkable and unambiguous.
 
 ## Input and limits
 
@@ -93,6 +93,18 @@ Numbered headings key on their first integer (`3.2` -> 3, `1.` -> 1), `Appendix 
 ## Freezing
 
 `python3 -I freeze.py` writes `data/MANIFEST.sha256` (sha256 of every file in `data/`); it refuses to overwrite an existing manifest without `--force`. `python3 -I freeze.py --check` fails on any edited, new (any extension, except Finder's `.DS_Store`, which is ignored) or missing file, any directory or symlink in `data/`, and unless all five papers' `<id>.json` are present. Changing a frozen golden means a deliberate `--force` re-freeze, logged in the commit message.
+
+## The long set
+
+One set per long paper: 2607.27584 (split dev) and 2608.09064 (split heldout). Same file format, field rules and quality rules as above, except:
+
+- 15 questions, `followups` is `[]`, at least 4 paraphrased over at least 3 categories. No false_premise, vague_user or critique.
+- Counts: single_fact 2, table_lookup 2, method_why 2, cross_section 2, appendix_only 1, not_in_paper 1, figure 2, explain 2, multi 1.
+- Level: a careful reader answers each in a few minutes with the paper open. Plain wording, some of it sloppy. Spread the evidence over the whole paper, at least 5 questions with evidence in its second half. cross_section parts are far apart.
+- figure: the answer can be read only from the picture, not from the text, a table or the caption. The one `primary` quotes the figure's caption (`... Figure N: ...`). `note` says which panel and what must be read; `required` says how close a reading has to be. Numbers in `required` are not looked for in the quote. Look at the picture itself when writing it.
+- explain: "explain this to me". `required` lists the points a good explanation must contain, `forbidden` the mistakes it must not make. No `primary`: 2+ `part` locations, which may share a section. `cited_single` false.
+- multi: one message asking two or three separate things. Each thing is one `part` (its own location, or `equivalent`s with the same number) and its required points start `Part A: `, `Part B: `, ... (part 1 = A). Sections may be shared. `cited_single` false.
+- Run them with `evals/run.py --set long` (or name the file with `--goldens`): a default run takes only the short sets.
 
 ## Checked by code (see validate.py)
 

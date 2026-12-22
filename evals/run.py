@@ -306,10 +306,10 @@ def out_dir_for(out, split):
     return p
 
 
-def collect_goldens(paths, split):
+def collect_goldens(paths, split, which="short"):
     """Load the goldens files for a split. Refuses a file whose paper belongs to the other split."""
     if not paths:
-        paths = [common.DATA_DIR / f"{p}.json" for p in common.papers_of(split)]
+        paths = [common.DATA_DIR / f"{p}.json" for p in common.papers_of(split, which)]
     items = []
     for p in map(Path, paths):
         # By file name first, so a held-out file is not even opened by a dev run.
@@ -335,6 +335,8 @@ def main(argv=None):
     ap.add_argument("--condition", default="A", help="label of the prompt/context condition the app runs with")
     ap.add_argument("--goldens", nargs="*", help="goldens files (default: every file of the split)")
     ap.add_argument("--split", choices=["dev", "heldout"], default="dev")
+    ap.add_argument("--set", choices=["short", "long"], default="short", dest="which",
+                    help="which goldens to take when --goldens is not given: the short papers' or the long ones'")
     ap.add_argument("--final-run", action="store_true", help="required for --split heldout")
     ap.add_argument("--repeats", type=int, default=1)
     ap.add_argument("--seed", type=int, default=0, help="base seed; call seed = base + repeat (sent when the app accepts it)")
@@ -387,7 +389,7 @@ def main(argv=None):
         print("REFUSED: a dev run may not write into a heldout folder", file=sys.stderr)
         return 2
     try:
-        items = collect_goldens(a.goldens, a.split)
+        items = collect_goldens(a.goldens, a.split, a.which)
     except SystemExit as e:
         print(e, file=sys.stderr)
         return 2
