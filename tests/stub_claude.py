@@ -19,7 +19,7 @@ with open(home / "calls.jsonl", "a") as f:
                         "listing": sorted(p.name for p in Path.cwd().iterdir()), "files": files, "pid": os.getpid()}) + "\n")
 mode = (home / "mode").read_text().strip() if (home / "mode").exists() else "ok"
 SAID = {"logged-out": "Not logged in · Please run /login", "limit": "You've hit your usage limit · resets 5pm",
-        "offline": "API Error: Connection error.", "crash": "something odd happened"}
+        "offline": "API Error: Connection error.", "crash": "something odd happened", "ssl": "API Error: Unable to connect to API: SSL certificate has expired"}
 if mode in SAID:
     print(json.dumps({"type": "result", "is_error": True, "result": SAID[mode] + " SECRET-CLI-WORDS"}))
     sys.exit(1)

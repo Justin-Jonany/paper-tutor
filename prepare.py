@@ -26,6 +26,7 @@ all PDF work runs in child processes.
 """
 import base64
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -394,7 +395,7 @@ def claude_problem(text):
     for phrase, words in (
             ("Claude Code is not logged in", ("not logged in", "/login", "authentication_error", "invalid api key", "oauth", "401")),
             ("Claude's usage limit was reached", ("usage limit", "rate limit", "rate_limit", "hit your limit", "limit reached", "quota", "429", "overloaded")),
-            ("Claude could not be reached (is this computer offline?)", ("connection error", "enotfound", "econnrefused", "etimedout", "fetch failed", "getaddrinfo", "network", "unable to connect")),
+            ("Claude could not be reached (is this computer offline?)", ("connection error", "ssl", "certificate", "enotfound", "econnrefused", "etimedout", "fetch failed", "getaddrinfo", "network", "unable to connect")),
             ("this Claude Code is too old for preparing papers", ("unknown option",))):
         if any(w in t for w in words):
             return phrase
@@ -593,7 +594,7 @@ class Preparer:
             if self._pkg(pid) is None:
                 return False
             old = self._load().get(pid)
-            if old and old["state"] == "waiting" and old["by"] == by:
+            if old and old["state"] == "waiting" and old["by"] == by == old["writer"]:
                 return True
             job = {"by": by, "writer": by, "queued": time.time(), "state": "waiting", "reason": "", "fallback": "", "why": ""}
             self._jobs[pid] = job
@@ -931,8 +932,7 @@ class Preparer:
             job["why"] = "waiting while the open paper is read into the model"
             return None
         if now < job.get("retry_at", 0):
-            job["why"] = "the model failed; trying again shortly"
-            return None
+            return None   # why it waits was said when it failed
         if now - self._last_activity < self.idle:
             job["why"] = "waiting until questions have paused"
             return None
@@ -953,6 +953,11 @@ class Preparer:
                 reply = post_chat(self._url(), body, stop)
             except Aborted:
                 job["why"] = "waiting until questions have paused"
+                return None
+            except (OSError, http.client.HTTPException) as e:
+                # not the model's doing (the engine is down or restarting): waited for, never counted against the paper
+                job.update(why="the model could not be reached; trying again", retry_at=time.monotonic() + self.retry_pause)
+                print(f"[prepare] {pid}: {one_line(e)}", file=sys.stderr, flush=True)
                 return None
             except Exception as e:
                 # an engine that errs is retried like a bad answer: an empty string has no shape
@@ -1004,7 +1009,7 @@ class Preparer:
                               if isinstance(q, dict) and q.get("block") in eq_ids and isinstance(q.get("latex"), str)]
         if job["writer"] == "local" and not any(u.get("answer") for n, u in done.items() if n.startswith("sec-")):
             job.pop("plan", None)
-            self._write(pid, job, WORK, {})
+            self._write(pid, job, WORK, {k: v for k, v in (read_json(self.lib().root / pid / WORK) or {}).items() if k != "local"})
             self._fail(pid, job, "the local model could not write this pack")
             return
         rows, rejected, settled = table_records(plan["jobs"], readings)
