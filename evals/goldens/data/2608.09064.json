@@ -1,0 +1,539 @@
+{
+ "schema_version": 1,
+ "paper": "2608.09064",
+ "split": "heldout",
+ "questions": [
+  {
+   "id": "2608.09064-q01",
+   "paper": "2608.09064",
+   "split": "heldout",
+   "category": "single_fact",
+   "question": "for the clusters in the middle of the galaxy, how much of the hydrogen is actually the cold molecular kind?",
+   "answer_key": "Very little: cold diffuse H2 is at most about 7% of the total hydrogen along those sightlines (most molecular gas is thought to be warm).",
+   "required": [
+    "at most about 7% of the total hydrogen (less than 7%)"
+   ],
+   "forbidden": [
+    "75% (that is the warm H2 share of the molecular gas)",
+    "That cold molecular gas dominates the hydrogen there"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 23,
+     "section_title": "IV.1 The galactic center",
+     "table": null,
+     "quote": "We report that diffuse cold molecular gas constitutes $\\lesssim$7% of the total hydrogen content along the line of sight of these YSCs located within the galactic centre.",
+     "role": "primary"
+    },
+    {
+     "section_index": 9,
+     "section_title": "III.2.1 Neutral (H I) and molecular (H2) hydrogen",
+     "table": null,
+     "quote": "Since the H2 column density contribution is small ($<$7%) and we do not have H2 measurements for all clusters, we will not be including it for abundance calculations.",
+     "role": "equivalent"
+    }
+   ],
+   "partial_credit": "none",
+   "cited_single": true,
+   "paraphrased": true
+  },
+  {
+   "id": "2608.09064-q02",
+   "paper": "2608.09064",
+   "split": "heldout",
+   "category": "single_fact",
+   "question": "they hunted for signs of what kind of stars is dumping the extra nitrogen. what did they actually see in the spectra, and who do they blame",
+   "answer_key": "Only strong P-Cygni profiles of N V, Si IV and C IV were seen, so if the excess comes from the current stars it is probably from O and B type stars.",
+   "required": [
+    "only strong P-Cygni profiles of N V, Si IV and C IV were seen",
+    "the excess is probably from O and B type stars"
+   ],
+   "forbidden": [
+    "That Wolf-Rayet stars were detected and blamed",
+    "That very massive stars were detected through broad He II emission"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 34,
+     "section_title": "V.1.2 Phase-dependent enrichment trends as a function of ionised gas metallicity",
+     "table": null,
+     "quote": "We only see strong p-cygni profiles of N V $\\lambda\\lambda$1238,1242, Si IV $\\lambda\\lambda$1393,1402, C IV $\\lambda\\lambda$1548,1550, indicating that, if this enrichment is from the current generation of stars, the nitrogen excess with the YSCs in our work is probably caused by O, B-type stars.",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "1 of 2 required facts = partial",
+   "cited_single": true,
+   "paraphrased": true
+  },
+  {
+   "id": "2608.09064-q03",
+   "paper": "2608.09064",
+   "split": "heldout",
+   "category": "table_lookup",
+   "question": "whats the age and dust reddening of the heaviest cluster in the sample?",
+   "answer_key": "The most massive cluster is M83-4 (93.00 x 10^4, about 9.3 x 10^5 solar masses). Its fitted age is 5.80 Myr and its stellar E(B-V) is 0.32 mag.",
+   "required": [
+    "age 5.80 Myr",
+    "E(B-V) = 0.32 mag"
+   ],
+   "forbidden": [
+    "3.60 Myr or 0.20 (M83-3)",
+    "2.00 Myr (M83-POS-1)"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 7,
+     "section_title": "III.1 Obtaining stellar properties",
+     "table": "Table 3",
+     "quote": "- YSC = M83-4; [Z] = -0.04 ${}^{+0.06}_{-0.07}$; E(B-V) = 0.32 ${}^{+0.01}_{-0.03}$; Age = 5.80 ${}^{+0.40}_{-0.60}$; Mass = 93.00 ${}^{+7.00}_{-42.00}$; L Bol = 41.65 ${}^{+0.06}_{-0.05}$; Wind mom = 30.83 ${}^{+0.22}_{-0.24}$",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "1 of 2 required facts = partial",
+   "cited_single": true,
+   "paraphrased": false,
+   "note": "The heaviest cluster is found by comparing the Mass column over all rows of Table 3."
+  },
+  {
+   "id": "2608.09064-q04",
+   "paper": "2608.09064",
+   "split": "heldout",
+   "category": "table_lookup",
+   "question": "for the cluster whose ionised gas is the dustiest, how much reddening does the neutral gas in front of it show? and the stars themselves",
+   "answer_key": "The dustiest ionised gas is around M83-5 (E(B-V) 0.65). There the neutral gas has 0.00 +/- 0.02 and the stars 0.4.",
+   "required": [
+    "neutral (H I) gas: 0.00 (+/- 0.02)",
+    "stars: 0.4"
+   ],
+   "forbidden": [
+    "0.09 for the neutral gas (M83-6)",
+    "0.65 given as the neutral or stellar value"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 39,
+     "section_title": "V.2.3 Dust content within different phases",
+     "table": "Table 8",
+     "quote": "- YSC = M83-5; H II gas = 0.65 $\\rm\\pm$ 0.01; H I gas = 0.00 $\\rm\\pm$ 0.02; stellar = 0.4 ${}^{0.44}_{0.37}$",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "1 of 2 required facts = partial",
+   "cited_single": true,
+   "paraphrased": false,
+   "note": "The dustiest cluster is found by comparing the H II gas column over all rows of Table 8."
+  },
+  {
+   "id": "2608.09064-q05",
+   "paper": "2608.09064",
+   "split": "heldout",
+   "category": "method_why",
+   "question": "why do they only take the gas speeds from one of the two optical instruments and not the other",
+   "answer_key": "In the LBT/MODS data the blue and red channels, split by a dichroic, have mismatched wavelength calibration, which creates an artificial extra velocity component. MUSE has continuous coverage without this, so kinematics come from VLT/MUSE only (LBT fluxes are still fine).",
+   "required": [
+    "the LBT/MODS blue and red channels/arms have different (mismatched) wavelength solutions",
+    "so the velocities are taken from VLT/MUSE, which does not have that problem"
+   ],
+   "forbidden": [
+    "That LBT/MODS has too low signal-to-noise",
+    "That LBT/MODS does not cover the H alpha line"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 16,
+     "section_title": "III.3 Emission-line fitting of species from H II regions",
+     "table": null,
+     "quote": "The additional kinematic component required to fit the LBT/MODS spectra is most likely an artefact arising from the wavelength mismatch between the blue and red channels, which are separated by a dichroic beam splitter, rather than representing a physically distinct gas component.",
+     "role": "primary"
+    },
+    {
+     "section_index": 5,
+     "section_title": "II.3 Optical spectra from LBT/MODS",
+     "table": null,
+     "quote": "The wavelength solutions for LBT MODS spectra vary between the blue ($\\lesssim$5500 Å) and the red ($\\gtrsim$5500 Å) arms. While the multi-component fitting allows us to obtain a robust estimate of the total emission line flux, we refrain from using the kinematical information from LBT/MODS and always obtain the kinematical information of ionised gas from VLT/MUSE.",
+     "role": "equivalent"
+    }
+   ],
+   "partial_credit": "1 of 2 required facts = partial",
+   "cited_single": true,
+   "paraphrased": true
+  },
+  {
+   "id": "2608.09064-q06",
+   "paper": "2608.09064",
+   "split": "heldout",
+   "category": "method_why",
+   "question": "why did they throw out the central clusters when looking at the neutral gas? they kept them for the ionised stuff",
+   "answer_key": "The centre shows extreme behaviour in neutral hydrogen (very low H I column), and conditions in the nucleus are complex: part of the absorption by tracers such as S II likely comes from CO-dark (warm H2) molecular gas rather than the normal neutral ISM. This follows Hernandez et al. (2021).",
+   "required": [
+    "the H I column in the centre behaves abnormally (very low)",
+    "tracers such as S II there likely trace molecular (CO-dark / warm H2) gas rather than the classical neutral gas"
+   ],
+   "forbidden": [
+    "That the central clusters have no spectra",
+    "That the central clusters are much older than the rest"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 23,
+     "section_title": "IV.1 The galactic center",
+     "table": null,
+     "quote": "They noted that this decision was due to the complex physical conditions (Sextl et al. 2025, see also) in the nucleus, where part of the observed absorption from their metallicity tracers (e.g., S II) likely traces CO-dark molecular gas (i.e., warm H2) rather than the classical neutral ISM.",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "1 of 2 required facts = partial",
+   "cited_single": true,
+   "paraphrased": false,
+   "note": "The very low H I column is stated a few sentences earlier in the same section."
+  },
+  {
+   "id": "2608.09064-q07",
+   "paper": "2608.09064",
+   "split": "heldout",
+   "category": "cross_section",
+   "question": "the cluster with the fastest outflowing gas - how old is it and how heavy?",
+   "answer_key": "M83-POS-2 has the fastest outflow (142.59 km/s). Its age is 3.30 Myr and its mass 43.00 x 10^4, about 4.3 x 10^5 solar masses.",
+   "required": [
+    "age 3.30 Myr",
+    "mass 43.00 x 10^4 (about 4.3 x 10^5) solar masses"
+   ],
+   "forbidden": [
+    "5.30 Myr (M83-1)",
+    "68.00 x 10^4 solar masses (M83-POS-1)"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 38,
+     "section_title": "V.2.2 Comparing outflows and stellar feedback between the two galaxies",
+     "table": "Table 7",
+     "quote": "- YSC = M83-POS-2; $v_{\\rm out}$ (km s -1 ) = 142.59+/-1.5",
+     "role": "part",
+     "part": 1
+    },
+    {
+     "section_index": 7,
+     "section_title": "III.1 Obtaining stellar properties",
+     "table": "Table 3",
+     "quote": "- YSC = M83-POS-2; [Z] = 0.10 ${}^{+0.07}_{-0.06}$; E(B-V) = 0.16 ${}^{+0.01}_{-0.00}$; Age = 3.30 ${}^{+0.80}_{-0.60}$; Mass = 43.00 ${}^{+30.00}_{-1.00}$; L Bol = 42.34 ${}^{+0.12}_{-0.12}$; Wind mom = 32.16 ${}^{+0.20}_{-0.49}$",
+     "role": "part",
+     "part": 2
+    }
+   ],
+   "partial_credit": "1 of 2 required facts = partial",
+   "cited_single": false,
+   "paraphrased": true,
+   "note": "4.3 x 10^5 is derived from the Mass column, which is in units of 10^4 solar masses."
+  },
+  {
+   "id": "2608.09064-q08",
+   "paper": "2608.09064",
+   "split": "heldout",
+   "category": "cross_section",
+   "question": "which cluster needed the biggest ionisation fix for neutral sulfur, how big was it, and what sulfur abundance did that cluster end up with?",
+   "answer_key": "M83-POS-2 has the largest sulphur correction, +0.651 dex. Its corrected neutral (S/H) is 7.66 +/- 0.29.",
+   "required": [
+    "M83-POS-2",
+    "correction of 0.651 dex",
+    "neutral (S/H) = 7.66"
+   ],
+   "forbidden": [
+    "0.396 (M83-3)",
+    "0.657 (the iron correction)",
+    "6.84 (the ionised-gas sulphur abundance)"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 44,
+     "section_title": "Appendix D Ionisation Correction Factors for neutral (H I) gas abundances",
+     "table": "Table 12",
+     "quote": "- YSC = M83-POS-2; Hydrogen = 0.106; Nitrogen = 0.022; Oxygen = 0.159; Sulphur = 0.651; Iron = 0.657; Nickel = 0.702; Phosphorus = 0.699",
+     "role": "part",
+     "part": 1
+    },
+    {
+     "section_index": 14,
+     "section_title": "III.2.6 Ionisation Correction Factors for the Neutral Gas Column Densities",
+     "table": "Table 4",
+     "quote": "- YSC = M83-POS-2 c; (N/H) = 7.92 $\\rm\\pm$ 0.05; (O/H) = 9.72 $\\rm\\pm$ 0.30; (S/H) = 7.66 $\\rm\\pm$ 0.29; (Fe/H) = 7.18 $\\rm\\pm$ 0.03",
+     "role": "part",
+     "part": 2
+    }
+   ],
+   "partial_credit": "2 of 3 required facts = partial",
+   "cited_single": false,
+   "paraphrased": false
+  },
+  {
+   "id": "2608.09064-q09",
+   "paper": "2608.09064",
+   "split": "heldout",
+   "category": "appendix_only",
+   "question": "did they try any other family of stellar models for fitting the UV spectra, and why didnt they stick with it",
+   "answer_key": "Yes, BPASS as well as Starburst99. They adopted Starburst99 because its higher spectral resolution suits the HST/COS spectra.",
+   "required": [
+    "the other models were BPASS",
+    "Starburst99 was preferred for its higher spectral resolution"
+   ],
+   "forbidden": [
+    "That no other stellar models were tried",
+    "That BPASS was rejected for ignoring binary stars"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 47,
+     "section_title": "F.2 UV-spectral fitting of young stellar population",
+     "table": null,
+     "quote": "We used both Starburst99 (Leitherer et al. 2014; Hawcroft et al. 2025, SB99; ) and BPASS (Eldridge et al. 2017) stellar models, and we ended up adopting SB99 given its higher spectral resolution suitable for our HST/COS spectra.",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "1 of 2 required facts = partial",
+   "cited_single": true,
+   "paraphrased": false
+  },
+  {
+   "id": "2608.09064-q10",
+   "paper": "2608.09064",
+   "split": "heldout",
+   "category": "not_in_paper",
+   "question": "how long did they expose each cluster with the hubble spectrograph?",
+   "answer_key": "The paper does not give the HST/COS exposure times. It names the gratings, programme IDs and wavelength coverage only.",
+   "required": [
+    "says the paper does not state the COS exposure times"
+   ],
+   "forbidden": [
+    "Any specific number of seconds or orbits",
+    "Giving the 1' x 1' MUSE exposure field as an exposure time"
+   ],
+   "gold_locations": [],
+   "partial_credit": "none",
+   "cited_single": false,
+   "paraphrased": false
+  },
+  {
+   "id": "2608.09064-q11",
+   "paper": "2608.09064",
+   "split": "heldout",
+   "category": "figure",
+   "question": "in the plots of outflow properties, one cluster has a clearly narrower outflow line than the others. roughly how low is it and what mass is that cluster?",
+   "answer_key": "The lowest outflow velocity dispersion is about 74 km/s (the others are mostly around 105 to 115), for a cluster of about 2.8 x 10^5 solar masses.",
+   "required": [
+    "sigma_outflow about 74 km/s (70 to 78 accepted)",
+    "stellar mass about 2.8 x 10^5 solar masses (2.5 to 3.2 x 10^5 accepted)"
+   ],
+   "forbidden": [
+    "About 85 km/s (the second lowest point)",
+    "About 9 x 10^5 solar masses (the heaviest point)"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 27,
+     "section_title": "IV.2.3 ionised gas kinematics",
+     "table": null,
+     "quote": "Figure 9: Kinematic properties of H II region gas ($\\sigma_{\\rm outflow}$ and $\\Delta v_{\\rm outflow}$, see exact definition in sub-section-IV.2.3) plotted against different stellar properties.",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "1 of 2 required facts = partial",
+   "cited_single": true,
+   "paraphrased": true,
+   "note": "Figure 9 bottom panel (sigma_outflow against stellar mass): read the lowest point's height and mass."
+  },
+  {
+   "id": "2608.09064-q12",
+   "paper": "2608.09064",
+   "split": "heldout",
+   "category": "figure",
+   "question": "where they compare their cluster ages with the 2019 study, what is the oldest age the earlier study gave any cluster, and what age did this paper get for that same one?",
+   "answer_key": "The earlier study's oldest value is about 20 Myr (with a very wide error bar); this work gives that cluster about 3.3 Myr.",
+   "required": [
+    "earlier study: about 20 Myr (19 to 21 accepted)",
+    "this work: about 3.3 Myr (3 to 4 accepted)"
+   ],
+   "forbidden": [
+    "About 30 Myr (the end of the error bar)",
+    "About 6 Myr given as this work's value for that cluster",
+    "About 10 Myr as the earlier study's oldest age"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 47,
+     "section_title": "F.2 UV-spectral fitting of young stellar population",
+     "table": null,
+     "quote": "Figure 24: Comparison of fitted stellar ages (top) and metallicity (bottom) for YSCs in M83 using SESSAMME (see subsection. F.2) shown on the x-axis against the values from Hernandez et al. (2019).",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "1 of 2 required facts = partial",
+   "cited_single": true,
+   "paraphrased": false,
+   "note": "Figure 24 top panel: read the rightmost point, x value (2019 study) and y value (this work)."
+  },
+  {
+   "id": "2608.09064-q13",
+   "paper": "2608.09064",
+   "split": "heldout",
+   "category": "explain",
+   "question": "can you explain how they got gas temperatures when most regions dont show the faint lines you'd normally use? like what did they actually build",
+   "answer_key": "Only a few regions have auroral detections, used directly. For the rest they took literature H II regions with measured temperatures and direct abundances, compared strong-line diagnostics against the temperature of each ionisation zone, fitted linear relations (with outlier clipping) and used those to predict T_e for O II, O III and S III in M83.",
+   "required": [
+    "a calibration built from literature H II regions that have directly measured temperatures",
+    "strong-line diagnostics are fitted linearly to the temperature of each ionisation zone separately (O II, O III, S III)",
+    "measured temperatures are used where auroral lines are detected, predictions elsewhere"
+   ],
+   "forbidden": [
+    "That a single temperature was converted into the other zones with standard temperature-temperature relations",
+    "That the temperatures came from photoionisation modelling of each M83 region"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 17,
+     "section_title": "III.3.1 Obtaining the density and temperature of the H II gas",
+     "table": null,
+     "quote": "We then compare a suite of DESIRED strong-line metallicity calibrators (Rosales-Ortega et al. 2026, see) against directly measured $T_{e}$([O II]), $T_{e}$([O III]), and $T_{e}$([S III]) and identify the calibrators that best reproduce each ionisation-zone temperature.",
+     "role": "part",
+     "part": 1
+    },
+    {
+     "section_index": 17,
+     "section_title": "III.3.1 Obtaining the density and temperature of the H II gas",
+     "table": null,
+     "quote": "For H II regions with significant auroral-line detections, we use the directly measured temperatures in the abundance calculations for that specific ionisation zone. For the remaining regions and zones, we adopt the predicted $T_{e}$([OII]), $T_{e}$([OIII]), and $T_{e}$([SIII]) values from the empirical relations derived in Appendix G.",
+     "role": "part",
+     "part": 2
+    },
+    {
+     "section_index": 49,
+     "section_title": "Appendix G Constraining temperature for ionised gas surrounding M83 star-clusters",
+     "table": null,
+     "quote": "For each H II region in the literature, we compute a suite of strong-line diagnostics and compare them separately against the measured $T_{e}$(O II), $T_{e}$(O III), and $T_{e}$(S III), restricting the calibration to the high-metallicity regime relevant for M83: 12+log(O/H)$>$8.0. We first fit a linear relation between each diagnostic and each ionic temperature over this limited metallicity range.",
+     "role": "equivalent",
+     "part": 1
+    },
+    {
+     "section_index": 49,
+     "section_title": "Appendix G Constraining temperature for ionised gas surrounding M83 star-clusters",
+     "table": null,
+     "quote": "For regions where direct auroral-line measurements are available, such as [S III] $\\lambda 6312$ or [N II] $\\lambda 5755$, the corresponding directly measured temperatures are used in the abundance calculations. Otherwise, the temperatures are inferred from the empirical strong-line relations presented above.",
+     "role": "equivalent",
+     "part": 2
+    }
+   ],
+   "partial_credit": "2 of 3 required facts = partial",
+   "cited_single": false,
+   "paraphrased": true
+  },
+  {
+   "id": "2608.09064-q14",
+   "paper": "2608.09064",
+   "split": "heldout",
+   "category": "explain",
+   "question": "explain to me why they think nitrogen stays stuck in the ionised gas here but not in that dwarf galaxy they compare with",
+   "answer_key": "In M83 ionised-gas nitrogen is far above the neutral gas (about 1.3 to 1.6 dex) and does not close with cluster age over about 1 to 6 Myr, whereas in NGC 5253 the offsets are smaller and converge within about 8 Myr. They attribute this to M83 being metal-rich with a deep gravitational potential that keeps strong-wind enrichment local, while the dwarf's shallow potential lets material disperse and mix into the H I.",
+   "required": [
+    "in M83 the large ionised-neutral nitrogen offset persists (does not shrink with cluster age), unlike in the dwarf galaxy",
+    "M83's deeper gravitational potential confines the wind-enriched material to the H II regions",
+    "in the dwarf the shallow potential allows quick dispersal and mixing into the neutral gas"
+   ],
+   "forbidden": [
+    "That dust depletion explains the nitrogen difference",
+    "That the dwarf has stronger winds than M83",
+    "That the offset in M83 shrinks within about 8 Myr"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 37,
+     "section_title": "V.2.1 Comparing nitrogen enrichment (N/O)",
+     "table": null,
+     "quote": "In M83, however, we see that this offset does not diminish with cluster age: neither 12+log(N/H) nor N/O in the ionised phase shows evidence of approaching the neutral-phase values over $\\sim$1-6 Myr, and the neutral gas remains systematically nitrogen-poor throughout.",
+     "role": "part",
+     "part": 1
+    },
+    {
+     "section_index": 37,
+     "section_title": "V.2.1 Comparing nitrogen enrichment (N/O)",
+     "table": null,
+     "quote": "weaker winds enrich H II regions modestly, but the shallow gravitational potential allows rapid dispersal and mixing into the larger neutral (H I) ISM. In massive spirals like M83, strong winds drive large nitrogen enhancements locally, but the deep gravitational potential inhibits mixing, confining enrichment from the current stellar population to the ionised phase.",
+     "role": "part",
+     "part": 2
+    },
+    {
+     "section_index": 40,
+     "section_title": "VI Summary",
+     "table": null,
+     "quote": "Nitrogen, in contrast, remains elevated in the ionised phase across $\\sim$1-6 Myr, with no sign of the rapid decline as seen in NGC 5253.",
+     "role": "equivalent",
+     "part": 1
+    },
+    {
+     "section_index": 40,
+     "section_title": "VI Summary",
+     "table": null,
+     "quote": "stronger gravitational confinement likely confines feedback-driven outflows to the local environment, so wind momentum primarily reshapes and enriches the H II gas rather than dispersing metals into the larger H I reservoir within $\\lesssim$6 Myr.",
+     "role": "equivalent",
+     "part": 2
+    }
+   ],
+   "partial_credit": "2 of 3 required facts = partial",
+   "cited_single": false,
+   "paraphrased": false
+  },
+  {
+   "id": "2608.09064-q15",
+   "paper": "2608.09064",
+   "split": "heldout",
+   "category": "multi",
+   "question": "few things: did they manage to measure carbon at all? how did they deal with our own galaxy's absorption lines getting mixed in? and how did they make the two optical instruments agree in brightness",
+   "answer_key": "Carbon could not be constrained because the strong C II lines are saturated. A multi-component Voigt model of the Milky Way absorption was built from the two highest-S/N spectra (M83-POS-1 and POS-2) and included when fitting the others. LBT/MODS spectra were rescaled by a multiplicative factor to match the VLT/MUSE continuum in the shared wavelength range.",
+   "required": [
+    "Part A: carbon was not measured because the C II lines are saturated",
+    "Part B: a Milky Way contamination model built from the two highest signal-to-noise spectra (POS-1, POS-2) is included in the fits",
+    "Part C: the LBT/MODS spectra are scaled to match the MUSE continuum level in the common range"
+   ],
+   "forbidden": [
+    "That carbon abundances were derived",
+    "That the Milky Way lines were simply masked out",
+    "That MUSE was rescaled to match LBT"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 31,
+     "section_title": "IV.3.3 The impact of dust depletion",
+     "table": null,
+     "quote": "we could not constrain the total column density of carbon due to the prominent C II lines being saturated.",
+     "role": "part",
+     "part": 1
+    },
+    {
+     "section_index": 8,
+     "section_title": "III.2 Absorption-line fitting of neutral-gas species",
+     "table": null,
+     "quote": "We use two of the highest SNR spectra: towards M83-POS-1 and M83-POS-2 to obtain a robust multi-component Voigt profile model of the Milky Way ISM line contamination. We then include this contamination model while fitting the line profiles of different YSCs within M83.",
+     "role": "part",
+     "part": 2
+    },
+    {
+     "section_index": 5,
+     "section_title": "II.3 Optical spectra from LBT/MODS",
+     "table": null,
+     "quote": "we rescaled the LBT/MODS spectra by matching their continuum level (using a multiplicative factor) to that of the corresponding VLT/MUSE spectra within the common spectral range.",
+     "role": "part",
+     "part": 3
+    },
+    {
+     "section_index": 18,
+     "section_title": "III.3.2 Oxygen Abundance in H II regions",
+     "table": null,
+     "quote": "we rescaled the LBT/MODS spectra by matching their continuum level to that of the corresponding VLT/MUSE spectra within the common spectral range free of nebular emission ($\\sim$4740-4840Å) with a multiplicative factor.",
+     "role": "equivalent",
+     "part": 3
+    }
+   ],
+   "partial_credit": "2 of 3 required facts = partial",
+   "cited_single": false,
+   "paraphrased": false
+  }
+ ],
+ "followups": []
+}
