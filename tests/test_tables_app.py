@@ -90,6 +90,7 @@ def test_the_state_says_why_it_waits_for_each_reason(tapi):
     tapi.app.TABLEQ.idle = 0.0
     assert wait_for(lambda: tables_of(tapi)["state"] == "done", LONG)
     # a second paper whose tables need reading, with the 27B loading and then loaded
+    tapi.app.TABLEQ.idle = 0.3   # with none at all, a table can go to the engine while it is being switched
     reading(tapi, rows_of(3), hold=True)   # before the paper exists: the queue takes it up at once
     make_table_paper(tapi.dir / "library", "tp-2", 1, tapi.dir / "work", base=3, added="2999-01-01T00:00:00+00:00")
     assert wait_for(lambda: tlog(tapi) == ["start", "done", "start"], LONG)
