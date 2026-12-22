@@ -311,6 +311,7 @@ def big_data_dir(tmp_path_factory):
 @pytest.fixture
 def big_app(app, big_data_dir, monkeypatch):
     monkeypatch.setitem(app.CFG, "data_dir", big_data_dir)
+    monkeypatch.setitem(app.CFG, "context", "whole")   # "auto" would go lean for this paper
     monkeypatch.setitem(app.CFG, "fixed_limit", 4000)   # the long appendix is dropped; the rest of the paper fits
     return app
 

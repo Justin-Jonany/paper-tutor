@@ -15,6 +15,7 @@ def last_user(engine, n=-1):
 
 
 def drop_last_appendix(app):
+    app.CFG["context"] = "whole"   # the default, "auto", would go lean once something no longer fits
     app.CFG["fixed_limit"] = full_fixed_tokens(app) - 1
 
 

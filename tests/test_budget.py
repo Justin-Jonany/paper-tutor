@@ -51,7 +51,7 @@ def test_nothing_dropped_when_it_fits(app):
 
 def test_drops_are_visible_to_the_page_and_to_the_model(app, engine):
     total = full_fixed_tokens(app)
-    set_cfg(app, engine, fixed_limit=int(total * 0.8), ctx=12000, max_gen=100)
+    set_cfg(app, engine, context="whole", fixed_limit=int(total * 0.8), ctx=12000, max_gen=100)
     events = run_turn(app, ask("What is Quadrat?"))
     context = ev(events, "context")[0]
     assert context["dropped"], "the panel needs a list of what was dropped"
@@ -115,7 +115,7 @@ def test_missing_notes_are_reported_not_fatal(app, engine):
 
 
 def test_impossible_fixed_limit_is_a_clear_error(app, engine):
-    set_cfg(app, engine, fixed_limit=20, ctx=12000, max_gen=100)
+    set_cfg(app, engine, context="whole", fixed_limit=20, ctx=12000, max_gen=100)
     events = run_turn(app, ask("hi"))
     assert ev(events, "error") and "fixed prompt is" in ev(events, "error")[0]["message"]
     assert engine.chat_requests() == []   # nothing was sent to the model

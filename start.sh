@@ -6,8 +6,8 @@
 #   options: --no-mtp  --mtp (accepted for the 27B, where it is the default; an error for the 9B)  --no-open
 #            --no-meaning-search (search by words only; no second llama-server for the embedding model)
 #            --context-dir DIR  --fixed-limit N (token limit of the fixed prompt; the app's own default if omitted)
-#            --context whole|lean|auto (what is always in the prompt: the whole paper (default), a short overview
-#              with tools for the rest, or lean only when the paper does not fit)
+#            --context whole|lean|auto (what is always in the prompt: the whole paper, a short overview
+#              with tools for the rest, or auto (default): whole, and lean only for a paper that does not fit)
 #            --engine-cache-mib N (MiB of llama-server's own prompt cache; default: 0 = off; the word `default` = llama-server's own default)
 # Env: LLAMA_PORT (8091)  TUTOR_PORT (8765)  CTX (40960)  FIXED_LIMIT (same as --fixed-limit)  ENGINE_CACHE_MIB (same as --engine-cache-mib)
 #      READY_TIMEOUT (300; seconds to wait for the model to load before giving up)

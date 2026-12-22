@@ -224,3 +224,8 @@ def test_the_warm_up_reads_the_lean_prompt_and_the_first_question_finds_it(api, 
     events = ask_paper(api)
     assert "already holds this paper" in pc(events, "context")["reason"] and pc(events)["tokens_reused"] > 0
     assert of(events, "context")[0]["mode"] == "lean" and [c["action"] for c in slot_calls(api)] == ["save"]
+
+
+def test_auto_is_the_default():
+    import tutor
+    assert tutor.CFG["context"] == "auto"

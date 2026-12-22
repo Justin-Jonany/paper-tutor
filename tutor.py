@@ -56,7 +56,7 @@ CFG = {
     "max_tool_calls": 4,
     "max_gen": 2048,
     "temperature": 0.2,
-    "context": "whole",   # how the prompt is built: "whole" paper, "lean" (lean.py), or "auto": lean only when the paper does not fit
+    "context": "auto",    # how the prompt is built: "whole" paper, "lean" (lean.py), or "auto": lean only when the paper does not fit
     "paper_cache_bytes": 20 * 1000 ** 3,   # cap on the saved processed papers (disk; decimal GB as macOS shows disk); 0 turns it off
 }
 
