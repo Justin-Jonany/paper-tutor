@@ -1629,3 +1629,31 @@ def test_spaced_out_pages_and_panels_keep_things_apart(tmp_path, case):
     typeset(b.new_page(), 90, "A page of ordinary double-spaced prose. " + prose(12), 24, indent=18)
     check = case(b)
     assert check(parse_pdf(b.save(tmp_path / "case.pdf"), tmp_path / "pkg", "case"))
+
+
+def test_what_a_reader_typed_on_the_pdf_is_not_paper_text(tmp_path):
+    b = Builder()
+    page = b.new_page()
+    b.text(72, 60, 468, prose(4, 0))
+    pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 120, 80), False)
+    pix.set_rect(pix.irect, (10, 90, 200))
+    page.insert_image(pymupdf.Rect(72, 220, 312, 380), pixmap=pix)
+    b.text(72, 390, 468, "Figure 1: A blue box.")
+    page.add_highlight_annot(page.search_for("Freshwater mussels")[0])
+    page.add_freetext_annot(pymupdf.Rect(72, 440, 400, 470), "TYPEDNOTE")
+    page.add_freetext_annot(pymupdf.Rect(100, 250, 280, 300), "OVERFIGURE", fill_color=(1, 0, 0))
+    field = pymupdf.Widget()
+    field.field_type, field.field_name, field.field_value = pymupdf.PDF_WIDGET_TYPE_TEXT, "name", "FILLEDFIELD"
+    field.rect = pymupdf.Rect(72, 500, 400, 520)
+    page.add_widget(field)
+    path = b.save(tmp_path / "typed.pdf")
+    before = path.read_bytes()
+    data = parse_pdf(path, tmp_path / "pkg", "typed")
+
+    everything = " ".join(x["text"] for x in data["blocks"])
+    assert not any(word in everything for word in ("TYPEDNOTE", "OVERFIGURE", "FILLEDFIELD"))
+    assert squash(prose(4, 0)) in squash(everything)
+    figure, = [x for x in data["blocks"] if x["type"] == "figure"]
+    crop = pymupdf.Pixmap(str(tmp_path / "pkg" / figure["crop"]))
+    assert crop.pixel(crop.width // 2, crop.height // 3) == (10, 90, 200)
+    assert path.read_bytes() == before
