@@ -373,3 +373,28 @@ def test_each_mode_keys_its_saved_states_on_its_own_tools(app, tmp_path):
     new = cache(extra=app.tools_text("whole"))
     assert new.key(ident, "prompt", app.tools_text("whole")) == before == new.key(ident, "prompt")
     assert new.key(ident, "prompt", app.tools_text("lean")) != before
+
+
+def _chips(events):
+    done = ev(events, "done")[0]
+    return done, {i["id"] for i in done["citations"]["items"]}
+
+
+def test_in_lean_mode_a_chip_points_at_a_paper_block_and_never_at_a_pack_note(leanapp, engine):
+    note = "Plot placement is redrawn 4721 times when a plot falls on bare rock."   # said by the note only
+    write_pack(leanapp.pkg, notes=[{"block": "b12", "quote": "one-metre square", "text": note}])
+    ids = {b["id"] for b in BLOCKS["blocks"]}
+    # from the automatic search alone: no tool call
+    engine.script(say(f"Each plot is a one-metre square, and with q = 48 plots per site the survey takes 3 field days. {note}"))
+    events = run_turn(leanapp, ask("What happens to a one-metre square plot on bare rock?"))
+    assert note in user_of(engine) and not ev(events, "tool_call")
+    done, chips = _chips(events)
+    assert "b12" in chips and chips <= ids
+    assert not any("4721" in (i.get("quote") or "") for i in done["citations"]["items"])
+    assert any("4721" in u["numbers"] for u in done["citations"]["uncited"])
+    # from a tool alone: the words of the question find nothing
+    engine.script(call("read_section", section="s5"), say("The area A is 0.72 hectares per site for our setting."))
+    events = run_turn(leanapp, ask("Xylophone zeppelin?"))
+    assert not ev(events, "context")[0]["auto_search"]["passages"]
+    done, chips = _chips(events)
+    assert chips == {"b16"}
