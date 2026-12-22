@@ -152,7 +152,7 @@ def one_line(e):
 
 class TableQueue:
     def __init__(self, *, library, store, gate, engine_url, engine_state, identity, forget=None, idle=IDLE,
-                 retry_pause=RETRY_PAUSE, post=None, hold_off=None, applied=None, open_paper=None):
+                 retry_pause=RETRY_PAUSE, post=None, hold_off=None, applied=None, open_paper=None, skip=None):
         """`library`: library.Library (ready papers, their files, mark_tables). `store`: tableread.Store. `gate`:
         the question lock. `engine_url()`: where the engine is. `engine_state()` -> (ok, why): whether the reading
         model is loaded with pictures on and no switch is under way, and if not, why in plain words. `identity()`:
@@ -162,10 +162,12 @@ class TableQueue:
         replaces the engine call (tests). `hold_off()`: true while something that outranks table reading (a warm-up)
         is pending or running; no table is started then. `applied(pid)`: called, without waiting, when the paper's
         readings were just applied, so its text is no longer the one the model has read. `open_paper()`: the id of the
-        paper the reader has open (None when unknown); its unread tables are chosen before the others, table by table."""
+        paper the reader has open (None when unknown); its unread tables are chosen before the others, table by table.
+        `skip(pid)`: true for a paper whose tables need no reading (prepare.py: a Claude pack settled them all)."""
         self.lib, self.store, self.gate = library, store, gate
         self._url, self._engine_state, self._identity, self._forget = engine_url, engine_state, identity, forget
         self._hold_off, self._applied, self._open_paper = hold_off, applied, open_paper
+        self._skip = skip
         self.idle, self.retry_pause = idle, retry_pause
         self._post = post or (lambda body, stop: post_chat(self._url(), body, stop))
         self._cond = threading.Condition()
@@ -234,6 +236,8 @@ class TableQueue:
         plan = self._plans.get(pid)
         version = self._version
         empty = {"done": 0, "total": 0, "replaced": 0, "same": 0, "kept": 0, "unchecked": 0, "merged": 0, "kept_why": []}
+        if self._skip is not None and self._skip(pid):
+            return {**empty, "state": "none", "why": "the tables come from the prepared pack"}
         if plan is None:
             m = self.lib.get(pid)
             if not m or m.get("state") != "ready":
@@ -407,6 +411,8 @@ class TableQueue:
         todo, open_todo = None, None
         open_id = self._open_paper() if self._open_paper is not None else None
         for m in papers:
+            if self._skip is not None and self._skip(m["id"]):
+                continue
             jobs = self._jobs(m)
             if not jobs or version is None:
                 continue

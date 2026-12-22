@@ -173,7 +173,7 @@ class Library:
         for m in self.list_papers():
             if m.get("state") == "ready":
                 try:
-                    sig.append((m["id"], ((self.root / m["id"] / "blocks.json").stat().st_mtime, m.get("tables_version"))))
+                    sig.append((m["id"], ((self.root / m["id"] / "blocks.json").stat().st_mtime, m.get("tables_version"), m.get("pack_version"))))
                 except OSError:
                     pass
         return tuple(sig)
@@ -206,11 +206,13 @@ class Library:
         meta = self.get(pid)
         version = (meta or {}).get("tables_version")
         try:
-            key = (path.stat().st_mtime, version)
+            key = (path.stat().st_mtime, version, (meta or {}).get("pack_version"))
             hit = self._cache.get(pid)
             if not hit or hit[0] != key:
-                data = json.loads(path.read_text(encoding="utf-8"))
-                hit = (key, paper_from_blocks(data, pid, self._readings(pid, version, data)))
+                raw = path.read_bytes()
+                data = json.loads(raw)
+                # a Claude pack's corrected tables go ahead of the local readings of the same blocks
+                hit = (key, paper_from_blocks(data, pid, {**self._readings(pid, version, data), **self._pack_tables(pid, raw)}))
                 self._cache[pid] = hit
         except (OSError, ValueError):
             return None
@@ -234,6 +236,23 @@ class Library:
         except (ValueError, TypeError, sqlite3.Error):
             return {}
         return {b: r["text"] for b, r in recs.items() if r["status"] in ("replaced", "unchecked", "merged") and r["text"].strip()}
+
+    def _pack_tables(self, pid, blocks_raw):
+        """{block id: rows} of the corrected tables in the paper's pack (prepare.py checked each against the PDF's
+        text layer before storing it), when the pack was made by Claude from this very blocks.json."""
+        pack = read_json(self.root / pid / "pack.json")
+        if not pack or pack.get("by") != "claude" or pack.get("blocks_sha256") != hashlib.sha256(blocks_raw).hexdigest():
+            return {}
+        return {t["block"]: t["text"] for t in pack.get("tables") or []
+                if isinstance(t, dict) and isinstance(t.get("block"), str) and isinstance(t.get("text"), str) and t["text"].strip()}
+
+    def mark_pack(self, pid, version):
+        """Say which corrected tables a paper's pack carries (None: none), so its text is rebuilt. True if it changed."""
+        with self._lock:
+            meta = self.get(pid)
+            if meta is None or meta.get("pack_version") == version:
+                return False
+            return self._update(pid, pack_version=version) is not None
 
     def mark_tables(self, pid, version):
         """Say that every table of this paper has a reading for this reader version, so load_paper applies them

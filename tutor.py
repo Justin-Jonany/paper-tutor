@@ -33,6 +33,7 @@ import chats
 import engine
 import library
 import papercache
+import prepare
 import regionpic
 import tableread
 import tablequeue
@@ -269,7 +270,7 @@ def make_table_queue(mode="auto", idle=tablequeue.IDLE):
         identity=lambda: MODELS.files_identity(READER) if MODELS.managed else "external",
         forget=lambda: (c := paper_cache()) and c.forget(), idle=idle,
         hold_off=lambda: WARM is not None and WARM.blocking(), applied=lambda pid: WARM is not None and WARM.reread(pid),
-        open_paper=lambda: OPEN_PAPER)
+        open_paper=lambda: OPEN_PAPER, skip=lambda pid: PREP is not None and PREP.skips_tables(pid))
 
 
 def discard_tables(pid):
@@ -295,10 +296,12 @@ def yield_tables():
         TABLEQ.yield_now()
     if WARM is not None:
         WARM.yield_now()
+    if PREP is not None:
+        PREP.yield_now()
 
 
 def background_runs():
-    return TABLEQ is not None or WARM is not None
+    return TABLEQ is not None or WARM is not None or PREP is not None
 
 
 def take_busy():
@@ -339,6 +342,8 @@ def tables_done():
         TABLEQ.note_activity()
     if WARM is not None:
         WARM.note_activity()
+    if PREP is not None:
+        PREP.note_activity()
 
 
 def tables_info(pid):
@@ -433,13 +438,34 @@ def warm_paper(pid, stop, reading):
 
 
 def make_warmup(idle=warmup.IDLE):
-    return warmup.WarmUp(gate=busy, run=warm_paper, cut_tables=lambda: TABLEQ is not None and TABLEQ.yield_if_reading(), idle=idle,
+    return warmup.WarmUp(gate=busy, run=warm_paper, cut_tables=lambda: (TABLEQ is not None and TABLEQ.yield_if_reading(), PREP is not None and PREP.yield_if_working()), idle=idle,
                          token=lambda: MODELS.state_identity())
 
 
 def warm_info():
     """What GET and POST /api/warm say: fixed words only."""
     return {"enabled": WARM is not None, **(WARM.state() if WARM is not None else {"paper": None, "state": "none"})}
+
+
+# ---- prepared packs (prepare.py) ----------------------------------------------
+PREP = None          # the running prepare.Preparer
+
+
+def prepare_engine_state():
+    """(ok, why, label, sees pictures) for the offline writer: it uses whatever model is loaded and never loads one."""
+    try:
+        MODELS.check_ready()
+    except engine.NoModel:
+        return False, "waiting for a model to be loaded", "", False
+    model = MODELS.current() or {}
+    return True, "", model.get("label", "local model"), MODELS.loaded_has_vision()
+
+
+def make_preparer(idle=prepare.IDLE):
+    return prepare.Preparer(
+        library=lib, gate=busy, engine_url=lambda: CFG["engine"], engine_state=prepare_engine_state, idle=idle,
+        forget=lambda: (c := paper_cache()) and c.forget(), hold_off=lambda: WARM is not None and WARM.blocking(),
+        applied=lambda pid: WARM is not None and WARM.reread(pid))
 
 
 # ---- fixed prompt -----------------------------------------------------------
@@ -1637,6 +1663,7 @@ MAX_CHAT = 1 << 22     # a chat request carries the whole conversation
 MAX_CHATS_JSON = 1 << 18   # the saved-chat and highlight requests: quotes and rectangles, not a conversation
 MAX_ARXIV_IDS = 20
 CHAT_ROUTE = re.compile(r"^/api/chats(?:/([^/]+)(?:/(export\.md|tree|images)(?:/([^/]+))?)?)?$")
+PREPARE_ROUTE = re.compile(r"^/api/papers/([^/]+)/(prepare|pack)$")
 HL_ROUTE = re.compile(r"^/api/papers/([^/]+)/highlights(?:/([^/]+))?$")
 IMAGE_TYPES = {"png": "image/png", "jpg": "image/jpeg"}
 PAPER_ROUTE = re.compile(r"^/api/papers/([^/]+)(?:/(pdf|blocks)|/figures/([^/]+))?$")
@@ -1763,6 +1790,10 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/papers":
             return self._send(200, papers_info())
+        m = PREPARE_ROUTE.match(path)
+        if m and m[2] == "pack":
+            pack, stale = PREP.pack(urllib.parse.unquote(m[1])) if PREP is not None else (None, False)
+            return self._send(200, {"pack": pack, "stale": stale}) if pack else self._send(404, {"error": "not found"})
         m = PAPER_ROUTE.match(path)
         if m:
             pid, kind, fig = urllib.parse.unquote(m[1]), m[2], m[3]
@@ -1805,6 +1836,13 @@ class Handler(BaseHTTPRequestHandler):
         parsed = urllib.parse.urlparse(self.path)
         if self._chats_api("DELETE", parsed):
             return
+        m = PREPARE_ROUTE.match(parsed.path)
+        if m and m[2] == "prepare":
+            pid = urllib.parse.unquote(m[1])
+            if PREP is None or lib().get(pid) is None:
+                return self._send(404, {"error": "unknown paper"})
+            PREP.cancel(pid)
+            return self._send(200, PREP.state(pid))
         m = PAPER_ROUTE.match(parsed.path)
         if not m or m[2] or m[3]:
             return self._send(404, {"error": "not found"})
@@ -1820,6 +1858,8 @@ class Handler(BaseHTTPRequestHandler):
             summary = chat_store().paper_summary(pid)
             if summary["generating"]:
                 return self._send(409, {"error": "an answer is being written in one of this paper's chats; stop it first"})
+            if PREP is not None:
+                PREP.discard(pid)   # nothing more is written into the folder that is about to go
             try:
                 lib().remove(pid)
             except library.LibraryError as e:
@@ -1911,6 +1951,21 @@ class Handler(BaseHTTPRequestHandler):
             if WARM is not None:
                 WARM.request(pid)
         self._send(200, warm_info())
+
+    def _post_prepare(self, pid):
+        """The reader pressed Prepare. With {"by": "claude"} that press is the consent to send this paper."""
+        data = self._read_body(MAX_JSON)
+        if data is None:
+            return
+        try:
+            by = json.loads(data).get("by")
+        except (ValueError, AttributeError):
+            by = None
+        if by not in ("claude", "local"):
+            return self._send(400, {"error": 'expected {"by": "claude"} or {"by": "local"}'})
+        if PREP is None or not PREP.request(pid, by):
+            return self._send(404, {"error": "unknown paper, or it is not ready yet"})
+        self._send(202, PREP.state(pid))
 
     def _post_arxiv(self):
         data = self._read_body(MAX_JSON)
@@ -2153,7 +2208,9 @@ class Handler(BaseHTTPRequestHandler):
         parsed = urllib.parse.urlparse(self.path)
         if self._chats_api("POST", parsed):
             return
-        if not self._host_ok() or parsed.path not in ("/api/chat", "/api/papers", "/api/papers/arxiv", "/api/models/select", "/api/warm"):
+        pm = PREPARE_ROUTE.match(parsed.path)
+        pm = pm if pm and pm[2] == "prepare" else None
+        if not self._host_ok() or not (pm or parsed.path in ("/api/chat", "/api/papers", "/api/papers/arxiv", "/api/models/select", "/api/warm")):
             return self._send(404, {"error": "not found"})
         if not self._origin_ok():
             return self._send(403, {"error": "bad origin"})
@@ -2165,6 +2222,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._post_select()
         if parsed.path == "/api/warm":
             return self._post_warm()
+        if pm:
+            return self._post_prepare(urllib.parse.unquote(pm[1]))
         data = self._read_body(MAX_CHAT)
         if data is None:
             return
@@ -2230,6 +2289,7 @@ def paper_entry(meta, counts=None):
         entry["duplicate"] = True
     entry["tables"] = tables_info(meta["id"]) if meta.get("state") == "ready" else None
     if meta.get("state") == "ready":
+        entry["prepare"] = PREP.state(meta["id"]) if PREP is not None else None
         spec = NOTES.get(meta["id"], {})
         files = [{"name": f, "status": note_state(f)[0]} for f in ALWAYS]
         files += [{"name": f"{spec['dir']}/{f}", "status": note_state(f"{spec['dir']}/{f}")[0]}
@@ -2302,7 +2362,7 @@ def main():
                temperature=a.temperature, paper_cache_bytes=int(a.paper_cache_gb * 1000 ** 3))
     if a.ctx:
         CFG["ctx"] = a.ctx
-    global MODELS, TABLEQ, WARM
+    global MODELS, TABLEQ, WARM, PREP
     if a.engine:
         CFG["engine"] = a.engine.rstrip("/")
     else:
@@ -2328,6 +2388,8 @@ def main():
         if a.warm_up == "on":
             WARM = make_warmup(a.table_idle)
             WARM.start()
+        PREP = make_preparer(a.table_idle)
+        PREP.start()
         srv = ThreadingHTTPServer(("127.0.0.1", a.port), Handler)
         srv.daemon_threads = True
         print(f"tutor on http://127.0.0.1:{a.port}  engine {CFG['engine']}{'' if a.engine else ' (started by the app)'}  "
@@ -2345,6 +2407,8 @@ def main():
             srv.server_close()
         if WARM is not None:
             WARM.stop()
+        if PREP is not None:
+            PREP.stop()   # a claude process or a local request in flight is ended; the queue stays on disk
         if TABLEQ is not None:
             TABLEQ.stop()   # before the engine goes: a table in flight is cut off, not left to fail
         MODELS.shutdown()   # the llama-server this app started, and only that one
