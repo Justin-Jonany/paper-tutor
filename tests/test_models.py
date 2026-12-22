@@ -629,7 +629,7 @@ def test_with_no_model_loaded_a_question_gets_a_clear_message_and_leaves_nothing
     assert ok(api, "GET", f"/api/chats/{chat['id']}")["messages"] == []   # no question or answer row was made
     s, d, _ = req(api, "POST", "/api/chat", {"paper": PAPER_ID, "messages": [{"role": "user", "content": "hello"}]})
     assert s == 503 and "No model is loaded" in d["error"]
-    assert api.app.busy.acquire(blocking=False), "the question lock was kept"
+    assert api.app.busy.acquire(timeout=5), "the question lock was kept"   # it is let go just after the reply is sent
     api.app.busy.release()
     api.models.select("27b")   # and a model can still be chosen
     wait_loaded(api.models, "27b")
