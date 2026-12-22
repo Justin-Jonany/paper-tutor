@@ -206,6 +206,7 @@ class Flight:
         self.started = time.monotonic()
         self.cut = threading.Event()
         self.done = False            # the request has ended; only its slot is still being emptied
+        self.company = False         # another table was being read at some time during this one
 
     def piece(self):
         self.got += 1
@@ -241,6 +242,7 @@ class TableQueue:
         self._cond = threading.Condition()
         self._last_activity = float("-inf")   # when a question or a switch last asked the queue to give way
         self._flights = {}                    # (paper, block) -> Flight
+        self._alone = False                   # a read failed beside others: one at a time until one succeeds
         self._yielding = 0                    # callers waiting for cut requests to end: no table is started meanwhile
         self._stop = threading.Event()
         self._wake = threading.Event()
@@ -515,12 +517,10 @@ class TableQueue:
             pending = set(self.store.pending(m["id"], [j["block"] for j in jobs], version, {j["block"]: j["hash"] for j in jobs}))
             if pending and m.get("tables_version") == version:
                 # a reading went stale (the paper was parsed again): readings apply all together or not at all
-                with self._mutex:
-                    self._mark(m["id"], None)
+                self._mark_between_answers(m["id"], None)
             if not pending:
-                if m.get("tables_version") != version:   # a stop between the last record and the mark, or a new reader
-                    with self._mutex:
-                        self._mark(m["id"], version)
+                if m.get("tables_version") != version:   # the last record is in, or a new reader
+                    self._mark_between_answers(m["id"], version)
                 continue
             first = next((j for j in jobs if j["block"] in pending and not j.get("shares")   # a shared table waits for its first
                           and (m["id"], j["block"]) not in flying), None)
@@ -550,13 +550,24 @@ class TableQueue:
             return False
         return self._start(*todo, version, now)
 
+    def _mark_between_answers(self, pid, version):
+        """Marking changes the paper's text, and an answer reads it more than once: only while none is being written
+        (a table beside an answer may be the paper's last). Refused, it is tried again at the next look."""
+        if not self.gate.acquire(blocking=False):
+            return
+        try:
+            with self._mutex:
+                self._mark(pid, version)
+        finally:
+            self.gate.release()
+
     def _may_add(self, job):
         """Whether one more table may go beside those in flight. The first always may."""
         with self._cond:
             flights = list(self._flights.values())
         if not flights:
             return True
-        if len(flights) >= self._slots() or self._pressure() >= PRESSURE_SHORT:
+        if self._alone or len(flights) >= self._slots() or self._pressure() >= PRESSURE_SHORT:
             return False
         # The window arithmetic. The chat's slot may fill up to its own limit (40,960 of 65,536 tokens for the 9B),
         # so the tables together, each at its worst (table_tokens: at most about 5,100 for a 4 Mpx picture, 600 of
@@ -572,6 +583,9 @@ class TableQueue:
             self._why = ""
             return True
         if not self._may_add(job):
+            return False
+        if self.gate.locked():   # before the picture: it would only be thrown away
+            self._why = "an answer is being written"
             return False
         self._working = pid
         try:
@@ -604,7 +618,11 @@ class TableQueue:
                     return False
                 if slot is None and self._forget:
                     self._forget()   # the chat's own slot is about to hold a picture, not the paper
+                others = [f for f in self._flights.values() if not f.done]
                 flight = self._flights[pid, job["block"]] = Flight(pid, job, slot)
+                if others:
+                    for f in [flight, *others]:
+                        f.company = True
                 self._why = ""
             threading.Thread(target=self._fly, args=(flight, m, version, png), daemon=True, name="table-read").start()
         finally:
@@ -626,10 +644,12 @@ class TableQueue:
                 return   # not a failure and not counted: the table stays in line
             except Exception as e:
                 if not flight.cut.is_set():
-                    self._failed(m, job, version, e)
+                    self._failed(m, job, version, e, flight.company)
                 return
+            if flight.cut.is_set() and rec["status"] == "kept":
+                return   # an answer that ended while being cut off (the engine may be going away) says nothing of the table
             self._store(m, job, version, rec)
-            self._problem = ""
+            self._problem, self._alone = "", False
         except Exception as e:   # storing it failed: it is read again after a pause
             self._pause_until = time.monotonic() + self.retry_pause
             print(f"[tables] {flight.pid}/{job['block']}: {one_line(e)}", file=sys.stderr, flush=True)
@@ -647,7 +667,14 @@ class TableQueue:
                 erase_slot(self._url(), flight.slot)
             self._wake.set()
 
-    def _failed(self, m, job, version, error):
+    def _failed(self, m, job, version, error, company=False):
+        if company:   # one bad table can end every request on the server: it is found by reading one at a time
+            print(f"[tables] {m['id']}/{job['block']}: reading failed beside others, not counted: {one_line(error)}",
+                  file=sys.stderr, flush=True)
+            self._alone = True
+            self._problem = "the picture reader failed; trying again"
+            self._pause_until = time.monotonic() + self.retry_pause
+            return
         key = (m["id"], job["block"])
         self._failures[key] = n = self._failures.get(key, 0) + 1
         print(f"[tables] {m['id']}/{job['block']}: reading failed ({n} of {MAX_FAILURES}): {one_line(error)}",
@@ -665,21 +692,28 @@ class TableQueue:
                                       "unverified": [], "missing": [], "fallback": job["fallback"], "seconds": 0})
 
     def _store(self, m, job, version, rec):
-        """Keep a record, unless the paper was deleted (or replaced) while its table was being read. When this was
-        the paper's last table, tell the library to apply the readings."""
+        """Keep a record, unless the paper was deleted (or replaced) while its table was being read."""
         pid = m["id"]
         with self._mutex:
             cur = self.lib.get(pid)
             if cur is None or cur.get("sha256") != m.get("sha256") or cur.get("state") != "ready":
                 return
-            self.store.put(pid, version, {**rec, "jobhash": job["hash"]})
+            if not self._put(pid, version, rec, job["hash"]):
+                return
             self._failures.pop((pid, job["block"]), None)
             plan = self._plans.get(pid)
             if plan and plan["jobs"] is not None:
                 self._share_records(pid, plan["jobs"], version)
-            if plan and plan["jobs"] is not None and not self.store.pending(
-                    pid, [j["block"] for j in plan["jobs"]], version, {j["block"]: j["hash"] for j in plan["jobs"]}):
-                self._mark(pid, version)
+
+    def _put(self, pid, version, rec, jobhash):
+        """Store a record under the block its reading was made for, which a new parse may have moved; False when no
+        block reads like that any more."""
+        with self.lib._lock:
+            block = self.lib.block_with_hash(pid, jobhash.split(":")[0], rec["block"])
+            if block is None:
+                return False
+            self.store.put(pid, version, {**rec, "block": block, "jobhash": jobhash})
+        return True
 
     def _mark(self, pid, version):
         cur = self.lib.get(pid)
@@ -706,8 +740,7 @@ class TableQueue:
             rec = tableread.shared_record(j, root)
             mine = have.get(j["block"])
             if not mine or any(mine[k] != rec[k] for k in ("status", "text", "reason")):
-                self.store.put(pid, version, {**rec, "jobhash": j["hash"]})
-                stored = True
+                stored = self._put(pid, version, rec, j["hash"]) or stored
         return stored
 
     def _share(self, m, jobs, version):

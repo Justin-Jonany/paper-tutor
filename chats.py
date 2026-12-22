@@ -492,17 +492,16 @@ class ChatStore:
             msgs = self._with_siblings(cid, rows)
         return (msgs[0] if q_id else None), msgs[-1]
 
-    def remap_blocks(self, paper_id, moved):
-        """A paper was parsed again and block ids changed (`moved`: {old id: new id, or None when the block cannot
-        be told}): highlights and the attachments of questions follow their blocks, or lose the id rather than name
-        another block. Their page, rects, box and quoted text are their own and stay."""
-        def lead(m):
-            new = moved.get(m.group(1), m.group(1))
-            return f"[{new}] " if new else ""
+    def remap_blocks(self, paper_id, place):
+        """A paper was parsed again and block ids may name other blocks. `place(page, text, old id, boxes)` gives the
+        id that holds that text now, or None: highlights and the attachments of questions follow it. Their page, rects,
+        box and quoted text are their own and stay. Asking by the text makes a second run change nothing."""
         with self._tx() as db:
-            for row in db.execute("SELECT id, block_id FROM highlights WHERE paper_id = ?", (paper_id,)).fetchall():
-                if row["block_id"] in moved:
-                    db.execute("UPDATE highlights SET block_id = ? WHERE id = ?", (moved[row["block_id"]], row["id"]))
+            for row in db.execute("SELECT id, page, rects, text, block_id FROM highlights "
+                                  "WHERE paper_id = ? AND block_id IS NOT NULL", (paper_id,)).fetchall():
+                new = place(row["page"], row["text"], row["block_id"], json.loads(row["rects"]))
+                if new != row["block_id"]:
+                    db.execute("UPDATE highlights SET block_id = ? WHERE id = ?", (new, row["id"]))
             rows = db.execute("SELECT m.id, m.meta FROM messages m JOIN chats c ON c.id = m.chat_id "
                               "WHERE c.paper_id = ? AND m.role = 'user'", (paper_id,)).fetchall()
             for row in rows:
@@ -510,10 +509,14 @@ class ChatStore:
                 atts = meta.get("attachments") or []
                 before = json.dumps(atts)
                 for a in atts:
-                    if a.get("type") == "quote" and a.get("block_id") in moved:
-                        a["block_id"] = moved[a["block_id"]]
-                    elif a.get("type") == "region" and a.get("text"):   # each line of its text is led by the block's id
-                        a["text"] = re.sub(r"(?m)^\[(b[0-9]+)\] ", lead, a["text"])
+                    if a.get("type") == "quote" and a.get("block_id"):
+                        a["block_id"] = place(a["page"], a.get("text"), a["block_id"], None)
+                    elif a.get("type") == "region" and a.get("text"):
+                        # each block's text is led by its id; its first line is enough to tell the block by
+                        def lead(m):
+                            new = place(a["page"], m.group(2).removesuffix(" [cut]"), m.group(1), [a["box"]])
+                            return (f"[{new}] " if new else "") + m.group(2)
+                        a["text"] = re.sub(r"(?m)^\[(b[0-9]+)\] (.*)", lead, a["text"])
                 if json.dumps(atts) != before:
                     db.execute("UPDATE messages SET meta = ? WHERE id = ?", (json.dumps(meta), row["id"]))
 

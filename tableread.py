@@ -28,7 +28,7 @@ from pathlib import Path
 
 import pymupdf
 
-from pdfparse import ROW, cell_text, is_number, table_text   # the reading is written in the parser's own row shape
+from pdfparse import ROW, cell_text, drop_typed, is_number, table_text   # the reading is written in the parser's own row shape
 
 DB_NAME = "tables.db"
 RULES_VERSION = 10         # bump when the box rules, the number check or decide's thresholds change
@@ -207,6 +207,8 @@ def table_jobs(pdf_path, blocks):
     above = _convention(blocks, by_id) > 0
     jobs, cache, planned = [], {}, []
     with pymupdf.open(str(pdf_path)) as doc:
+        for i in range(doc.page_count):
+            drop_typed(doc, i)
         for b in blocks:
             fallback = False
             if b["type"] == "table":
@@ -317,6 +319,7 @@ def _text_dir(page, rect):
 def render(pdf_path, job, dpi=DPI):
     """PNG bytes of the job's box, turned so its text runs left to right, at most MAX_PIXELS pixels."""
     with pymupdf.open(str(pdf_path)) as doc:
+        drop_typed(doc, job["page"] - 1)
         page = doc[job["page"] - 1]
         r = pymupdf.Rect(*job["box"]) & page.rect
         dx, dy = _text_dir(page, r)

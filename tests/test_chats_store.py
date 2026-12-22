@@ -540,7 +540,12 @@ def test_after_a_paper_is_parsed_again_highlights_and_quotes_follow_their_blocks
     user, _ = store.begin_turn(cid, None, "why?", atts, False)
     marks = [store.add_highlight("p", 1, [[0, 0, 1, 1]], t, block_id=b)["id"] for t, b in (("x", "b1"), ("y", "b2"), ("z", "b3"))]
     other = store.add_highlight("q", 1, [[0, 0, 1, 1]], "w", block_id="b1")["id"]
-    store.remap_blocks("p", {"b1": "b2", "b2": None})   # b1 is now b2, what was b2 cannot be told
+    now = {"kept words": "b2", "other words": None, "x": "b2", "y": None, "z": "b3", "one [b1]": "b2", "two": None, "three": "b3"}
+
+    def place(page, text, old, boxes):   # b1 is now b2, what was b2 cannot be told
+        return now[text]
+    store.remap_blocks("p", place)
+    store.remap_blocks("p", place)       # asked by the text, so a second run changes nothing
     got = store.history(cid, user["id"])[-1][2]
     assert [a.get("block_id") for a in got[:2]] == ["b2", None] and got[0]["text"] == "kept words"
     assert got[2]["text"] == "[b2] one [b1]\ntwo\n[b3] three"

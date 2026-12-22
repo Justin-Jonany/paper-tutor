@@ -3,12 +3,14 @@ import hashlib
 import io
 import json
 import os
+import shutil
 import re
 import signal
 import subprocess
 import sys
 import threading
 import time
+from pathlib import Path
 from urllib.error import HTTPError, URLError
 
 import pytest
@@ -17,6 +19,7 @@ import library
 import pdfparse
 import tableread as T
 from conftest import FIX, PAPER_ID, make_package, make_pdf
+from standin import wait_for
 
 GOOD = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")
 
@@ -1175,7 +1178,7 @@ def test_a_paper_made_by_an_older_parser_is_parsed_again_and_keeps_its_custom_ti
     assert lib.reparse_next() is None   # made by this parser: nothing to do
     lib.rename(pid, "My own title")
     fresh = json.loads(lib.blocks_path(pid).read_text())
-    old = age(lib, pid, id="b99") if len(fresh["blocks"]) == 1 else age(lib, pid)
+    age(lib, pid)
     before = lib.load_paper(pid)
     assert lib.reparse_next() == pid
     now = json.loads(lib.blocks_path(pid).read_text())
@@ -1183,7 +1186,7 @@ def test_a_paper_made_by_an_older_parser_is_parsed_again_and_keeps_its_custom_ti
     meta = lib.get(pid)
     assert meta["state"] == "ready" and meta["title"] == "My own title" and "reparse" not in meta
     assert not (lib.root / library.REPARSE / pid).exists() and lib.reparse_next() is None
-    assert heard == [(pid, library.moved_blocks(old["blocks"], now["blocks"]))]
+    assert heard == [(pid,)] and "remap" not in meta
 
 
 def test_a_paper_stays_usable_while_and_after_a_second_parse_that_fails_and_it_is_not_retried(tmp_path, monkeypatch):
@@ -1218,14 +1221,161 @@ def test_a_paper_deleted_while_it_is_parsed_again_stays_deleted(tmp_path, monkey
     assert not (lib.root / pid).exists() and lib.list_papers() == []
 
 
-def test_blocks_that_kept_their_content_are_found_under_their_new_ids_and_doubtful_ones_are_not():
-    block = lambda i, text, y=0, page=1: {"id": i, "type": "paragraph", "text": text, "page": page, "bbox": [0, y, 9, y + 9]}
-    old = [block("b1", "alpha"), block("b2", "twin", 20), block("b3", "twin", 40), block("b4", "gone", 60), block("b5", "moved", 80)]
-    new = [block("b1", "a new heading", 90), block("b2", "alpha"), block("b3", "twin", 20), block("b4", "twin", 40),
-           block("b5", "moved", 81)]
-    assert library.moved_blocks(old, new) == {"b1": "b2", "b2": "b3", "b3": "b4", "b4": None}
-    # two blocks that nothing tells apart are not guessed at
-    assert library.moved_blocks([block("b1", "x", 1), block("b2", "x", 2)], [block("b7", "x", 3), block("b8", "x", 4)]) == {"b1": None, "b2": None}
+def pb(i, text, y=0, page=1, type="paragraph"):
+    return {"id": i, "type": type, "text": text, "page": page, "bbox": [0, y, 9, y + 9]}
+
+
+def test_an_id_is_kept_only_where_the_block_still_holds_the_quoted_text():
+    at = library.place_block
+    blocks = [pb("b1", "Alpha beta, gam-ma."), pb("b2", "delta"), pb("b3", "delta", 20), pb("b4", "Results", page=9)]
+    assert at(1, "beta gamma", "b1", blocks) == "b1"          # letters and digits only
+    assert at(1, "beta gamma", "b2", blocks) == "b1"          # another block has that id now: the one that holds it
+    assert at(1, "delta", "b3", blocks) == "b3"
+    assert at(1, "delta", "b9", blocks) is None               # two hold it
+    assert at(1, "delta", "b9", blocks, [[0, 22, 5, 25]]) == "b3"   # where the highlight is tells them apart
+    assert at(1, "not there", "b1", blocks) is None
+    # the three wrong matches: a picture that is gone, a heading dropped here and added elsewhere, a twin gone
+    assert at(3, "a label", "b1", [pb("b4", "", 600, 3, "figure")]) is None
+    assert at(3, "Results", "b1", blocks) is None
+    twins = [pb("b1", "x = 1", 300), pb("b2", "x = 1", 700)]
+    assert at(1, "x = 1", "b1", twins, [[0, 100, 9, 109]]) is None
+    # a table's text is rows that name their columns: the words of the quoted row are all in it
+    table = [pb("b5", "- Item = P; Score = 12.5\n- Item = Q; Score = 13.0", type="table")]
+    assert at(1, "Q 13.0", "b5", table) == "b5" and at(1, "Q 14.0", "b5", table) is None
+
+
+def test_the_swap_waits_for_the_question_lock_and_the_parse_does_not(tmp_path, monkeypatch):
+    lib, pid = parsed(tmp_path)
+    old = age(lib, pid)
+    lib.gate, ran = threading.Lock(), []
+    real = library.Library._run_parser
+
+    def parse(self, *a):
+        data = real(self, *a)
+        ran.append(self.gate.locked())
+        return data
+    monkeypatch.setattr(library.Library, "_run_parser", parse)
+    lib.gate.acquire()   # an answer is being written
+    t = threading.Thread(target=lib.reparse_next)
+    t.start()
+    assert wait_for(lambda: ran, 60)
+    time.sleep(0.5)
+    assert json.loads(lib.blocks_path(pid).read_text()) == old and t.is_alive()
+    lib.gate.release()
+    t.join(30)
+    assert json.loads(lib.blocks_path(pid).read_text())["parser"] == pdfparse.PARSER and not lib.gate.locked()
+    assert ran == [True]
+
+
+def test_a_parse_by_a_newer_parser_than_the_app_has_is_not_repeated(tmp_path, monkeypatch):
+    lib, pid = parsed(tmp_path)
+    monkeypatch.setattr(pdfparse, "PARSER", {"name": "fast", "version": "0"})   # the app started before the file changed
+    before = lib.blocks_path(pid).read_text()
+    assert lib.reparse_next() == pid and lib.reparse_next() is None
+    assert lib.blocks_path(pid).read_text() == before
+
+
+@pytest.mark.parametrize("how", ["raise", "kill"])
+@pytest.mark.parametrize("call", [1, 2, 3])
+def test_a_swap_that_stops_half_way_keeps_the_figures_and_blocks_of_one_parse(tmp_path, monkeypatch, call, how):
+    lib, pid = parsed(tmp_path)
+    old = age(lib, pid)
+    pkg = lib.root / pid
+    (pkg / "figures").mkdir(exist_ok=True)
+    (pkg / "figures" / "b9.png").write_bytes(b"old")
+    real, seen = os.replace, []
+
+    def stop(a, b):
+        if str(b).startswith(str(pkg)) and Path(b).name in ("figures", "figures.old", "blocks.json"):
+            seen.append(b)
+            if len(seen) == call:
+                if how == "kill":
+                    os._exit(9)
+                raise OSError(28, "No space left")
+        return real(a, b)
+    if how == "raise":
+        monkeypatch.setattr(library.os, "replace", stop)
+        lib.reparse_next()
+        monkeypatch.setattr(library.os, "replace", real)
+    else:
+        child = os.fork()
+        if child == 0:
+            library.os.replace = stop
+            lib.reparse_next()
+            os._exit(0)
+        assert os.waitpid(child, 0)[1] >> 8 == 9
+        lib.release()
+        lib = library.Library(lib.root, parallel=1)
+        assert lib.become_owner()
+    assert json.loads(lib.blocks_path(pid).read_text()) == old
+    assert (pkg / "figures" / "b9.png").read_bytes() == b"old" and not (pkg / "figures.old").exists()
+    lib.release()
+
+
+@pytest.mark.parametrize("stopped", ["before the chats", "before meta.json"])
+def test_what_points_at_blocks_follows_at_the_next_start_when_the_last_run_stopped(tmp_path, stopped):
+    lib, pid = parsed(tmp_path)
+    age(lib, pid)
+
+    def fails(pid):
+        raise OSError("the chats cannot be opened")
+    lib.reparsed = fails
+    assert lib.reparse_next() == pid and lib.get(pid)["remap"]
+    if stopped == "before meta.json":   # blocks.json is in, meta.json is as it was while the parse ran
+        meta = lib.get(pid)
+        del meta["remap"]
+        meta["reparse"] = {"parser": pdfparse.PARSER, "attempts": 1}
+        library.write_json(lib.root / pid / "meta.json", meta)
+    heard = []
+    lib.reparsed = heard.append
+    lib.finish_reparsed()
+    assert heard == [pid] and "remap" not in lib.get(pid) and "reparse" not in lib.get(pid)
+    lib.finish_reparsed()
+    assert heard == [pid]
+
+
+@pytest.mark.parametrize("worse", ["empty", "low quality", "half the words"])
+def test_a_new_parse_that_lost_the_paper_does_not_replace_the_old_one(tmp_path, monkeypatch, worse):
+    lib, pid = parsed(tmp_path)
+    old = age(lib, pid)
+    real = library.Library._run_parser
+
+    def parse(self, *a):
+        data = real(self, *a)
+        if worse == "empty":
+            data["blocks"] = []
+        elif worse == "low quality":
+            data["quality"]["low_quality"] = True
+        else:
+            data["blocks"] = [{**data["blocks"][0], "text": "One"}]
+        return data
+    monkeypatch.setattr(library.Library, "_run_parser", parse)
+    assert lib.reparse_next() == pid and lib.reparse_next() is None
+    assert json.loads(lib.blocks_path(pid).read_text()) == old
+
+
+def test_a_paper_whose_meta_names_another_folder_is_left_alone(tmp_path):
+    lib, pid = parsed(tmp_path)
+    age(lib, pid)
+    victim = tmp_path / "elsewhere"
+    shutil.copytree(lib.root / pid, victim)
+    meta = lib.get(pid)
+    library.write_json(lib.root / pid / "meta.json", {**meta, "id": str(victim)})
+    assert lib.reparse_next() is None and (victim / "blocks.json").exists() and (victim / "paper.pdf").exists()
+
+
+def test_a_paper_added_again_with_another_pdf_while_it_was_parsed_again_is_not_overwritten(tmp_path, monkeypatch):
+    lib, pid = parsed(tmp_path)
+    old = age(lib, pid)
+    real = library.Library._run_parser
+
+    def parse(self, *a):
+        data = real(self, *a)
+        library.write_json(lib.root / pid / "meta.json", {**self.get(pid), "sha256": "0" * 64})
+        return data
+    monkeypatch.setattr(library.Library, "_run_parser", parse)
+    assert lib.reparse_next() == pid
+    assert json.loads(lib.blocks_path(pid).read_text()) == old
 
 
 def test_table_readings_follow_their_blocks_to_new_ids(tmp_path):
