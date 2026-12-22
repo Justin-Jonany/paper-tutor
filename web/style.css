@@ -215,6 +215,7 @@ details pre{white-space:pre-wrap;max-height:260px;overflow:auto;margin:6px 0 2px
 .prepare{display:flex;flex-wrap:wrap;gap:4px 6px;align-items:center;padding:0 10px 7px}
 .prepare span{flex-basis:100%;overflow-wrap:anywhere}
 .prepare button{font-size:12px;padding:1px 7px}
+.prepare .pread{background:var(--acc);border-color:var(--acc);color:#fff;font-weight:600}.prepare .pread:hover:not(:disabled){background:var(--acc);filter:brightness(1.1)}
 #packview{display:flex;flex-direction:column;gap:6px;overflow-wrap:anywhere}
 #packview .pback{position:sticky;top:0;z-index:1;background:var(--card);border-color:var(--acc)}   /* the lists are long */
 #packview h3{margin:0;font-size:14px}

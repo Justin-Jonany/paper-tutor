@@ -30,7 +30,8 @@ def test_prepare_cancel_and_read(page, start_tutor, tmp_path, watched):
     assert notes
     a.answer("text", {"summary": "What it is about.", "sections": [], "notes": notes, "terms": [], "questions": [], "figures": []})
     card.get_by_role("button", name="Prepare with Claude").click()
-    expect(card.locator(".pstatus")).to_contain_text("Prepared with Claude, 1 note, 0 dropped")
+    expect(card.locator(".pstatus")).to_contain_text("Prepared with Claude, 1 note")
+    expect(card.locator(".prepare button")).to_have_text(["Read", "Prepare again with Claude", "Prepare again offline"])
     card.get_by_role("button", name="Read", exact=True).click()
     view = page.locator("#packview")
     expect(view).to_contain_text("What it is about.")

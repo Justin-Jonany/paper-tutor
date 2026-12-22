@@ -41,7 +41,8 @@ function prepareLine(s) {
   if (s.state === "preparing") return `Preparing ${WRITER[s.by]}: ${s.why}${s.total ? `, step ${Math.min(s.done + 1, s.total)} of ${s.total}` : ""}${note}`;
   if (s.state === "waiting") return `Waiting to be prepared ${WRITER[s.by]}: ${s.why}${note}`;
   if (s.state === "failed") return `Could not be prepared: ${s.why}${note}`;
-  const made = `Prepared ${WRITER[s.by]}, ${plural(s.notes, "note", "notes")}, ${s.dropped} dropped`;
+  const left = s.dropped ? `, ${s.dropped} left out: not supported by the paper` : "";
+  const made = `Prepared ${WRITER[s.by]}, ${plural(s.notes, "note", "notes")}${left}`;
   return (s.state === "stale" ? `${made}. Out of date: the paper has been read again since` : made) + note;
 }
 
@@ -121,9 +122,12 @@ export function createLibrary({ onOpen, onPapers, onRemoved, onDrop, onJump }) {
     if (text) box.append(h("span", { class: s.state === "failed" || s.state === "stale" ? "pstatus pwarn" : "pstatus", text }));
     const button = (cls, label, title, onclick) => h("button", { type: "button", class: cls, title, onclick }, label);
     if (busy) box.append(button("pcancel", "Cancel", "Stop preparing this paper", () => prepare(p, null)));
-    else box.append(button("pclaude", "Prepare with Claude", CLAUDE_TITLE, () => prepare(p, "claude")),
-      button("plocal", "Prepare offline", LOCAL_TITLE, () => prepare(p, "local")));
     if (s.pack) box.append(button("pread", "Read", "Read what was prepared", () => readPack(p)));
+    if (!busy) {
+      const again = s.pack ? " again" : "";
+      box.append(button("pclaude", `Prepare${again} with Claude`, CLAUDE_TITLE, () => prepare(p, "claude")),
+        button("plocal", `Prepare${again} offline`, LOCAL_TITLE, () => prepare(p, "local")));
+    }
     return box;
   }
 
