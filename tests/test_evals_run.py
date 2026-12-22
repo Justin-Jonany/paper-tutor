@@ -251,6 +251,22 @@ def test_a_full_run_needs_a_completed_pilot(tutor_server, engine, tmp_path, caps
     assert len({r["id"] for r in records(out) if r["model_label"] == "m1"}) == 3
 
 
+def test_a_pilot_of_one_set_does_not_unlock_the_other(tutor_server, engine, tmp_path, monkeypatch):
+    engine.script(*[responder()] * 40)
+    out = tmp_path / "r"
+    assert runner(tutor_server, out, "--pilot", "2", "--only", ",".join(QS)) == 0
+    pf = run.pilot_path(out, "m1", "A")
+    assert json.loads(pf.read_text())["set"] == "short"
+    monkeypatch.setattr(common, "LONG_PAPERS", (PAPER,))   # the same goldens, now of a long paper
+    assert runner(tutor_server, out, "--only", ",".join(QS)) == 2
+    old = json.loads(pf.read_text())
+    del old["set"]
+    pf.write_text(json.dumps(old))                         # a pilot from before sets counts as short
+    assert runner(tutor_server, out, "--only", ",".join(QS)) == 2
+    monkeypatch.setattr(common, "LONG_PAPERS", ())
+    assert runner(tutor_server, out, "--only", ",".join(QS)) == 0
+
+
 def test_a_failed_pilot_does_not_unlock_the_full_run(tutor_server, engine, tmp_path):
     engine.script(Turn(status=500), *[responder()] * 5)
     out = tmp_path / "r"
@@ -328,8 +344,13 @@ def test_final_run_without_heldout_is_refused(tutor_server, tmp_path):
 
 
 def test_the_real_split_lists_are_the_five_papers():
-    assert set(common.DEV_PAPERS) == {"2611.32917", "2610.34887"}
-    assert set(common.HELDOUT_PAPERS) == {"2608.12875", "2610.12083", "2611.20423"}
+    assert set(common.DEV_PAPERS) == {"2611.32917", "2610.34887", "2607.27584"}
+    assert set(common.HELDOUT_PAPERS) == {"2608.12875", "2610.12083", "2611.20423", "2608.09064"}
+    # the long papers stay out of a default run, so its questions are the same as before they were added
+    assert common.papers_of("dev") == ["2611.32917", "2610.34887"]
+    assert common.papers_of("heldout") == ["2608.12875", "2610.12083", "2611.20423"]
+    assert common.papers_of("dev", "long") == ["2607.27584"]
+    assert common.papers_of("heldout", "long") == ["2608.09064"]
     assert common.split_of("2608.26762") == "dev"      # the synthetic paper is not held out
 
 

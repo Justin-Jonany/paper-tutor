@@ -319,6 +319,10 @@ def grade_answer(gold, answer):
     g["rule_unparsed"] = not parsed
     lo, hi = outcome_for(present, n, k), outcome_for(present + unknown, n, k)
     outcome = lo if lo == hi and n else "needs_judge"
+    # A figure read by eye comes close, not exact, and an explanation is judged on meaning. Matching
+    # numbers and words can neither fail nor confirm one: a wrong reading may name the right number.
+    if gold["category"] in ("figure", "explain"):
+        outcome = "needs_judge"
     if wording or number_only:   # a forbidden entry said as context may be fine; only a missing fact makes it certain
         outcome = "wrong" if outcome == "wrong" else "needs_judge"
     g["outcome"] = outcome
@@ -338,7 +342,7 @@ ANSWER KEY:
 {answer_key}
 
 REQUIRED FACTS (a correct answer contains all of them, in any wording):
-{required}
+{required}{mistakes}
 
 ANSWER TO GRADE:
 <<<
@@ -370,8 +374,12 @@ class CommandJudge:
         self.errors = 0
 
     def prompt(self, item):
+        mistakes = item.get("forbidden")
+        mistakes = "\n\nMISTAKES (an answer that states one of these as true is not correct):\n" + \
+            "\n".join("- " + f for f in mistakes) if mistakes else ""
         return JUDGE_PROMPT.format(question=item["question"], answer_key=item["answer_key"],
-                                   required="\n".join("- " + f for f in item["required"]), answer=item["answer"])
+                                   required="\n".join("- " + f for f in item["required"]), answer=item["answer"],
+                                   mistakes=mistakes)
 
     def judge_iter(self, items):
         """Yield (index, label) as each call comes back, in the shuffled call order. The caller can write
@@ -415,7 +423,11 @@ def blind_item(item, answer):
     g = item["gold"]
     q = item["turns"][-1] if item["kind"] == "question" else \
         f'{item["turns"][0]} (the user then asks:) {item["turns"][1]}'
-    return {"question": q, "answer_key": g["answer_key"], "required": list(g["required"]), "answer": answer}
+    out = {"question": q, "answer_key": g["answer_key"], "required": list(g["required"]), "answer": answer}
+    # where code cannot grade at all, the judge must also know what makes an answer wrong
+    if g["category"] in ("figure", "explain"):
+        out["forbidden"] = list(g["forbidden"])
+    return out
 
 
 # -------------------------------------------------------------------- main

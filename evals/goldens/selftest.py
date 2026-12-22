@@ -455,6 +455,90 @@ def _with(fn):
     return p
 
 
+def build_long(paper_id="2607.27584"):
+    """The long set on the same synthetic paper: (paper, goldens)."""
+    p = copy.deepcopy(PAPER)
+    p["id"] = paper_id
+    p["sections"][8]["text"] += "\n\nFigure 1: Scores of the variants over the training steps."
+    qs = []
+
+    def add(cat, locs, i, **over):
+        q = question(p, len(qs) + 1, cat, len(qs) in (0, 2, 4, 6), locs, i)
+        q.update(id="%s-q%02d" % (paper_id, len(qs) + 1), paper=paper_id, **over)
+        qs.append(q)
+
+    def two(a, b, idx_a=2, idx_b=4):
+        return [loc(p, idx_a, fact(a), "part", part=1), loc(p, idx_b, fact(b), "part", part=2)]
+
+    for i in (5, 6):
+        add("single_fact", [loc(p, 1, fact(i))], i)
+    for i in (0, 1):
+        add("table_lookup", [loc(p, 4, "Model = %s; Score = %s" % (BIRDS[i], val(i)), table="Table 1")], i)
+    for i in (9, 10):
+        add("method_why", [loc(p, 2, fact(i))], i)
+    for i, (a, b) in enumerate(((15, 16), (11, 17))):
+        add("cross_section", two(a, b, 2, 4 if i == 0 else 9), a, required=["%s points" % val(a), "%s points" % val(b)])
+    qs[-1]["question"] = "Which of the %s and %s systems scored higher, and by how much?" % (BIRDS[11], BIRDS[17])
+    add("appendix_only", [loc(p, 7, fact(13))], 13)
+    add("not_in_paper", [], 18, required=["States the paper does not report this."], cited_single=False,
+        question="What was the %s %s ratio for the %s model?" % (SHAPES[18], FRUITS[18], BIRDS[18]))
+    for i in (19, 20):
+        add("figure", [loc(p, 8, "Figure 1: Scores of the variants over the training steps.")], i,
+            required=["about %s points" % val(i)], note="Read the height of the %s bar." % BIRDS[i])
+    for i, (a, b) in enumerate(((21, 22), (12, 14))):
+        # both parts in one section: an explanation need not reach across the paper
+        add("explain", two(a, b, 6, 6) if i == 0 else two(a, b, 2, 7), a, required=["Says what the variant does."])
+    qs[-1]["question"] = "Walk me through how the %s and %s runs differ." % (FRUITS[12], FRUITS[14])
+    add("multi", two(22, 8, 6, 1), 22,
+        required=["Part A: %s points" % val(22), "Part B: %s points" % val(8)],
+        question="Two things: the %s score, and also the %s one?" % (BIRDS[22], BIRDS[8]))
+    return p, {"schema_version": 1, "paper": paper_id, "split": V.LONG_SPLITS[paper_id],
+               "questions": qs, "followups": []}
+
+
+def run_long_tests():
+    paper, good = build_long()
+    errs, warns = V.validate(paper, good)
+    check("long set: valid goldens, 0 errors", not errs, "\n".join(errs[:10]))
+
+    def bad(name, fn, expect):
+        g = copy.deepcopy(good)
+        fn(g)
+        errs, _ = V.validate(paper, g)
+        check("long: %-38s -> %r" % (name, expect), any(expect in e for e in errs), str(errs[:3]))
+
+    bad("14 questions", lambda g: g["questions"].pop(), "expected 15 questions")
+    bad("a followup", lambda g: g["followups"].append(GOOD["followups"][0]), "expected 0 followups")
+    bad("short-set category", lambda g: cat_q(g, "figure").update(category="critique"), "unknown category")
+    bad("counts", lambda g: cat_q(g, "figure").update(category="explain"), "category figure: expected 2")
+    bad("wrong split", lambda g: g.update(split="heldout"), "split must be 'dev'")
+    bad("figure without note", lambda g: cat_q(g, "figure").pop("note"), "figure needs a 'note'")
+    bad("figure not on a caption",
+        lambda g: cat_q(g, "figure")["gold_locations"][0].update(section_index=1, section_title=paper["sections"][1]["title"],
+                                                                 quote=fact(5)), "figure's caption")
+    bad("explain with one part", lambda g: cat_q(g, "explain")["gold_locations"].pop(), "explain needs 2+ 'part'")
+    bad("explain with no mistakes", lambda g: cat_q(g, "explain").update(forbidden=[]), "'forbidden' must not be empty")
+    bad("multi point without its part", lambda g: cat_q(g, "multi")["required"].__setitem__(1, "%s points" % val(8)),
+        "multi: every required entry")
+    bad("multi part without a point", lambda g: cat_q(g, "multi")["required"].pop(), "multi: every required entry")
+    bad("multi with its parts swapped",
+        lambda g: cat_q(g, "multi").update(required=["Part A: %s points" % val(8), "Part B: %s points" % val(22)]),
+        "quoted only for another part")
+    for caption in ("Figure 3: Loss.", "Fig. 3. Loss.", "Fig 2: Loss.", "FIGURE 2: LOSS.", "Figure A.1: Loss.",
+                    "Figure S3: Loss.", "Figure 3 | Loss.", "(a) (b) Figure 3: Loss."):
+        check("long: caption accepted %r" % caption, bool(V._CAPTION.match(caption)))
+    for prose in ("As Figure 3 shows, the loss falls quickly.", "Figure 3 shows the loss.",
+                  "The loss is in Figure 3."):
+        check("long: not a caption %r" % prose, not V._CAPTION.match(prose))
+    bad("cross_section in one section",
+        lambda g: cat_q(g, "cross_section")["gold_locations"].__setitem__(
+            1, loc(paper, 3, "Implementation notes follow.", "part", part=2)), "different top-level sections")
+    g = copy.deepcopy(GOOD)
+    g["questions"][0]["category"] = "figure"
+    check("short set still refuses a long category",
+          any("unknown category" in e for e in V.validate(PAPER, g)[0]))
+
+
 def run_number_tests():
     f = V.extract_numbers
     cases = [
@@ -582,6 +666,7 @@ if __name__ == "__main__":
     run_mutations()
     run_equivalent_tests()
     run_review_tests()
+    run_long_tests()
     run_freeze_tests()
     run_cli_test()
     run_real_papers()

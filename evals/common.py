@@ -17,8 +17,10 @@ DATA_DIR = GOLDENS_DIR / "data"
 
 # The one place that says which papers are held out. Everything else (run.py's
 # guard, report.py's item-text rule) reads these two names at call time.
-DEV_PAPERS = ("2611.32917", "2610.34887")
-HELDOUT_PAPERS = ("2608.12875", "2610.12083", "2611.20423")
+DEV_PAPERS = ("2611.32917", "2610.34887", "2607.27584")
+HELDOUT_PAPERS = ("2608.12875", "2610.12083", "2611.20423", "2608.09064")
+# The long papers among them: their question sets are run only when asked for (--set long).
+LONG_PAPERS = ("2607.27584", "2608.09064")
 
 
 def strip_version(paper_id):
@@ -41,8 +43,9 @@ def cli_envelope(stdout):
     return data if isinstance(data, dict) else None
 
 
-def papers_of(split):
-    return list(HELDOUT_PAPERS if split == "heldout" else DEV_PAPERS)
+def papers_of(split, which="short"):
+    papers = HELDOUT_PAPERS if split == "heldout" else DEV_PAPERS
+    return [p for p in papers if (p in LONG_PAPERS) == (which == "long")]
 
 
 def _load_validate():

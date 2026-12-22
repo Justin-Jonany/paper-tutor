@@ -101,6 +101,16 @@ def test_the_result_line_is_what_grade_and_report_read(arm):
     assert gr == 0 and [g["id"] for g in grades] == [Q1] and grades[0]["outcome"] in grade.LABELS + ("needs_judge",)
 
 
+def test_figure_questions_are_left_out_and_counted(arm, tmp_path, capsys):
+    d = json.loads(GOLDENS.read_text())
+    d["questions"][0]["category"] = "figure"
+    other = tmp_path / "with-figure.json"
+    other.write_text(json.dumps(d))
+    rc, recs = arm("ok", "--goldens", str(other), "--only", f"{Q1},{Q2}")
+    assert rc == 0 and [r["id"] for r in recs] == [Q2] and len(arm.calls()) == 1
+    assert "left out 1 figure question(s)" in capsys.readouterr().out
+
+
 def test_a_rerun_skips_finished_items(arm):
     arm("ok", "--only", f"{Q1},{Q2}")
     assert len(arm.calls()) == 2

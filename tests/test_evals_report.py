@@ -38,6 +38,16 @@ def run_report(rf, gf, *extra):
     return out.read_text()
 
 
+def test_figure_questions_are_also_left_out_of_a_total_and_their_refusals_are_not_false(tmp_path):
+    text = run_report(*write(tmp_path, [
+        rec("m", "A", "q1", "single_fact", "wrong", refused=True, false_refusal=True),
+        rec("m", "A", "q2", "figure", "wrong", refused=True, false_refusal=True)]))
+    assert "| all | 2 | 0 (0.0%) | 0 (0.0%) | 2 (100.0%) | 0 (0.0%) | 0 | 1 |" in text
+    assert "| all but figure | 1 | 0 (0.0%) | 0 (0.0%) | 1 (100.0%) | 0 (0.0%) | 0 | 1 |" in text
+    assert "| figure | 1 | 0 (0.0%) | 0 (0.0%) | 1 (100.0%) | 0 (0.0%) | 0 | 0 |" in text
+    assert "all but figure" not in run_report(*write(tmp_path, [rec("m", "A", "q1", "single_fact", "correct")]))
+
+
 # ---- bootstrap -----------------------------------------------------------------
 def test_bootstrap_of_a_constant_difference_is_a_point():
     assert report.bootstrap_ci([1.0] * 20) == (1.0, 1.0)
