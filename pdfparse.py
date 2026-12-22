@@ -1813,25 +1813,30 @@ def stacked(prev, b):
 
 def merge_continuations(flat):
     """Join a paragraph to the one before it when the text clearly runs on across a column or page break."""
-    out, prev = [], None
+    out, prev, last = [], None, None          # last: the latest part of prev, where its text now ends
     for b in flat:
         if b.type in ("figure", "table", "caption", "footnote"):
             out.append(b)
             continue
+        # Spaced-out text is mostly joined before it gets here, so two things matter more: the page of the
+        # latest part (not the first) and a footnote number set after the full stop.
+        end = last if prev is not None and prev.step else prev
+        ending = re.sub(r"(?<=[.?!])\d{1,3}$", "", prev.text) if prev is not None and prev.step else prev and prev.text
         if (prev is not None and b.type == "paragraph" and prev.type == "paragraph" and b.zone == prev.zone
                 and b.hc is None and prev.hc is None and b.zone not in ("references", "front")
                 and abs(b.size - prev.size) < .6
                 # in spaced-out text one full line at the foot of a page is often all that is on it
                 and (prev.nlines >= 2 or prev.step and prev.w > .8 * b.w)
-                and (b.page != prev.page or b.y0 < prev.y0 - 2 or stacked(prev, b))
-                and (not re.search(r"[.?!:;”\")]$", prev.text) or b.text[:1].islower())):
+                and (b.page != end.page or b.y0 < end.y0 - 2 or stacked(prev, b))
+                and (not re.search(r"[.?!:;”\")]$", ending) or b.text[:1].islower())):
             if b.page == prev.page and b.y0 > prev.y0:
                 prev.y1 = b.y1
             prev.text = join_text([prev.text, b.text])
             prev.words = len(prev.text.split())
+            last = b
             continue
         out.append(b)
-        prev = b
+        prev = last = b
     return out
 
 
