@@ -23,6 +23,7 @@ import sqlite3
 import sys
 import threading
 import time
+import traceback
 import urllib.parse
 from collections import Counter
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -1141,13 +1142,18 @@ def blocks_hash(pid):
 
 
 def cite_answer(pid, answer, sources, quoted, had_ids):
-    """What is stored and shown about an answer's citations: chosen by code, off the engine (citations.cite)."""
-    out = citations.cite(answer, cite_blocks(pid), sources, quoted, had_ids)
-    # The start of the parser's own text of each cited block: how the citation finds its block after a new parse.
-    text = {b.get("id"): str(b.get("text") or "") for b in paper_blocks(pid) if isinstance(b, dict)}
-    for item in out["items"]:
-        item["find"] = text.get(item["id"], "")[:300]
-    return {**out, "blocks": blocks_hash(pid)}
+    """What is stored and shown about an answer's citations: chosen by code, off the engine (citations.cite). It never
+    raises: an answer is stored and finished whether or not it could be cited."""
+    try:
+        out = citations.cite(answer, cite_blocks(pid), sources, quoted, had_ids)
+        # The start of the parser's own text of each cited block: how the citation finds its block after a new parse.
+        text = {b.get("id"): str(b.get("text") or "") for b in paper_blocks(pid) if isinstance(b, dict)}
+        for item in out["items"]:
+            item["find"] = text.get(item["id"], "")[:300]
+        return {**out, "blocks": blocks_hash(pid)}
+    except Exception:
+        traceback.print_exc()
+        return {"items": [], "uncited": [], "blocks": None}
 
 
 def mark_reread(view):
@@ -1168,7 +1174,7 @@ def cite_blocks(pid):
     for s in (load_paper(pid) or {}).get("sections", []):
         for b in s["blocks"]:
             # `raw` is the parser's own text: a region sends it even where a reading has replaced it.
-            entry = {**b, "raw": out.get(b["id"], {}).get("text", "")}
+            entry = {**b, "section": s["title"], "raw": out.get(b["id"], {}).get("text", "")}
             out[b["id"]] = entry
             if b.get("caption"):   # merged into its table: citing it means the table
                 out[b["caption"]] = entry

@@ -7,6 +7,7 @@ sentence right. The model is not asked to cite and what it reads carries no ids.
 import collections
 import math
 import re
+import time
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
 # ---- numbers ------------------------------------------------------------------
@@ -89,35 +90,40 @@ def amount_supported(m, pos, neg):
 # ---- sentences ------------------------------------------------------------------
 _ABBREV = re.compile(r"(?:\bet al|\bfigs?|\beqs?|\bsecs?|\bapp|\bvs|\be\.g|\bi\.e|\bcf|\bno|\btab|\bapprox|\bpp?)\.$", re.I)
 _SPLIT = re.compile(r"(?<=[.!?])(?<![\d\s]\.\.)[\"')\]*_]*\s+(?=[\"'(*_]*[A-Z0-9])")
+_TAIL = 16   # longer than any abbreviation: searching only the end of a line keeps long lines quick
 
 
+def _is_row(line):
+    return line.lstrip().startswith("|")
 
 
 def _sentences(text):
-    """The sentences of an answer. Heading lines claim nothing; the lines of a Markdown table are one piece."""
+    """(sentence, whether it can be cited) of an answer. A heading line can not: it only has its numbers checked. The
+    lines of a Markdown table are one piece, with its line breaks kept."""
     lines, in_table = [], False
     for line in text.split("\n"):
         if re.match(r"\s*#{1,6}\s", line):
+            lines.append([line, False, True])
             in_table = False
             continue
-        table = line.lstrip().startswith("|")
+        table = _is_row(line)
         if table and in_table:
-            lines[-1][0] += " " + line
+            lines[-1][0] += "\n" + line
         else:
-            lines.append([line, table])
+            lines.append([line, table, False])
         in_table = table
     out = []
-    for line, table in lines:
+    for line, table, heading in lines:
         # list markers, and a number that labels its line ("**2**: partly"), are not claims
         line = re.sub(r"^\s*(?:(?:#{1,6}\s+|>\s*|[-*+]\s+|\d+[.)]\s+)\s*)?(?:[*_]+\d+[.)](?=\s))?"
                       r"(?:[*_]*\d+[*_]*\s*:(?=[*_]*\s))?", "", line)
         parts, start = [], 0
         for m in [] if table else _SPLIT.finditer(line):
-            if not _ABBREV.search(line[start:m.start()]):
+            if not _ABBREV.search(line[max(start, m.start() - _TAIL):m.start()]):
                 parts.append(line[start:m.end()])
                 start = m.end()
         parts.append(line[start:])
-        out += [s.strip() for s in parts if s.strip()]
+        out += [(x.strip(), not heading) for x in parts if x.strip()]
     return out
 
 
@@ -130,9 +136,12 @@ _REFERENCE = re.compile(
     r"(?:\s*(?:and|or|to|,|-|–)\s*\d+(?:\.\d+)*[a-z]?(?![\w%]|\.\d))*"
     r"|(?:table|tab\.|figure|fig\.?|section|sec\.?|§|eq\.?|equation|appendix|step|algorithm|line|page|p\.)" + _NUMBERED +
     r"(?:\s*[-–]\s*\d+(?:\.\d+)*[a-z]?(?![\w%.]))?)", re.I)
-_DISPLAY = re.compile(r"```[\s\S]*?(?:```|\Z)|~~~[\s\S]*?(?:~~~|\Z)|\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]")   # code and set formulas
-_MATH = re.compile(r"```[\s\S]*?(?:```|\Z)|`[^`\n]*`|\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|\\\([\s\S]+?\\\)"
+_DISPLAY = re.compile(r"```[\s\S]*?(?:```|\Z)|~~~[\s\S]*?(?:~~~|\Z)|\$\$[\s\S]+?\$\$|\\\[(?:(?!\\\[)[\s\S])+?\\\]")   # code and set formulas
+_MATH = re.compile(r"```[\s\S]*?(?:```|\Z)|`[^`\n]*`|\$\$[\s\S]+?\$\$|\\\[(?:(?!\\\[)[\s\S])+?\\\]|\\\((?:(?!\\\()[\s\S])+?\\\)"
                    r"|(?<![\\$\w])\$(?!\s)[^$\n]+?(?<!\s)\$(?![\d$])")
+
+
+_NAMED = re.compile(r"[A-Za-z\u00aa\u00b5\u00ba\u00c0-\u00d6\u00d8-\u00f6\u00f8-\u024f\u0370-\u03ff\u1e00-\u1fff][\-_.@]?$")
 
 
 def _claimed(sentence):
@@ -140,7 +149,7 @@ def _claimed(sentence):
     a name such as "GPT-4", "L12" or "R@5"."""
     s = LATEX_NOISE.sub(" ", _REFERENCE.sub(" ", sentence))
     return [m for m in NUM_RX.finditer(s)
-            if not re.search(r"[^\W\d_][\-_.@]?$", s[:m.start()]) and not _marker(s, m)]
+            if not _NAMED.search(s[max(0, m.start() - 2):m.start()]) and not _marker(s, m)]
 
 
 def _marker(s, m):
@@ -148,7 +157,7 @@ def _marker(s, m):
     before = s[:m.start()]
     return (s[m.end():m.end() + 1] == ")" and m.group(0).isdigit() and (not before or before[-1] in " \t:;,")
             and before.count("(") <= before.count(")")
-            and not re.search(r"[=<>≈]\s*$", before))
+            and before.rstrip()[-1:] not in ("=", "<", ">", "≈"))
 
 
 def _value(m):
@@ -164,19 +173,27 @@ def _significant(m):
     return len(digits if "." in raw else digits.rstrip("0"))
 
 
-def _rounded(m, printed):
+def _rounded_set(values, exponent):
+    """The values that are printed with more places than 10**exponent, rounded to it."""
+    step, out = Decimal(1).scaleb(exponent), set()
+    for x in values:
+        if x.as_tuple().exponent < exponent:
+            try:
+                out.add(x.quantize(step, ROUND_HALF_UP))
+            except InvalidOperation:
+                pass
+    return out
+
+
+def _rounded(m, printed, cache):
     """Whether a number is one of `printed` rounded to the places it is written with: "97%" for 97.35%."""
     got = _value(m)
     if got is None or m.group(1) or _significant(m) < 2:
         return False
-    step = Decimal(1).scaleb(got.as_tuple().exponent)
-    for x in printed:
-        try:
-            if x.as_tuple().exponent < got.as_tuple().exponent and x.quantize(step, ROUND_HALF_UP) == got:
-                return True
-        except InvalidOperation:
-            pass
-    return False
+    exponent = got.as_tuple().exponent
+    if exponent not in cache:
+        cache[exponent] = _rounded_set(printed, exponent)
+    return got in cache[exponent]
 
 
 # Letters after a digit that make it a quantity ("2B parameters", "64GB"), not part of a name.
@@ -187,49 +204,69 @@ _DATES = {"January", "February", "March", "April", "May", "June", "July", "Augus
           "December", "Jan", "Feb", "Mar", "Apr", "Jun", "Jul", "Aug", "Sep", "Sept", "Oct", "Nov", "Dec"}
 
 
-def _is_name(word, paper):
-    """A capitalised word the paper never writes without the capital: "Opus", not "In", "Only" or "Recall"."""
-    return word not in _DATES and not re.search(r"(?<![\w\-])" + re.escape(word.lower()) + r"(?![\w\-])", paper)
+_DIGITS = r"(?:\d+(?:,\d{3})*(?:\.\d+)?|\.\d+)[A-Za-z]*(?![A-Za-z0-9]|[.,]\d)"
 
 
-def _in_name(m, paper):
-    """Whether a number is part of a name the paper itself prints: digits joined to capital letters ("13F"), or a
-    name and the number after it ("Opus 5.5"). Anything the paper does not print that way stays a claim."""
-    s, digits = m.string, m.group(2)
-    if m.group(1) or m.group(3):
-        return False
-    letters = re.match(r"[A-Za-z]*", s[m.end():]).group(0)
-    token = re.escape(digits + letters) + r"(?![A-Za-z0-9]|[.,]\d)"
-    if letters and letters[0].isupper() and letters not in _UNITS and re.search(r"(?<![\w.,])" + token, paper):
-        return True
-    word = re.search(r"(?<![\w\-])([A-Z][A-Za-z]+) $", s[:m.start()])
-    if not word or "," in digits or _MAGNITUDE.match(s, m.end()) or re.match(r"\s*(?:%|percent\b)", s[m.end():]):
-        return False
-    return (_is_name(word.group(1), paper)
-            and bool(re.search(r"(?<!\w)" + re.escape(word.group(1)) + " " + token, paper)))
+class _Names:
+    """How the paper prints numbers inside names, read once so that each number of an answer is looked up."""
+
+    def __init__(self, paper):
+        self.joined = set(re.findall(r"(?<![\w.,])(" + _DIGITS + ")", paper))
+        self.after = set(re.findall(r"(?<!\w)([A-Z][A-Za-z]+) (?=(" + _DIGITS + "))", paper))
+        # words the paper also writes without a capital: "In", "Only", "Recall" are not names, "Opus" is
+        self.lower = set(re.findall(r"(?<![\w\-])[a-z]+(?![\w\-])", paper))
+
+    def holds(self, m):
+        """Whether a number is part of a name the paper itself prints: digits joined to capital letters ("13F"), or a
+        name and the number after it ("Opus 5.5"). Anything the paper does not print that way stays a claim."""
+        s, digits = m.string, m.group(2)
+        if m.group(1) or m.group(3):
+            return False
+        letters = re.compile(r"[A-Za-z]*").match(s, m.end()).group(0)
+        token = digits + letters
+        if re.match(r"(?![A-Za-z0-9]|[.,]\d)", s[m.end() + len(letters):m.end() + len(letters) + 2]) is None:
+            token = None   # the answer's number goes on: not the token the paper prints
+        if token and letters and letters[0].isupper() and letters not in _UNITS and token in self.joined:
+            return True
+        word = re.search(r"(?<![\w\-])([A-Z][A-Za-z]+) $", s[max(0, m.start() - 200):m.start()])
+        if not word or "," in digits or _MAGNITUDE.match(s, m.end()) or re.match(r"\s*(?:%|percent\b)", s[m.end():m.end() + 20]):
+            return False
+        word = word.group(1)
+        return word not in _DATES and word.lower() not in self.lower and (word, token) in self.after
 
 
-def _computed(m, inputs):
+_INPUTS = 20   # distinct numbers a worked-out one is looked for among: the pairs grow with the square
+
+
+class _Computed:
     """Whether a number is the sum, difference, product, ratio or relative change of two supported numbers of the same
-    sentence, rounded as it is written."""
-    got = _value(m)
-    if got is None or _significant(m) < 2:   # one digit is matched by chance far too often
-        return False
-    step = Decimal(1).scaleb(got.as_tuple().exponent)
-    for i, a in enumerate(inputs):
-        for j, b in enumerate(inputs):
-            if i == j:
-                continue
-            made = [a + b, a - b, a * b]
-            if b:
-                made += [a / b, a / b * 100, (a - b) / b * 100]
-            for x in made:
+    sentence or table row, rounded as it is written."""
+
+    def __init__(self, inputs):
+        values = list(dict.fromkeys(inputs))[:_INPUTS]
+        self.made, self.cache = [], {}
+        for i, a in enumerate(values):
+            for j, b in enumerate(values):
+                if i == j:
+                    continue
+                self.made += [a + b, a - b, a * b]
+                if b:
+                    self.made += [a / b, a / b * 100, (a - b) / b * 100]
+
+    def holds(self, m):
+        got = _value(m)
+        if got is None or _significant(m) < 2:   # one digit is matched by chance far too often
+            return False
+        exponent = got.as_tuple().exponent
+        if exponent not in self.cache:
+            step, out = Decimal(1).scaleb(exponent), set()
+            for x in self.made:
                 try:
-                    if abs(x).quantize(step) == got:
-                        return True
+                    out.add(abs(x).quantize(step))
                 except InvalidOperation:
                     pass
-    return False
+            self.cache[exponent] = out
+        return got in self.cache[exponent]
 
 
 # ---- what an answer says about the paper --------------------------------------------
@@ -285,7 +322,7 @@ def _units(text):
     for line in text.split("\n"):
         start = 0
         for m in [] if line.startswith("- ") else _SPLIT.finditer(line):
-            if not _ABBREV.search(line[start:m.start()]):
+            if not _ABBREV.search(line[max(start, m.start() - _TAIL):m.start()]):
                 yield line[start:m.end()].strip()
                 start = m.end()
         if line[start:].strip():
@@ -306,8 +343,15 @@ def _body(block):
 class _Passage:
     def __init__(self, bid, block, units, text):
         self.id, self.page, self.units = bid, block.get("page"), units
+        self.type, self.section, self.text = block.get("type"), block.get("section") or "", block["text"]
         self.words, self.nums = _words(text), amount_keys(text)
         self.printed = [v for v in map(_value, NUM_RX.finditer(text)) if v is not None]
+        self.rounded, self.read = {}, None
+
+    def unit_keys(self):
+        if self.read is None:
+            self.read = [(_words(u), amount_keys(u), u) for u in self.units]
+        return self.read
 
 
 def _passages(blocks, sources, had_ids):
@@ -334,33 +378,101 @@ def _weights(blocks):
     return {w: math.log((n + 1) / (c + 0.5)) for w, c in df.items()}, math.log((n + 1) / 0.5)
 
 
-def _score(words, nums, total, idf, text_words, held_in):
-    """(numbers of the sentence held, share of its words by rarity weight)."""
-    return (sum(amount_supported(m, *held_in) for m in nums),
-            sum(idf[w] for w in words & text_words) / total if total else 0.0)
+def _distinct(nums):
+    """[(match, how often)] of the numbers that are looked up the same way."""
+    seen = {}
+    for m in nums:
+        key = (m.group(1), m.group(2), m.group(3), amount(m))
+        seen[key] = (seen[key][0], seen[key][1] + 1) if key in seen else (m, 1)
+    return list(seen.values())
 
 
-def _mark_unit(passage, words, nums, total, idf):
+class _Index:
+    """Which passages hold each number and word, so a sentence looks only at those."""
+
+    def __init__(self, passages):
+        self.pos, self.neg, self.words = (collections.defaultdict(set) for _ in range(3))
+        for i, p in enumerate(passages):
+            for v in p.nums[0]:
+                self.pos[v].add(i)
+            for v in p.nums[1]:
+                self.neg[v].add(i)
+            for w in p.words:
+                self.words[w].add(i)
+
+    def holders(self, m):
+        """The passages for which `amount_supported(m, ...)` holds."""
+        sign, out, full = m.group(1), set(), amount(m)
+        minus = sign in ("-", "\u2212")
+        for v in num_values(m):
+            if not minus:
+                out |= self.pos.get(v, set())
+            if sign != "+":
+                out |= self.neg.get(v, set())
+        if full is not None:
+            if not minus:
+                out |= self.pos.get(full, set())
+            out |= self.neg.get(full, set())
+        return out
+
+    def scores(self, distinct, weight, total):
+        """{passage index: (numbers of the sentence held, share of its words by rarity weight)}, zeros left out."""
+        count, share = collections.Counter(), collections.defaultdict(float)
+        for m, times in distinct:
+            for i in self.holders(m):
+                count[i] += times
+        for w in sorted(weight):
+            for i in self.words.get(w, ()):
+                share[i] += weight[w]
+        return {i: (count[i], share[i] / total if total else 0.0) for i in count.keys() | share.keys()}
+
+
+def _mark_unit(passage, distinct, words, total, idf):
     """The one sentence or row of a passage that fits best, or None when none stands out."""
     if len(passage.units) < 2:
         return None
-    scored = sorted(((_score(words, nums, total, idf, _words(u), amount_keys(u)), u) for u in passage.units),
-                    key=lambda x: x[0], reverse=True)
+    scored = [((sum(n for m, n in distinct if amount_supported(m, *keys)),
+                sum(idf[w] for w in words & had) / total if total else 0.0), u) for had, keys, u in passage.unit_keys()]
+    scored.sort(key=lambda x: x[0], reverse=True)
     best, second = scored[0], scored[1]
     return best[1] if best[0] > second[0] and best[0] > (0, 0.0) else None
 
 
+# A sentence that names its place: "Table 3", "Fig. 2", "Section 4.1".
+_NAMES_PLACE = re.compile(r"(?<![A-Za-z])(table|figure|fig\.?|section|sec\.?|§|appendix)\s*((?:[A-Z]\.?)?\d+(?:\.\d+)*|[A-Z](?![A-Za-z]))", re.I)
+
+
+def _is_at(passage, kind, number):
+    """Whether a passage is (part of) the table, figure or section a sentence names."""
+    number = number.rstrip(".")
+    if kind.lower().startswith(("tab", "fig")):
+        word = "table" if kind.lower().startswith("tab") else "fig(?:ure|\\.)?"
+        return bool(passage.type in ("table", "caption", "figure")
+                    and re.match(rf"\s*{word}\s*{re.escape(number)}(?![\w]|\.\d)", passage.text, re.I))
+    return bool(re.match(rf"\s*(?:appendix\s+)?{re.escape(number)}(?![A-Za-z0-9])", passage.section, re.I))
+
+
 def _position(answer, sentence, cursor):
-    """Where a sentence ends in the answer (a character offset), looking from `cursor`; None if it is not found."""
+    """Where a sentence ends in the answer (a character offset), looking from `cursor`; None if it is not found. An end
+    inside a Markdown table is moved to the end of the table: a mark in its middle would split it."""
     for n in (30, 12, 4):
         key = sentence[-n:]
         at = answer.find(key, cursor)
         if at >= 0:
-            end = at + len(key)
-            if sentence.startswith("|"):   # a table: the mark goes after its last line
-                end = answer.find("\n", end) if "\n" in answer[end:] else len(answer)
-            return end
+            return _after_table(answer, at + len(key))
     return None
+
+
+def _after_table(answer, at):
+    if not _is_row(answer[answer.rfind("\n", 0, at) + 1:at]):
+        return at
+    end = answer.find("\n", at)
+    while end >= 0:
+        line_end = answer.find("\n", end + 1)
+        if not _is_row(answer[end + 1:line_end if line_end >= 0 else len(answer)]):
+            return end
+        end = line_end
+    return len(answer)
 
 
 def _restates(words, nums, asked_words, asked_keys):
@@ -368,19 +480,27 @@ def _restates(words, nums, asked_words, asked_keys):
     return len(words - asked_words) <= 1 and len(words) >= 3 and all(amount_supported(m, *asked_keys) for m in nums)
 
 
+# Seconds the whole choice may take, inside the question lock. An answer or a paper large enough to take longer is
+# cited up to where the time ran out.
+LIMIT = 0.7
+
+
 def cite(answer, blocks, sources, quotes=(), had_ids=()):
-    """`blocks` maps every id of the paper to {text, page, type, raw?, caption?}; `sources` are the texts the model was
-    sent (the paper as loaded, search and tool results, quoted passages), `had_ids` blocks it had by id; `quotes` are
-    the texts the reader wrote and selected. Returns {items: [{id, page, at, quote, computed?}],
+    """`blocks` maps every id of the paper to {text, page, type, section?, raw?, caption?}; `sources` are the texts the
+    model was sent (the paper as loaded, search and tool results, quoted passages), `had_ids` blocks it had by id;
+    `quotes` are the texts the reader wrote and selected. Returns {items: [{id, page, at, quote, computed?}],
     uncited: [{numbers, text, asked?}]}: one item per cited sentence, `at` where it ends in the answer and `quote` the
     sentence or row of the passage to mark (None: all of it); and one `uncited` entry per sentence with a number that
     no passage holds (`asked`: the reader wrote it, and it is "in_paper" or "not_in_paper"). A number counts as held
     when a passage prints it, rounds to it in the best passage, or it is worked out from held numbers of its sentence
-    (`computed` on the item)."""
+    or table row (`computed` on the item)."""
+    deadline = time.monotonic() + LIMIT
     passages = _passages(blocks, sources, set(had_ids))
+    index = _Index(passages)
     idf, unseen = _weights(blocks)
     paper = "\n".join(str(b.get("text") or "") for b in blocks.values())
     pos_p, neg_p = amount_keys(paper)
+    names = _Names(paper)
     pos_h, neg_h = set(), set()
     for p in passages:
         pos_h |= p.nums[0]
@@ -388,41 +508,61 @@ def cite(answer, blocks, sources, quotes=(), had_ids=()):
     asked_text = "\n".join(quotes)
     asked_words, asked_keys = _words(asked_text), amount_keys(asked_text)
     items, uncited, cursor = [], [], 0
-    for para in re.split(r"\n[ \t]*\n", _DISPLAY.sub(" ", answer)):
-        for text in _sentences(para):
-            end = _position(answer, text, cursor)
-            cursor = end if end is not None else cursor
-            if refuses(text) or _LACKS.search(text):   # "not in the paper" has nothing to point at
-                continue
-            words, nums = _words(text), _claimed(text)
-            if not nums and (len(words) < 4 or text.rstrip(" *_").endswith(":")):
-                continue
-            weight = {w: idf.get(w, unseen) for w in words}
-            total = sum(weight.values())
-            best, key = None, None
-            for p in passages:
-                k = _score(words, nums, total, weight, p.words, p.nums)
-                if key is None or k > key:
-                    best, key = p, k
-            item = None
-            if best and total and key[1] >= TAU and end is not None and not _restates(words, nums, asked_words, asked_keys):
-                item = {"id": best.id, "page": best.page, "at": end,
-                        "quote": _mark_unit(best, words, nums, total, weight)}
-                items.append(item)
-            held = [m for m in nums if amount_supported(m, pos_h, neg_h)]
-            held += [m for m in nums if m not in held and best and _rounded(m, best.printed)]
-            inputs = [v for v in map(_value, held) if v is not None]
-            made = [m for m in nums if m not in held and _computed(m, inputs)]
-            lacking = [m for m in nums if m not in held and m not in made and not _in_name(m, paper)]
-            if made and item:
-                item["computed"] = True
-            kinds = {}
-            for m in lacking:
-                asked = None
-                if amount_supported(m, *asked_keys):
-                    asked = "in_paper" if amount_supported(m, pos_p, neg_p) else "not_in_paper"
-                kinds.setdefault(asked, {})[m.group(0)] = None
+    pieces = (x for para in re.split(r"\n[ \t]*\n", _DISPLAY.sub(" ", answer)) for x in _sentences(para))
+    for text, citable in pieces:
+        if time.monotonic() > deadline:
+            break
+        end = _position(answer, text, cursor)
+        cursor = end if end is not None else cursor
+        # "not in the paper" and a heading have nothing to point at; their numbers are still checked
+        citable = citable and not (refuses(text) or _LACKS.search(text))
+        words, nums = _words(text), _claimed(text)
+        if not nums and (not citable or len(words) < 4 or text.rstrip(" *_").endswith(":")):
+            continue
+        weight = {w: idf.get(w, unseen) for w in words}
+        total = sum(weight.values())
+        distinct = _distinct(nums)
+        scores = index.scores(distinct, weight, total)
+        at = max(sorted(scores), key=scores.get) if scores else (0 if passages else None)
+        best, key = (None, None) if at is None else (passages[at], scores.get(at, (0, 0.0)))
+        item = None
+        if citable and best and total and key[1] >= TAU and end is not None and not _restates(words, nums, asked_words, asked_keys):
+            target = best
+            named = [m.groups() for m in _NAMES_PLACE.finditer(text)]
+            if named and key[0]:   # the place the sentence names wins when it holds every number the best passage does
+                need = [index.holders(m) for m, _ in distinct]
+                need = [h for h in need if at in h]
+                there = [i for i, p in enumerate(passages)
+                         if all(i in h for h in need) and any(_is_at(p, *n) for n in named)]
+                if there:
+                    target = passages[max(there, key=lambda i: scores.get(i, (0, 0.0)))]
+            item = {"id": target.id, "page": target.page, "at": end,
+                    "quote": _mark_unit(target, distinct, words, total, weight)}
+            items.append(item)
+        kinds = {}
+        # a table is checked row by row: a number is worked out only from the numbers beside it
+        for scope in text.split("\n") if _is_row(text) else [text]:
+            if time.monotonic() > deadline:
+                break
+            here = _claimed(scope) if scope is not text else nums
+            held, rest = [], []
+            for m in here:
+                ok = amount_supported(m, pos_h, neg_h) or (best is not None and _rounded(m, best.printed, best.rounded))
+                (held if ok else rest).append(m)
+            computed = _Computed([v for v in map(_value, held) if v is not None]) if rest else None
+            for m in rest:
+                if computed.holds(m):
+                    if item:
+                        item["computed"] = True
+                elif not names.holds(m):
+                    asked = None
+                    if amount_supported(m, *asked_keys):
+                        asked = "in_paper" if amount_supported(m, pos_p, neg_p) else "not_in_paper"
+                    kinds.setdefault(asked, {})[m.group(0)] = None
+        if kinds:
             plain = _MATH.sub(" ", re.sub(r"\]\([^)\s]*\)", "]", text))   # as the page shows it
+            if not citable:
+                plain = re.sub(r"^\s*#{1,6}\s+", "", plain)
             uncited += [{"numbers": list(found), "text": plain, **({"asked": k} if k else {})}
                         for k, found in kinds.items()]
     return {"items": items, "uncited": uncited}

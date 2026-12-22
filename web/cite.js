@@ -2,11 +2,13 @@
 // a passage the model says it used), the underline on a number no passage holds, and the temporary mark on the page a
 // chip jumps to. Block labels and the words to mark come from the paper: they only ever go in as text.
 import { h } from "./util.js";
-import { blocksFor, mergeRects } from "./selection.js";
+import { blocksFor, mergeRects, noteParse } from "./selection.js";
 import { currentPaper, goToPage, onPageRendered, pageView, whenLaidOut } from "./viewer.js";
 
 const OPEN = "\uE000", CLOSE = "\uE001";
-const PLACE = new RegExp(OPEN + "(\\d+)" + CLOSE, "g");
+// Text of an answer can spell the two characters as entities, so a placeholder also carries what no answer can know.
+const NONCE = Math.random().toString(36).slice(2, 10);
+const PLACE = new RegExp(OPEN + NONCE + ":(\\d+)" + CLOSE, "g");
 const BEST = "The passage that fits this sentence best";
 
 // The answer with a placeholder where each chip goes (`at` counts characters, as the server does), before markdown
@@ -17,27 +19,31 @@ export function placeChips(content, items) {
   for (const [at, i] of order) {
     const i0 = Math.min(at, chars.length);
     const line = chars.slice(chars.lastIndexOf("\n", i0 - 1) + 1, i0).join("");
-    chars.splice(i0, 0, (line.trimStart().startsWith("|") ? "\n\n" : "") + OPEN + i + CLOSE);
+    chars.splice(i0, 0, (line.trimStart().startsWith("|") ? "\n\n" : "") + OPEN + NONCE + ":" + i + CLOSE);
   }
   return chars.join("");
 }
 
 // ---- the blocks of a paper: what a chip says and where it goes ---------------------
-const known = new Map();   // paper id -> Map(block id -> block), once it has arrived
+// Block ids mean something within one parse of a paper only, so the blocks are kept per parse: an answer made after the
+// paper was read again gets the new ones, and one already on the page keeps those it was drawn with.
+const known = new Map();   // "paper id parse" -> Map(block id -> block), once it has arrived
 const waiting = new Map();
-function blockMap(paperId, repaint) {
-  if (known.has(paperId)) return known.get(paperId);
-  if (!waiting.has(paperId)) {
-    waiting.set(paperId, []);
+function blockMap(paperId, parse, repaint) {
+  const key = `${paperId} ${parse || ""}`;
+  if (known.has(key)) return known.get(key);
+  if (!waiting.has(key)) {
+    waiting.set(key, []);
+    noteParse(paperId, parse);
     blocksFor(paperId).then((list) => {
-      const later = waiting.get(paperId);
-      waiting.delete(paperId);
+      const later = waiting.get(key);
+      waiting.delete(key);
       if (!list.length) return;   // could not be read: the next paint asks again
-      known.set(paperId, new Map(list.map((b) => [b.id, b])));
+      known.set(key, new Map(list.map((b) => [b.id, b])));
       later.forEach((f) => f());
     });
   }
-  waiting.get(paperId).push(repaint);
+  waiting.get(key).push(repaint);
   return null;
 }
 function chipLabel(b) {
@@ -53,7 +59,7 @@ function chip(paperId, blocks, item, stale) {
   const note = item.computed ? WORKED : "";
   const said = `Show the passage that fits this sentence best, ${label.replace("p. ", "page ")}` + (note ? `. ${note[0].toUpperCase()}${note.slice(1)}` : "");
   return button({ class: "cite" + (note ? " computed" : ""), "aria-label": said, title: [BEST, note].filter(Boolean).join("\n") },
-    () => showPassage(paperId, item.id, item.quote), label);
+    () => showPassage(paperId, item.id, item.quote, b), label);
 }
 // The paper has been parsed again since the answer: its block ids may name other passages, so only the stored page is used.
 function rereadChip(item) {
@@ -70,7 +76,7 @@ function button(attrs, act, ...kids) {
 export function decorate(root, { checked, paperId, repaint }) {
   if (checked.uncited?.length) underlineUncited(root, checked.uncited);
   if (!checked.items?.length) return;
-  const blocks = blockMap(paperId, repaint);
+  const blocks = checked.stale ? null : blockMap(paperId, checked.blocks, repaint);
   const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
   const nodes = [];
   while (walk.nextNode()) if (walk.currentNode.nodeValue.includes(OPEN)) nodes.push(walk.currentNode);
@@ -229,9 +235,9 @@ function say(text) {
   live.textContent = text;
 }
 
-export async function showPassage(paperId, blockId, quote) {
+export async function showPassage(paperId, blockId, quote, drawn) {
   const seq = ++jumpSeq;
-  const block = (await blocksFor(paperId)).find((b) => b.id === blockId);
+  const block = drawn || (await blocksFor(paperId)).find((b) => b.id === blockId);
   if (currentPaper() === paperId) await whenLaidOut();   // a jump before the PDF is laid out would be lost
   if (seq !== jumpSeq || !block || currentPaper() !== paperId) return;
   clearMark();

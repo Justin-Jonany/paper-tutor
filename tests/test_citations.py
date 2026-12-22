@@ -2,6 +2,7 @@
 turn: what `done` says, the forced search, what is stored and exported."""
 import hashlib
 import json
+import time
 
 import pytest
 
@@ -117,7 +118,7 @@ def test_rounded_and_worked_out_numbers_are_quiet():
 
 
 def test_list_markers_places_names_and_headings_claim_nothing():
-    r = cite("## Results in 2 kilns\n\n1. See Table 7 and Section 3.1.\n2. Recall R@5 and GPT-4 are names.")
+    r = cite("## Results\n\n1. See Table 7 and Section 3.1.\n2. Recall R@5 and GPT-4 are names.")
     assert r["uncited"] == []
 
 
@@ -257,3 +258,109 @@ def test_the_tables_of_a_pack_count_as_the_blocks_text(app, tmp_path, monkeypatc
 @pytest.mark.parametrize("verb", ["explicitly analyze", "examine", "quantify"])
 def test_saying_the_paper_did_not_look_into_something_is_not_cited(verb):
     assert citations._LACKS.search(f"The paper does not {verb} how results change with the number of kilns.")
+
+
+def one_block(text="Method alpha reaches 91.2 and method beta reaches 84.7 at 12 ms on the benchmark suite."):
+    return {"b1": block(text, 2)}
+
+
+def found(answer, blocks=None):
+    blocks = blocks or one_block()
+    return citations.cite(answer, blocks, [b["text"] for b in blocks.values()])
+
+
+def flagged(answer):
+    return [n for u in found(answer)["uncited"] for n in u["numbers"]]
+
+
+def test_a_number_in_a_table_is_worked_out_only_from_its_own_row():
+    rows = "| m | a | b |\n|---|---|---|\n| alpha | 91.2 | 84.7 |\n| beta | 12 | 175.9 |\n| gamma | 91.2 | 103.2 |\n"
+    # 175.9 is the sum of the first row's numbers, not of anything beside it; 103.2 is 91.2 + 12, from two rows
+    assert flagged(rows) == ["175.9", "103.2"]
+    assert flagged("| m | a | b | sum |\n|--|--|--|--|\n| alpha | 91.2 | 84.7 | 175.9 |\n") == []
+
+
+@pytest.mark.parametrize("answer, number", [
+    ("The paper does not report energy, but method alpha reaches 99.9% accuracy.", "99.9%"),
+    ("No information is given; accuracy 55.5% is reported.", "55.5%"),
+    ("## Method alpha reaches 99.9% accuracy", "99.9%")])
+def test_numbers_are_checked_where_nothing_is_cited(answer, number):
+    got = found(answer)
+    assert got["items"] == [] and [u["numbers"] for u in got["uncited"]] == [[number]]
+
+
+@pytest.mark.parametrize("answer", ["方法的准确率为99.9%。", "准确率99.9%。"])
+def test_a_number_glued_to_chinese_text_is_checked(answer):
+    assert flagged(answer) == ["99.9%"]
+
+
+@pytest.mark.parametrize("answer", [
+    "Method alpha accuracy, benchmark:\n\n| Method alpha | benchmark suite |\n|---|---|\n| a | 12 |\n| b | 12 |\n| c | 12 |",
+    "| Method alpha accuracy | 12 |\n|---|---|\n| alpha benchmark | 12 |\n| beta suite | 12 |\n\nThat is all."])
+def test_a_tables_mark_goes_after_its_last_row(answer):
+    items = found(answer)["items"]
+    assert items
+    for i in items:
+        assert not answer[i["at"]:].lstrip("\n").startswith("|")
+    lines = citations.with_pages(answer, items).split("\n")
+    rows = [n for n, line in enumerate(lines) if line.startswith("|")]
+    assert rows == list(range(rows[0], rows[-1] + 1))
+
+
+def long_paper():
+    words = ["kiln", "glaze", "ash", "clay", "firing", "cone", "wood", "slip", "tile", "bowl"]
+    text = " ".join(f"{words[i % 10]}{words[i // 10 % 10]}" for i in range(30))
+    return {f"b{i}": block(f"{text}. Value {i}.{i % 7} and {i * 3} Opus model. {text} {i}.", 1 + i // 20) for i in range(1600)}
+
+
+def test_a_long_table_and_many_names_are_quick_on_a_long_paper(monkeypatch):
+    blocks = long_paper()
+    sources = ["\n\n".join(b["text"] for b in blocks.values())]
+    assert len(sources[0].split()) > 100_000
+    monkeypatch.setattr(citations, "LIMIT", 1e9, raising=False)   # the work itself, not the time limit
+    table = "| m | a | b | c | d |\n|--|--|--|--|--|\n" + "".join(
+        f"| kiln | {i * 3} | {i}.{i % 7} | {98765 + i}.5 | {87654 + i}.25 |\n" for i in range(160))
+    for answer in (table, "See Opus 99771 now. " * 1000, "\\[" * 10_000):
+        started = time.monotonic()
+        citations.cite(answer, blocks, sources)
+        assert time.monotonic() - started < 4   # about half a second; the machine may be busy
+
+
+def test_the_choice_stops_at_its_time_limit(monkeypatch):
+    monkeypatch.setattr(citations, "LIMIT", -1)
+    assert found("Method alpha reaches 99.9% on the benchmark suite.") == {"items": [], "uncited": []}
+
+
+def test_the_place_a_sentence_names_wins_when_it_holds_the_same_numbers():
+    row = "- Method = alpha; Claims = 492; Rate = 34.3"
+    blocks = {"b1": block("Table 3: Claims by method.\n" + row, 7, "table", section="4 Results"),
+              "b2": block("Table 10: Claims by method and filing type with rates.\n" + row, 20, "table", section="E Appendix"),
+              "b3": block("The alpha method had 492 claims for the filing type.", 9, section="E.2 Detail")}
+    where = lambda s: [i["id"] for i in found(s, blocks)["items"]]   # noqa: E731
+    assert where("The alpha filing type had 492 claims with rates.") == ["b2"]
+    assert where("In Table 3 the alpha filing type had 492 claims with rates.") == ["b1"]
+    assert where("Section E.2 says the alpha filing type had 492 claims with rates.") == ["b3"]
+    # the named place does not hold the number: the passage that does stays
+    assert where("In Table 7 the alpha filing type had 492 claims with rates.") == ["b2"]
+
+
+def test_an_answer_that_cannot_be_cited_is_still_stored_and_done(app, engine, tmp_path, monkeypatch):
+    import chats
+    monkeypatch.setitem(app.CFG, "data_dir", tmp_path)
+    make_package(tmp_path / "library", PAPER_ID, {"title": "Kilns", "pages": [[0, 612, 792]], "blocks": [
+        {"id": "b1", "page": 1, "type": "paragraph", "text": "We fired pots in two kilns for nine hours."}]})
+    store = chats.ChatStore(tmp_path)
+    monkeypatch.setattr(app, "_chats", store)
+    chat = store.create_chat(PAPER_ID, None, None)
+    user, answer = store.begin_turn(chat["id"], None, "How long?", [], False)
+
+    def boom(*a, **k):
+        raise RuntimeError("cite failed")
+    monkeypatch.setattr(citations, "cite", boom)
+    engine.script(say("Nine hours."))
+    events = []
+    app.saved_turn({"chat": chat, "pictures": None, "parent_id": None}, user, answer, events.append)
+    assert events[-1]["type"] == "done"
+    last = store.view(chat["id"])["messages"][-1]
+    assert (last["status"], last["content"], last["meta"]["citations"]["items"]) == ("complete", "Nine hours.", [])
+    store.close()

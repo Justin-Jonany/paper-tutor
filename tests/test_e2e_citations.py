@@ -1,5 +1,7 @@
 """Citations in the real page: chips when the answer ends, the jump with its mark on the PDF, the underline on a number
 no passage holds, stored and old chats."""
+import json
+
 import pymupdf
 import pytest
 from playwright.sync_api import expect
@@ -170,3 +172,30 @@ def test_a_chip_clicked_while_the_pdf_loads_still_jumps(page, start_tutor, tmp_p
     for route in held:
         route.continue_()
     expect(page.locator("#v-page")).to_have_value("3")
+
+
+def test_an_answer_cannot_spell_a_chips_placeholder(page, start_tutor, tmp_path, watched):
+    text = "Spelled &#57344;0&#57345; and &#xE000;0&#xE001; here. Read."
+    stored(tmp_path, (text, cited(item("b1", 1, len(text)))))
+    page.goto(start_tutor(data=tmp_path).base)
+    expect(page.locator(".msg.bot button.cite")).to_have_count(1)
+
+
+def test_an_answer_after_the_paper_was_read_again_gets_the_new_blocks(page, srv, engine, tmp_path, watched):
+    page.goto(srv.base)
+    expect(page.locator("#v-next")).to_be_enabled()
+    engine.script(say("In firing 2.2 the glaze matured after 8 hours."))
+    page.fill("#q", "How long?")
+    page.press("#q", "Enter")
+    chips = page.locator(".msg.bot button.cite")
+    expect(chips).to_have_text(["p. 2"])
+    path = tmp_path / "library" / PID / "blocks.json"
+    doc = json.loads(path.read_text())
+    doc["blocks"][1]["page"] = 1   # the new parse puts the same id elsewhere
+    path.write_text(json.dumps(doc))
+    engine.script(say("In firing 2.2 the glaze matured after 8 hours."))
+    page.fill("#q", "Again?")
+    page.press("#q", "Enter")
+    expect(chips).to_have_text(["p. 2", "p. 1"])
+    chips.nth(1).click()
+    expect(page.locator('.page[data-page-number="1"] .cite-mark').first).to_be_visible()

@@ -7,6 +7,13 @@ import { $, h } from "./util.js";
 import { currentPaper, pageView } from "./viewer.js";
 
 const blocksCache = new Map();   // paper id -> Promise of its blocks
+const parses = new Map();   // paper id -> the parse (hash of blocks.json) last named by an answer
+// An answer made on another parse than the blocks held here: they are read again.
+export function noteParse(id, parse) {
+  if (!parse || parses.get(id) === parse) return;
+  parses.set(id, parse);
+  blocksCache.delete(id);
+}
 export function blocksFor(id) {
   if (!blocksCache.has(id)) {
     blocksCache.set(id, fetch(`/api/papers/${encodeURIComponent(id)}/blocks`)

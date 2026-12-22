@@ -530,7 +530,8 @@ class ChatStore:
                 cited = meta.get("citations")
                 if not cited or cited.get("blocks") == parse:
                     continue
-                new = [place(i["page"], i.get("find"), i["id"], None) for i in cited.get("items", [])]
+                # one that was stored without its block's text cannot be placed
+                new = [place(i["page"], i["find"], i["id"], None) if i.get("find") else None for i in cited.get("items", [])]
                 if all(new):
                     for item, bid in zip(cited.get("items", []), new):
                         item["id"] = bid

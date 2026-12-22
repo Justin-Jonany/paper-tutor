@@ -576,3 +576,15 @@ def test_an_answers_citations_follow_a_new_parse_only_when_all_of_them_can(tmp_p
     assert (first["blocks"], [i["id"] for i in first["items"]]) == ("new", ["b7"])
     assert (second["blocks"], [i["id"] for i in second["items"]]) == ("old", ["b1", "b2"])
     store.close()
+
+
+def test_a_citation_stored_without_its_blocks_text_is_left_alone(tmp_path):
+    store = chats.ChatStore(tmp_path / "chats.db")
+    cid = store.create_chat("p")["id"]
+    _, answer = store.begin_turn(cid, None, "why?", [], False)
+    items = [{"id": "b1", "page": 1, "at": 3}]
+    store.finish(answer["id"], "complete", "Kept.", {"citations": {"items": items, "uncited": [], "blocks": "old"}})
+    store.remap_blocks("p", lambda page, text, old, boxes: old, "new")   # would place anything, by its old id
+    got = store.view(cid)["messages"][-1]["meta"]["citations"]
+    assert (got["blocks"], got["items"]) == ("old", items)
+    store.close()
