@@ -380,6 +380,7 @@ def run_bench(server, a, slot_dir, log, save=lambda res: None):
         res["load_seconds"] = server.start()
         res["command"] = server.cmd
         res["port"] = server.port
+        sampler.sample()   # a short run can end before the thread has taken a reading of its own
         sampler.start()
         log(f"  loaded in {res['load_seconds']:.1f} s; port {server.port}")
         status, props = http_json(server.base, "GET", "/props")

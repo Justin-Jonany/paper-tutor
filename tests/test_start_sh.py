@@ -57,7 +57,10 @@ def rig(tmp_path):
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     uv_log = tmp_path / "uv.json"
-    for name, body in (("llama-server", FAKE_LLAMA), ("uv", FAKE_UV.replace("LOG", repr(str(uv_log))))):
+    # pgrep too: start.sh prints what it finds, and another process's command line (with any word in it) must not
+    # end up in the output these tests read.
+    for name, body in (("llama-server", FAKE_LLAMA), ("uv", FAKE_UV.replace("LOG", repr(str(uv_log)))),
+                       ("pgrep", "#!/bin/sh\nexit 1\n")):
         f = bin_dir / name
         f.write_text(body)
         f.chmod(0o755)
