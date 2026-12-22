@@ -15,7 +15,7 @@ $STAND_IN_ANSWER_HOLD=N makes every answer stop after N words and wait (at most 
 so a test decides when an answer ends instead of racing a clock.
 It has several slots (see fake_engine.py); a held table waits for <model>.table_release whichever slot it is on.
 A request with a picture is a table reading (see fake_engine.TableReply): <model>.table.json, read at each request, is
-{"text": ..., "finish": "stop"|"length", "status": 200, "hold": false}; with "hold" the answer waits for
+{"text": ..., "finish": "stop"|"length", "status": 200, "hold": false}; with "hold" the answer is written, then its end waits for
 <model>.table_release (or for the client to go away); <model>.tables.log gets one line per request: start, done, cut
 or error. <model>.chats.jsonl gets one JSON line per question: its roles, the image sizes, the last message's text
 and a hash of the system message (see fake_engine.py).
@@ -74,7 +74,7 @@ def scripted_table(body):
     f = ctl / f"{model}.table.json"
     spec = json.loads(f.read_text()) if f.exists() else {}
     return TableReply(text=spec.get("text", DEFAULT_TABLE), finish=spec.get("finish", "stop"),
-                      status=spec.get("status", 200), gate=_TableRelease() if spec.get("hold") else None)
+                      status=spec.get("status", 200), hold=_TableRelease() if spec.get("hold") else None)
 
 
 e.table_default = scripted_table

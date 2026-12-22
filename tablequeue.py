@@ -567,6 +567,10 @@ class TableQueue:
             flights = list(self._flights.values())
         if not flights:
             return True
+        # One picture at a time is taken in: while the engine encodes one it serves nothing else, not even a question,
+        # and cutting the request does not stop it, so pictures sent together make a question wait for all of them.
+        if any(not f.got and not f.done for f in flights):
+            return False
         if self._alone or len(flights) >= self._slots() or self._pressure() >= PRESSURE_SHORT:
             return False
         # The window arithmetic. The chat's slot may fill up to its own limit (40,960 of 65,536 tokens for the 9B),
@@ -631,8 +635,13 @@ class TableQueue:
 
     def _fly(self, flight, m, version, png):
         job = flight.job
+        def piece():
+            flight.piece()
+            if flight.got == 1:   # its picture is in: the next one may be sent
+                self._wake.set()
+
         stop = lambda: self._stop.is_set() or flight.cut.is_set()   # noqa: E731
-        post = lambda body: self._post(body if flight.slot is None else {**body, "id_slot": flight.slot}, stop, flight.piece)   # noqa: E731
+        post = lambda body: self._post(body if flight.slot is None else {**body, "id_slot": flight.slot}, stop, piece)   # noqa: E731
         try:
             try:
                 try:

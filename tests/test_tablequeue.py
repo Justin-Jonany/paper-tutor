@@ -782,7 +782,8 @@ def by_picture(monkeypatch, rig, engine, **replies):
 
 
 def held(k):
-    return TableReply(text=markdown(rows_of(k)), gate=threading.Event())
+    """A reading under way: its picture is taken in (pieces have come) and it does not end until `hold` is set."""
+    return TableReply(text=markdown(rows_of(k)), hold=threading.Event())
 
 
 def several(rig, **kw):
@@ -807,7 +808,7 @@ def test_four_tables_are_read_at_once_each_on_its_own_slot_and_the_paper_is_appl
     s = rig.state("p")
     assert s["state"] == "reading" and (s["done"], s["total"]) == (0, 6)
     for r in replies.values():
-        r.gate.set()
+        r.hold.set()
     assert wait_for(lambda: rig.marked("p"), LONG)
     assert len(rig.records("p")) == 6 and engine.table_log.count("start") == 6 and applied == ["p"]
     assert {r["status"] for r in rig.records("p").values()} == {"same"}
@@ -819,7 +820,8 @@ def test_four_tables_are_read_at_once_each_on_its_own_slot_and_the_paper_is_appl
 def test_a_question_cuts_all_but_the_one_furthest_along_and_every_table_ends_with_one_record(rig, engine, monkeypatch):
     rig.paper("p", 4)
     ahead = TableReply(text=markdown(rows_of(2)), hold=threading.Event())   # has written its whole answer, not finished
-    by_picture(monkeypatch, rig, engine, t0=held(0), t1=held(1), t2=ahead, t3=held(3))
+    behind = {f"t{k}": TableReply(text="|", hold=threading.Event()) for k in (0, 1, 3)}   # one piece in, no more
+    by_picture(monkeypatch, rig, engine, t2=ahead, **behind)
     several(rig, idle=1.0).start()
     assert wait_for(lambda: engine.table_log.count("start") == 4 and any(f.got for f in list(rig.queue._flights.values())), LONG)
     with rig.gate:   # the question
@@ -859,7 +861,7 @@ def test_when_memory_is_short_tables_are_read_one_at_a_time(rig, engine, monkeyp
     assert wait_for(lambda: engine.table_log == ["start"], LONG)
     time.sleep(0.6)
     assert engine.table_log == ["start"]
-    first.gate.set()
+    first.hold.set()
     assert wait_for(lambda: rig.marked("p"), LONG)
     assert engine.table_log == ["start", "done"] * 3
 
@@ -874,7 +876,7 @@ def test_only_as_many_tables_as_fit_the_free_part_of_the_window_are_read_at_once
     time.sleep(0.6)
     assert engine.table_log.count("start") == 2
     for r in replies.values():
-        r.gate.set()
+        r.hold.set()
     assert wait_for(lambda: rig.marked("p"), LONG)
 
 
@@ -907,6 +909,7 @@ def test_no_table_starts_while_a_question_waits_for_the_cut_ones_to_end(rig, eng
 
     def slow_to_end(body, stop, progress):
         posts.append(body["id_slot"])
+        progress()   # its picture is taken in, so the next is sent
         while not stop():
             time.sleep(0.01)
         time.sleep(1.0)   # longer than the quiet time
@@ -928,7 +931,7 @@ def test_the_last_table_beside_an_answer_changes_the_papers_text_only_after_the_
     before = table_text(rig, "p")
     with rig.gate:   # a question: the one table goes on beside it, and is the paper's last
         rig.queue.yield_now()
-        last.gate.set()
+        last.hold.set()
         assert wait_for(lambda: len(rig.records("p")) == 1 and flying(rig) == 0, LONG)
         time.sleep(1.5)
         assert not rig.marked("p") and table_text(rig, "p") == before
@@ -996,8 +999,20 @@ def test_a_reading_that_ends_after_a_new_parse_moved_the_blocks_goes_to_the_move
     out.mkdir(parents=True)
     (out / "blocks.json").write_text(json.dumps(new))
     rig.lib._swap_parse("p", out, new)
-    second.gate.set()
+    second.hold.set()
     assert wait_for(lambda: rig.marked("p"), LONG)
     records = rig.records("p")
     assert {b: r["jobhash"] for b, r in records.items()} == {names[t]: rig.hash("p", names[t]) for t in tables}
     assert engine.table_log.count("start") == 2
+
+
+def test_the_next_picture_is_sent_only_once_the_one_before_is_taken_in(rig, engine, monkeypatch):
+    rig.paper("p", 3)
+    first = TableReply(text=markdown(rows_of(0)), gate=threading.Event())   # held before its first piece: encoding
+    by_picture(monkeypatch, rig, engine, t0=first, t1=held(1), t2=held(2))
+    several(rig).start()
+    assert wait_for(lambda: flying(rig) == 1, LONG)
+    time.sleep(2)
+    assert engine.table_log == ["start"]
+    first.gate.set()
+    assert wait_for(lambda: flying(rig) == 2 and engine.table_log.count("start") == 3, LONG)
