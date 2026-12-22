@@ -531,6 +531,13 @@ def test_an_extended_corrupt_code_counts_as_damage_and_a_busy_one_does_not():
     assert not chats._damaged(sqlite3.DatabaseError("no code"))
 
 
+def test_export_uses_the_pages_stored_with_an_answer_when_the_paper_is_gone():
+    meta = {"citations": {"items": [{"id": "b20", "page": 2, "at": 5, "quote": None}], "uncited": []}}
+    messages = [{"role": "assistant", "content": "2.7%.", "status": "complete", "meta": meta}]
+    chat = {"title": "t", "paper_id": "gone", "created": "now"}
+    assert "2.7%. (p. 2)" in chats.export_markdown(chat, "gone", messages)
+
+
 def test_after_a_paper_is_parsed_again_highlights_and_quotes_follow_their_blocks_or_lose_the_id(tmp_path):
     store = chats.ChatStore(tmp_path / "chats.db")
     cid = store.create_chat("p")["id"]
@@ -551,4 +558,33 @@ def test_after_a_paper_is_parsed_again_highlights_and_quotes_follow_their_blocks
     assert got[2]["text"] == "[b2] one [b1]\ntwo\n[b3] three"
     assert {h["id"]: h["block_id"] for h in store.list_highlights("p")} == dict(zip(marks, ["b2", None, "b3"]))
     assert [h["block_id"] for h in store.list_highlights("q") if h["id"] == other] == ["b1"]
+    store.close()
+
+
+def test_an_answers_citations_follow_a_new_parse_only_when_all_of_them_can(tmp_path):
+    store = chats.ChatStore(tmp_path / "chats.db")
+    cid = store.create_chat("p")["id"]
+    ids = []
+    for items in ([{"id": "b1", "page": 1, "at": 3, "find": "kept words"}],
+                  [{"id": "b1", "page": 1, "at": 3, "find": "kept words"}, {"id": "b2", "page": 1, "at": 9, "find": "gone"}]):
+        _, answer = store.begin_turn(cid, ids[-1] if ids else None, "why?", [], False)
+        store.finish(answer["id"], "complete", "Kept. Gone.",
+                     {"citations": {"items": items, "uncited": [], "blocks": "old"}})
+        ids.append(answer["id"])
+    store.remap_blocks("p", lambda page, text, old, boxes: {"kept words": "b7"}.get(text), "new")
+    first, second = (m["meta"]["citations"] for m in store.view(cid)["messages"] if m["role"] == "assistant")
+    assert (first["blocks"], [i["id"] for i in first["items"]]) == ("new", ["b7"])
+    assert (second["blocks"], [i["id"] for i in second["items"]]) == ("old", ["b1", "b2"])
+    store.close()
+
+
+def test_a_citation_stored_without_its_blocks_text_is_left_alone(tmp_path):
+    store = chats.ChatStore(tmp_path / "chats.db")
+    cid = store.create_chat("p")["id"]
+    _, answer = store.begin_turn(cid, None, "why?", [], False)
+    items = [{"id": "b1", "page": 1, "at": 3}]
+    store.finish(answer["id"], "complete", "Kept.", {"citations": {"items": items, "uncited": [], "blocks": "old"}})
+    store.remap_blocks("p", lambda page, text, old, boxes: old, "new")   # would place anything, by its old id
+    got = store.view(cid)["messages"][-1]["meta"]["citations"]
+    assert (got["blocks"], got["items"]) == ("old", items)
     store.close()

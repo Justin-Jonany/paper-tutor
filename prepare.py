@@ -6,7 +6,7 @@ made once per paper, when the reader presses the button, and stored as <library>
                 "questions":[{"q","a","blocks"}], "figures":[{"block","text"}], "tables":[{"block","text"}],
                 "dropped":{part: count}}
 
-`blocks_sha256` is the sha-256 of the blocks.json file the pack was made from; a pack whose hash differs is stale.
+`blocks_sha256` is library.blocks_hash of the blocks the pack was made from; a pack whose hash differs is stale.
 
 Two writers. Claude: the `claude` program on the owner's subscription, in print mode, in a new empty folder that holds
 only paper.pdf and blocks.txt, allowed to read that folder and nothing else (see claude_command and child_env).
@@ -42,6 +42,7 @@ import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path
 
+import library
 import tableread
 from chats import defuse_markers
 from tablequeue import Aborted, one_line, post_chat
@@ -850,9 +851,9 @@ class Preparer:
             st = path.stat()
             key = (st.st_mtime_ns, st.st_size)
             if self._hashes.get(pid, (None,))[0] != key:
-                self._hashes[pid] = (key, hashlib.sha256(path.read_bytes()).hexdigest())
+                self._hashes[pid] = (key, library.blocks_hash(json.loads(path.read_bytes())))
                 self._prune_work(pid, self._hashes[pid][1])
-        except (OSError, AttributeError):
+        except (OSError, ValueError, AttributeError):
             return None
         return self._hashes[pid][1]
 
@@ -914,6 +915,10 @@ class Preparer:
             while self._holding and time.monotonic() < end:
                 self._cond.wait(max(0.01, end - time.monotonic()))
             return not self._holding
+
+    def writing(self):
+        """Whether a request of the offline writer is under way, with the question lock."""
+        return self._holding
 
     def yield_if_working(self, timeout=YIELD_WAIT):
         """`yield_now` for the warm-up: cuts a request in flight, but starts no quiet time when there is none."""

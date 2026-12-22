@@ -23,13 +23,14 @@ import sqlite3
 import sys
 import threading
 import time
+import traceback
 import urllib.parse
 from collections import Counter
-from decimal import Decimal, InvalidOperation
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import chats
+import citations
 import engine
 import lean
 import library
@@ -40,6 +41,7 @@ import retrieval
 import tableread
 import tablequeue
 import warmup
+from citations import LATEX_NOISE, NUM_RX, number_keys, supported
 
 HERE = Path(__file__).parent
 
@@ -296,7 +298,8 @@ def make_table_queue(mode="auto", idle=tablequeue.IDLE):
         forget=lambda: (c := paper_cache()) and c.forget(), idle=idle, slots=lambda: MODELS.table_slots(),
         room=lambda: MODELS.table_room(),
         hold_off=lambda: WARM is not None and WARM.blocking(), applied=lambda pid: WARM is not None and WARM.reread(pid),
-        open_paper=lambda: OPEN_PAPER, skip=lambda pid: PREP is not None and PREP.skips_tables(pid))
+        open_paper=lambda: OPEN_PAPER, skip=lambda pid: PREP is not None and PREP.skips_tables(pid),
+        preparing=lambda: PREP is not None and PREP.writing())
 
 
 def discard_tables(pid):
@@ -518,7 +521,8 @@ def paper_reparsed(pid):
     blocks = paper_blocks(pid)
     if not blocks:
         raise library.LibraryError("its blocks.json could not be read")
-    chat_store().remap_blocks(pid, lambda page, text, old, rects: library.place_block(page, text, old, blocks, rects))
+    chat_store().remap_blocks(pid, lambda page, text, old, rects: library.place_block(page, text, old, blocks, rects),
+                              blocks_sha(pid))
 
 
 def checked_quotes(pid, attachments):
@@ -666,11 +670,7 @@ def build_fixed(pid):
 
 
 def current_pack(pid):
-    path = lib().blocks_path(pid)
-    try:
-        return lib().current_pack(pid, path.read_bytes()) if path else None
-    except OSError:
-        return None
+    return lib().current_pack(pid, paper_doc(pid)) if lib().blocks_path(pid) else None
 
 
 def build_lean(pid):
@@ -1179,38 +1179,8 @@ def capped(text):
 
 
 # ---- number check -----------------------------------------------------------
-# A number counts as unverified only if it appears in none of the loaded text or tool
-# results. That does not prove it sits in the right cell.
-NUM_RX = re.compile(r"(?:(?<![\w.])([+\-\u2212]))?(?<![\d.])(\d+(?:,\d{3})*(?:\.\d+)?|\.\d+)(%|[kKmM](?![A-Za-z]))?")
-LATEX_NOISE = re.compile(r"\\frac\{\d+\}\{\d+\}|[_^]\{?\d+\}?")
-
-
-def num_values(m):
-    """The values a matched number can mean: 97% is 97 and 0.97, 1.2k is 1200."""
-    raw = m.group(2).replace(",", "")
-    try:
-        v = Decimal("0" + raw if raw.startswith(".") else raw)
-    except InvalidOperation:
-        return set()
-    suf = (m.group(3) or "").lower()
-    vals = {v}
-    if suf == "%":
-        vals.add(v / 100)
-    elif suf == "k":
-        vals = {v * 1000}
-    elif suf == "m":
-        vals = {v * 1000000}
-    return {x.normalize() for x in vals}
-
-
-def number_keys(text):
-    pos, neg = set(), set()
-    for m in NUM_RX.finditer(text):
-        (neg if m.group(1) in ("-", "\u2212") else pos).update(num_values(m))
-    return pos, neg
-
-
 def unverified_numbers(answer, sources):
+    """The numbers of an answer that appear in none of the loaded text or tool results."""
     pos, neg = set(), set()
     for s in sources:
         p, n = number_keys(s)
@@ -1221,16 +1191,8 @@ def unverified_numbers(answer, sources):
         line = re.sub(r"^\s*(?:[-*]\s+|\d+[.)]\s+)", "", line)   # list markers are not claims
         line = LATEX_NOISE.sub(" ", line)
         for m in NUM_RX.finditer(line):
-            vals = num_values(m)
-            sign = m.group(1)
-            if sign in ("-", "\u2212"):
-                ok = bool(vals & neg)
-            elif sign == "+":
-                ok = bool(vals & pos)
-            else:
-                ok = bool(vals & (pos | neg))
             surface = m.group(0)
-            if not ok and surface not in bad:
+            if not supported(m, pos, neg) and surface not in bad:
                 bad.append(surface)
     return bad
 
@@ -1298,6 +1260,63 @@ def paper_doc(pid):
 def paper_blocks(pid):
     blocks = paper_doc(pid).get("blocks")
     return blocks if isinstance(blocks, list) else []
+
+
+_blocks_shas = {}   # paper id -> ((mtime, size) of blocks.json, library.blocks_hash of it)
+
+
+def blocks_sha(pid):
+    """Which text an answer's block ids point into, as `library.blocks_hash` tells it: a paper parsed again to the same
+    blocks is the same text, one read differently may number its blocks otherwise. None if it cannot be read."""
+    try:
+        path = lib().blocks_path(pid)
+        st = path.stat()
+        key = (st.st_mtime_ns, st.st_size)
+        if _blocks_shas.get(pid, (None,))[0] != key:
+            _blocks_shas[pid] = (key, library.blocks_hash(json.loads(path.read_bytes())))
+    except (OSError, ValueError, AttributeError):
+        return None
+    return _blocks_shas[pid][1]
+
+
+def cite_answer(pid, answer, sources, quoted, had_ids):
+    """What is stored and shown about an answer's citations: chosen by code, off the engine (citations.cite). It never
+    raises: an answer is stored and finished whether or not it could be cited."""
+    try:
+        out = citations.cite(answer, cite_blocks(pid), sources, quoted, had_ids)
+        # The start of the parser's own text of each cited block: how the citation finds its block after a new parse.
+        text = {b.get("id"): str(b.get("text") or "") for b in paper_blocks(pid) if isinstance(b, dict)}
+        for item in out["items"]:
+            item["find"] = text.get(item["id"], "")[:300]
+        return {**out, "blocks": blocks_sha(pid)}
+    except Exception:
+        traceback.print_exc()
+        return {"items": [], "uncited": [], "blocks": None}
+
+
+def mark_reread(view):
+    """A chat as the page gets it: answers checked against an earlier parse of the paper say so."""
+    now = blocks_sha(view["chat"]["paper_id"])
+    for m in view["messages"]:
+        c = m["meta"].get("citations")
+        if c and c.get("blocks") and c["blocks"] != now:
+            c["stale"] = True
+    return view
+
+
+def cite_blocks(pid):
+    """{block id: {text, page, type}} a citation can point into: every block of the paper, with the text the model was
+    shown (table readings applied, a table together with its caption) where it was shown one."""
+    out = {b["id"]: {"text": str(b.get("text") or ""), "page": b.get("page"), "type": b.get("type")}
+           for b in paper_blocks(pid) if isinstance(b, dict) and isinstance(b.get("id"), str)}
+    for s in (load_paper(pid) or {}).get("sections", []):
+        for b in s["blocks"]:
+            # `raw` is the parser's own text: a region sends it even where a reading has replaced it.
+            entry = {**b, "section": s["title"], "raw": out.get(b["id"], {}).get("text", "")}
+            out[b["id"]] = entry
+            if b.get("caption"):   # merged into its table: citing it means the table
+                out[b["caption"]] = entry
+    return out
 
 
 def region_tools(pid):
@@ -1476,11 +1495,14 @@ def saved_turn(turn, user, answer, emit):
     store, chat = chat_store(), turn["chat"]
     aid = answer["id"]
     st = {"text": "", "tools": [], "context": {}, "flushed": 0.0, "ended": False, "cut": 0, "paper_cache": None}
+    sources, quoted, had_ids = [], [], []   # what chat_turn sent the model, to cite an answer that was stopped
     # The question lock is held, so no switch can change the model while this answer is written.
     model = MODELS.current()
 
     def end(status, extra, warnings=()):
         ctx = st["context"]
+        if not extra.get("citations") and st["text"]:   # stopped or failed: cite what there is
+            extra = {**extra, "citations": cite_answer(chat["paper_id"], st["text"], sources, quoted, had_ids)}
         trimmed = st["cut"] + len(ctx.get("dropped_turns") or [])
         if trimmed:
             warnings = [{"kind": "history_trimmed", "dropped_turns": trimmed}, *warnings]
@@ -1515,8 +1537,6 @@ def saved_turn(turn, user, answer, emit):
         elif kind == "done":
             st["paper_cache"] = ev.get("paper_cache") or st["paper_cache"]
             warnings = []
-            if ev.get("unverified"):
-                warnings.append({"kind": "unverified_numbers", "items": ev["unverified"]})
             if ev.get("truncated"):
                 warnings.append({"kind": "truncated"})
             # A stream that ends without a finish reason means the engine died mid-answer (chat_turn still says
@@ -1527,6 +1547,7 @@ def saved_turn(turn, user, answer, emit):
             end(status, {"usage": {"prompt_tokens": ev.get("prompt_tokens"),
                                    "completion_tokens": ev.get("completion_tokens"),
                                    "tool_calls": ev.get("tool_calls"), "finish": ev.get("finish")},
+                         "citations": ev.get("citations"),
                          **({"error": "the engine stopped before the answer was finished"} if cut else {})}, warnings)
             ev = {**ev, "status": status}
         emit({**ev, "chat_id": chat["id"], "message_id": aid})
@@ -1535,11 +1556,14 @@ def saved_turn(turn, user, answer, emit):
         leaf = user["id"] if user else turn["parent_id"]
         messages, st["cut"] = saved_messages(store, chat["id"], leaf)
         atts = [m.pop("attachments", []) for m in messages]
+        quoted += [m["content"] for m in messages if m["role"] == "user"]
+        quoted += [a["text"] for one in atts for a in one if isinstance(a.get("text"), str)]
+        had_ids += [a["block_id"] for one in atts for a in one if a.get("block_id")]
         # The search runs on the reader's own words, not on the quoted passages the model also gets.
         payload = {"paper": chat["paper_id"], "messages": messages, "search_text": last_question(store, chat["id"], leaf)}
         emit({"type": "saved", "chat_id": chat["id"], "message_id": aid, "user_message": user,
               "assistant_message": answer, "model": model})
-        chat_turn(payload, on_event, atts, turn["pictures"])
+        chat_turn(payload, on_event, atts, turn["pictures"], sources)
     except Closed:
         if not st["ended"]:
             # A write that fails here is tried once more as an error row, as the error path does: a row left
@@ -1639,10 +1663,11 @@ def stream_completion(messages, tools, emit, overrides=None):
     return "".join(text), [calls[i] for i in sorted(calls)], finish, {**usage, **({"cache_n": timings["cache_n"]} if "cache_n" in timings else {})}
 
 
-def chat_turn(payload, emit, attachments=None, pictures=None):
+def chat_turn(payload, emit, attachments=None, pictures=None, sources=None):
     """Answer the last question of payload["messages"]. `attachments` (made by the server from validated requests,
     never read from `payload`) lists the attachments of each message, `pictures` holds the pictures of their regions;
-    a model that can read pictures is shown a region's picture beside its text, any other only the text."""
+    a model that can read pictures is shown a region's picture beside its text, any other only the text.
+    Every text the model is sent is also appended to `sources`, a list the caller may read if the turn is cut off."""
     if not isinstance(payload, dict) or not isinstance(payload.get("messages"), list):
         raise EngineError("bad request: expected {paper, messages: [{role, content}]}")
     key = payload.get("paper")
@@ -1748,7 +1773,8 @@ def chat_turn(payload, emit, attachments=None, pictures=None):
     messages = [{"role": "system", "content": fixed_text}] + \
                [{"role": m["role"], "content": with_images(*shown[start + i])} for i, m in enumerate(kept)] + \
                [{"role": "user", "content": with_images((block + "\n\n" if block else "") + shown[-1][0], shown[-1][1])}]
-    sources = [fixed_text] + extra + [t for (t, _), m in zip(shown, msgs) if m["role"] == "user"] + ([block] if block else [])
+    sources = [] if sources is None else sources
+    sources += [fixed_text] + extra + [t for (t, _), m in zip(shown, msgs) if m["role"] == "user"] + ([block] if block else [])
     n_calls, answer, usage, finish = 0, "", {}, None
     made = set()   # (tool, arguments) of the calls run in this turn whose result the model was shown
     blocked = 0    # rounds in which the model asked for tools after the limit
@@ -1850,7 +1876,13 @@ def chat_turn(payload, emit, attachments=None, pictures=None):
     if pc and use.key:
         pc.after(use, first_cache_n, finish is not None, images=any(isinstance(m["content"], list) for m in messages))
     bad = unverified_numbers(answer, sources)
+    # The reader's own words and selections, without the wrapper the model is shown them in (its page and block
+    # numbers are not theirs).
+    quoted = [m["content"] for m, _ in pairs if m["role"] == "user"]
+    quoted += [a["text"] for _, atts in pairs for a in atts if isinstance(a.get("text"), str)]
     emit({"type": "done", "finish": finish, "paper_cache": use.info, "unverified": bad,
+          "citations": cite_answer(key, answer, sources, quoted,
+                                   [a["block_id"] for _, atts in pairs for a in atts if a.get("block_id")]),
           "prompt_tokens": usage.get("prompt_tokens"), "completion_tokens": usage.get("completion_tokens"),
           "tool_calls": n_calls, "truncated": finish == "length",
           "prompt_tokens_total": prompt_total, "completion_tokens_total": completion_total,
@@ -2286,7 +2318,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(404, {"error": "not found"})
         if sub is None:
             if method == "GET":
-                return self._send(200, store.view(cid))
+                return self._send(200, mark_reread(store.view(cid)))
             if method == "DELETE":
                 store.delete_chat(cid)
                 return self._send(200, {"removed": cid})
@@ -2300,7 +2332,7 @@ class Handler(BaseHTTPRequestHandler):
                     if not isinstance(value, str):
                         return self._send(400, {"error": f"{key} must be text"})
                 store.update_chat(cid, **body)
-                return self._send(200, store.view(cid))
+                return self._send(200, mark_reread(store.view(cid)))
             return self._send(405, {"error": "method not allowed"})
         if sub == "tree" and method == "GET":
             return self._send(200, store.tree(cid))

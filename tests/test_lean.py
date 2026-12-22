@@ -1,7 +1,6 @@
 """Lean mode (lean.py, tutor.build_lean): the overview that stands in for the paper, made from a pack or by code, the
 search that runs on every question, the four tools, and the choice between the whole paper and the overview. Fake
 engine, synthetic paper; no real model."""
-import hashlib
 import json
 
 import pytest
@@ -21,7 +20,7 @@ SECTION_TEXT = "Plot placement is redrawn when a plot falls on bare rock"   # a 
 
 
 def write_pack(pkg, by="claude", stale=False, **parts):
-    sha = hashlib.sha256((pkg / "blocks.json").read_bytes()).hexdigest()
+    sha = library.blocks_hash(json.loads((pkg / "blocks.json").read_text()))
     pack = {"schema": 1, "by": by, "model": "m", "created": "2026-01-01", "blocks_sha256": "0" * 64 if stale else sha,
             "summary": "A zebrafinch summary of the survey design.",
             "sections": [{"sid": "s1", "text": "The wombat description of the introduction. It has two sentences."}],
@@ -205,10 +204,12 @@ def test_pack_and_paper_text_cannot_close_the_fence_or_fake_a_turn():
 def test_a_pack_is_current_only_for_the_blocks_it_was_made_from(tmp_path):
     figure_paper(tmp_path, "kiln")
     lib = library.Library(tmp_path)
-    raw = (tmp_path / "kiln" / "blocks.json").read_bytes()
+    data = json.loads((tmp_path / "kiln" / "blocks.json").read_text())
     write_pack(tmp_path / "kiln")
-    assert lib.current_pack("kiln", raw)["by"] == "claude"
-    assert lib.current_pack("kiln", raw + b" ") is None
+    assert lib.current_pack("kiln", data)["by"] == "claude"
+    # a parser's new version alone keeps the pack; other text does not
+    assert lib.current_pack("kiln", {**data, "parser": {"version": "9"}})["by"] == "claude"
+    assert lib.current_pack("kiln", {**data, "blocks": data["blocks"][:-1]}) is None
 
 
 def test_the_warm_up_reads_the_lean_prompt_and_the_first_question_finds_it(api, warm, monkeypatch):

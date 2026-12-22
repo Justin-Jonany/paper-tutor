@@ -30,6 +30,8 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
+import citations
+
 DB_NAME = "chats.db"
 IMAGES_DIR = "chat-images"
 FLUSH_SECONDS = 1.0       # an answer in progress is written to the file at most this often
@@ -492,10 +494,12 @@ class ChatStore:
             msgs = self._with_siblings(cid, rows)
         return (msgs[0] if q_id else None), msgs[-1]
 
-    def remap_blocks(self, paper_id, place):
+    def remap_blocks(self, paper_id, place, parse=None):
         """A paper was parsed again and block ids may name other blocks. `place(page, text, old id, boxes)` gives the
         id that holds that text now, or None: highlights and the attachments of questions follow it. Their page, rects,
-        box and quoted text are their own and stay. Asking by the text makes a second run change nothing."""
+        box and quoted text are their own and stay. Asking by the text makes a second run change nothing.
+        An answer's citations follow too, and are marked as made on `parse` (the new blocks.json), when every one of
+        them can be placed; otherwise the answer is left as it was, and the page says the paper was read again."""
         with self._tx() as db:
             for row in db.execute("SELECT id, page, rects, text, block_id FROM highlights "
                                   "WHERE paper_id = ? AND block_id IS NOT NULL", (paper_id,)).fetchall():
@@ -518,6 +522,20 @@ class ChatStore:
                             return (f"[{new}] " if new else "") + m.group(2)
                         a["text"] = re.sub(r"(?m)^\[(b[0-9]+)\] (.*)", lead, a["text"])
                 if json.dumps(atts) != before:
+                    db.execute("UPDATE messages SET meta = ? WHERE id = ?", (json.dumps(meta), row["id"]))
+            rows = db.execute("SELECT m.id, m.meta FROM messages m JOIN chats c ON c.id = m.chat_id "
+                              "WHERE c.paper_id = ? AND m.role = 'assistant'", (paper_id,)).fetchall()
+            for row in rows if parse else []:
+                meta = json.loads(row["meta"])
+                cited = meta.get("citations")
+                if not cited or cited.get("blocks") == parse:
+                    continue
+                # one that was stored without its block's text cannot be placed
+                new = [place(i["page"], i["find"], i["id"], None) if i.get("find") else None for i in cited.get("items", [])]
+                if all(new):
+                    for item, bid in zip(cited.get("items", []), new):
+                        item["id"] = bid
+                    cited["blocks"] = parse
                     db.execute("UPDATE messages SET meta = ? WHERE id = ?", (json.dumps(meta), row["id"]))
 
     def set_attachments(self, mid, attachments):
@@ -820,7 +838,8 @@ def prompt_text(content, attachments, pictures=None):
 
 # ---- export ------------------------------------------------------------------
 def export_markdown(chat, paper_title, messages):
-    """The active branch as Markdown. Everything is text; nothing here is turned into HTML."""
+    """The active branch as Markdown. Everything is text; nothing here is turned into HTML. An answer's citations are
+    written as the pages stored with it: the paper may have been read again or removed since."""
     lines = [f"# {one_line(chat['title'], MAX_TITLE)}", ""]
     lines.append(f"- Paper: {one_line(paper_title, MAX_TITLE)} (`{chat['paper_id']}`)")
     if chat.get("model"):
@@ -836,7 +855,8 @@ def export_markdown(chat, paper_title, messages):
                 tag = f'page {a["page"]}, region selection'
             lines += [f"> {l}" if l else ">" for l in body.splitlines() or [""]]
             lines += [f"> *(from {tag})*", ""]
-        lines.append(m["content"])
+        stored = m["meta"].get("citations")
+        lines.append(citations.with_pages(m["content"], stored["items"]) if stored else m["content"])
         if m["role"] == "assistant" and isinstance(m["meta"].get("model"), dict):
             lines += ["", f"*Written by {one_line(m['meta']['model'].get('label') or m['meta']['model'].get('id') or '?', MAX_MODEL)}*"]
         if m["status"] in ("partial", "generating"):

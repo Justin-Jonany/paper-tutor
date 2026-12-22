@@ -78,6 +78,12 @@ def test_the_numbers_follow_from_the_servers_timings(model, tmp_path, capsys):
     assert "slot restore from disk" in table and "peak resident memory" in table
 
 
+def test_the_memory_is_read_even_if_the_sampling_thread_never_gets_a_turn(model, tmp_path, monkeypatch):
+    monkeypatch.setattr(bs.RssSampler, "run", lambda self: None)
+    assert run_main(model, tmp_path / "b.json") == 0
+    assert json.loads((tmp_path / "b.json").read_text())["peak_rss_mb"] > 0
+
+
 def test_prompts_have_the_asked_length_and_distinct_first_tokens(model, tmp_path):
     srv = bs.Server(lambda p: stub_cmd(None, p, 0, tmp_path), tmp_path / "log")
     try:

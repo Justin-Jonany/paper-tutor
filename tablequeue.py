@@ -219,7 +219,7 @@ class Flight:
 class TableQueue:
     def __init__(self, *, library, store, gate, engine_url, engine_state, identity, forget=None, idle=IDLE,
                  retry_pause=RETRY_PAUSE, post=None, hold_off=None, applied=None, open_paper=None, slots=None,
-                 room=None, pressure=memory_pressure, skip=None):
+                 room=None, pressure=memory_pressure, skip=None, preparing=None):
         """`library`: library.Library (ready papers, their files, mark_tables). `store`: tableread.Store. `gate`:
         the question lock. `engine_url()`: where the engine is. `engine_state()` -> (ok, why): whether the reading
         model is loaded with pictures on and no switch is under way, and if not, why in plain words. `identity()`:
@@ -233,11 +233,12 @@ class TableQueue:
         is pending or running; no table is started then. `applied(pid)`: called, without waiting, when the paper's
         readings were just applied, so its text is no longer the one the model has read. `open_paper()`: the id of the
         paper the reader has open (None when unknown); its unread tables are chosen before the others, table by table.
-        `skip(pid)`: true for a paper whose tables need no reading (prepare.py: a Claude pack settled them all)."""
+        `skip(pid)`: true for a paper whose tables need no reading (prepare.py: a Claude pack settled them all).
+        `preparing()`: true while the offline writer holds the question lock."""
         self.lib, self.store, self.gate = library, store, gate
         self._url, self._engine_state, self._identity, self._forget = engine_url, engine_state, identity, forget
         self._hold_off, self._applied, self._open_paper = hold_off, applied, open_paper
-        self._skip = skip
+        self._skip, self._preparing = skip, preparing
         self.idle, self.retry_pause = idle, retry_pause
         self._slots, self._room, self._pressure = slots or (lambda: 0), room or (lambda: None), pressure
         self._post = post or (lambda body, stop, progress: post_chat(self._url(), body, stop, progress=progress))
@@ -317,6 +318,12 @@ class TableQueue:
             self._yielding -= 1
             if flights:   # the quiet time counts from when they had ended
                 self._last_activity = time.monotonic()
+
+    def _held_why(self):
+        """Who has the question lock: an answer, unless the offline writer says it does."""
+        if self._preparing is not None and self._preparing():
+            return "waiting while a paper is being prepared"
+        return "an answer is being written"
 
     def holds_chat_slot(self):
         """Whether a table is being read on the slot the chat uses: only when the model has no slots for tables."""
@@ -584,6 +591,10 @@ class TableQueue:
             flights = list(self._flights.values())
         if not flights:
             return True
+        # One picture at a time is taken in: while the engine encodes one it serves nothing else, not even a question,
+        # and cutting the request does not stop it, so pictures sent together make a question wait for all of them.
+        if any(not f.got and not f.done for f in flights):
+            return False
         if self._alone or len(flights) >= self._slots() or self._pressure() >= PRESSURE_SHORT:
             return False
         # The window arithmetic. The chat's slot may fill up to its own limit (40,960 of 65,536 tokens for the 9B),
@@ -602,7 +613,7 @@ class TableQueue:
         if not self._may_add(job):
             return False
         if self.gate.locked():   # before the picture: it would only be thrown away
-            self._why = "an answer is being written"
+            self._why = self._held_why()
             return False
         self._working = pid
         try:
@@ -617,7 +628,7 @@ class TableQueue:
         # The question lock is only looked at, never kept: holding it for an instant means no answer, warm-up or
         # switch is under way at the moment the table joins the ones a later yield cuts.
         if not self.gate.acquire(blocking=False):
-            self._why = "an answer is being written"
+            self._why = self._held_why()
             return False
         try:
             ok, why = self._engine_state()   # again: a switch may have begun while the picture was made
@@ -648,8 +659,13 @@ class TableQueue:
 
     def _fly(self, flight, m, version, png):
         job = flight.job
+        def piece():
+            flight.piece()
+            if flight.got == 1:   # its picture is in: the next one may be sent
+                self._wake.set()
+
         stop = lambda: self._stop.is_set() or flight.cut.is_set()   # noqa: E731
-        post = lambda body: self._post(body if flight.slot is None else {**body, "id_slot": flight.slot}, stop, flight.piece)   # noqa: E731
+        post = lambda body: self._post(body if flight.slot is None else {**body, "id_slot": flight.slot}, stop, piece)   # noqa: E731
         try:
             try:
                 try:
