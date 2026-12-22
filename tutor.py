@@ -1218,6 +1218,18 @@ def parse_text_tool_calls(answer):
     return calls
 
 
+# A model writes a call as text even when it may not call: only a closing message gets words out of it.
+LAST_ASK = ("[No more tool calls for this question: do not write one. Answer the question now, in plain words, "
+            "from what you have read.]")
+NO_ANSWER = ("No answer came out: the looking up went on to its limit. Please ask again, or ask about one "
+             "part of it.")
+
+
+def without_tool_text(answer):
+    """The words of an answer, without any tool call written into it."""
+    return re.sub(r"(?:<function=|</tool_call>).*", "", TOOL_TEXT.sub("", answer), flags=re.S).strip()
+
+
 # ---- saved chats ------------------------------------------------------------
 _chats = None
 _chats_lock = threading.Lock()
@@ -1611,13 +1623,16 @@ def sampling_overrides(payload):
     return out
 
 
-def stream_completion(messages, tools, emit, overrides=None):
-    """Run one engine call; stream text to the page. Returns (text, tool_calls, finish, usage)."""
+def stream_completion(messages, tools, emit, overrides=None, last=False):
+    """Run one engine call; stream text to the page. Returns (text, tool_calls, finish, usage). `last`: the tools
+    stay in the request, so that the prompt the engine has cached still matches, but none may be called."""
     body = {"messages": messages, "stream": True, "temperature": CFG["temperature"],
             "max_tokens": CFG["max_gen"], "stream_options": {"include_usage": True}, "id_slot": CHAT_SLOT}
     body.update(overrides or {})
     if tools:
         body["tools"] = tools
+    if last:
+        body["tool_choice"] = "none"
     conn, base = _engine_conn()
     text, calls, finish, usage, timings = [], {}, None, {}, {}
     try:
@@ -1777,16 +1792,18 @@ def chat_turn(payload, emit, attachments=None, pictures=None, sources=None):
     sources += [fixed_text] + extra + [t for (t, _), m in zip(shown, msgs) if m["role"] == "user"] + ([block] if block else [])
     n_calls, answer, usage, finish = 0, "", {}, None
     made = set()   # (tool, arguments) of the calls run in this turn whose result the model was shown
-    blocked = 0    # rounds in which the model asked for tools after the limit
+    repeated = False   # the model asked for a call it had already been given
+    stop = False       # no more looking up: the next request is the last
     prompt_total = completion_total = engine_calls = 0
     gen_seconds, cap_hit = 0.0, False
     first_cache_n = None
     while True:
-        allow = n_calls < max_calls
+        allow = n_calls < max_calls and not stop
+        if not allow:
+            messages.append({"role": "user", "content": LAST_ASK})
         t_call = time.monotonic()
         try:
-            answer, calls, finish, usage = stream_completion(messages, tools_of(mode) if allow else None, emit,
-                                                              overrides)
+            answer, calls, finish, usage = stream_completion(messages, tools_of(mode), emit, overrides, last=not allow)
         finally:
             gen_seconds += time.monotonic() - t_call
             engine_calls += 1
@@ -1794,26 +1811,26 @@ def chat_turn(payload, emit, attachments=None, pictures=None, sources=None):
             first_cache_n = usage.get("cache_n")   # what the first request reused: the restored state, or the warm slot
         prompt_total += usage.get("prompt_tokens") or 0
         completion_total += usage.get("completion_tokens") or 0
+        if not allow:   # whatever came back, this is the end: the reader gets words, never a call or nothing
+            said = without_tool_text(answer)
+            if calls or said != answer.strip():
+                cap_hit = True
+            if said != answer.strip() or not said:
+                answer = said or NO_ANSWER
+                emit({"type": "replace", "text": answer})
+            break
         if not calls and "<tool_call>" in answer:
-            calls = parse_text_tool_calls(answer) if allow else []
+            calls = parse_text_tool_calls(answer)
             if calls:
                 answer = TOOL_TEXT.sub("", answer).strip()
             else:
-                cap_hit = cap_hit or not allow
-                answer = ("[The model wrote a tool call as text instead of an answer"
-                          + ("" if allow else " after the tool-call limit")
-                          + ", so it is hidden. Ask again.]")
+                answer = "[The model wrote a tool call as text instead of an answer, so it is hidden. Ask again.]"
                 emit({"type": "replace", "text": answer})
         if not calls:
+            if repeated and not answer.strip():
+                stop = True
+                continue
             break
-        if not allow:
-            blocked += 1
-            if blocked > 1:   # no tools were offered, twice: stop here with what the model wrote, so the turn always ends
-                cap_hit = True
-                answer = answer or ("[The model kept asking for tools after the tool-call limit "
-                                    "and gave no answer. Ask again.]")
-                emit({"type": "replace", "text": answer})
-                break
         messages.append({"role": "assistant", "content": answer,
                          "tool_calls": [{"id": c["id"] or f"call_{n_calls}_{i}", "type": "function",
                                          "function": {"name": c["name"], "arguments": c["args"] or "{}"}}
@@ -1839,6 +1856,7 @@ def chat_turn(payload, emit, attachments=None, pictures=None, sources=None):
                     result, tok, cut = "tool arguments were not valid JSON; call again.", 0, False
                 elif call_key(c["name"], args) in made:
                     result, tok, cut = REPEATED, 0, False   # a rerun would give the same text again
+                    repeated = True
                 else:
                     raw = run_tool(c["name"], args, key, mode)
                     png = getattr(raw, "png", None)

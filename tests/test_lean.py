@@ -120,10 +120,11 @@ def test_the_lean_tools_are_offered_and_work(leanapp, engine):
 
 
 def test_lean_allows_eight_calls_a_question(leanapp, engine):
-    engine.script(*[call("search", query=f"plot {i}") for i in range(9)], say("Done."))
+    engine.script(*[call("search", query=f"plot {i}") for i in range(8)], say("Done."))
     events = run_turn(leanapp, ask("Plots?"))
-    results = [e["result"] for e in ev(events, "tool_call")]
-    assert len(results) == 9 and results[8].startswith("NOT RUN: the limit of 8")
+    assert len(ev(events, "tool_call")) == 8 and "".join(t["text"] for t in ev(events, "token")) == "Done."
+    last = engine.chat_requests()[-1]["body"]
+    assert last["tool_choice"] == "none" and last["tools"] == lean.TOOLS
 
 
 def test_auto_keeps_the_whole_paper_when_it_fits_and_goes_lean_when_it_does_not(leanapp, engine, monkeypatch):

@@ -280,14 +280,49 @@ def test_repeats_use_up_the_cap_and_the_turn_ends_with_an_answer(app, engine):
     done = ev(events, "done")
     assert done and not ev(events, "error") and done[0]["cap_hit"] is True
     assert [t["result"] for t in ev(events, "tool_call")][1:4] == [app.REPEATED] * 3
-    assert len(engine.chat_requests()) == 6 and "kept asking for tools" in ev(events, "replace")[-1]["text"]
+    assert len(engine.chat_requests()) == 5 and ev(events, "replace")[-1]["text"] == app.NO_ANSWER
 
 
-def test_no_tools_offered_after_the_limit(app, engine):
+def test_after_the_limit_the_last_request_keeps_the_tools_and_may_call_none(app, engine):
     four = calls(*[("search", {"query": f"mussel {i}"}) for i in range(4)])
     engine.script(four, say("done"))
-    run_turn(app, ask("search a lot"))
-    assert "tools" not in engine.chat_requests()[1]["body"]
+    events = run_turn(app, ask("search a lot"))
+    first, last = [r["body"] for r in engine.chat_requests()]
+    assert last["tool_choice"] == "none" and last["tools"] == first["tools"]   # the cached prefix still matches
+    assert last["messages"][-1] == {"role": "user", "content": app.LAST_ASK}
+    assert last["messages"][:len(first["messages"])] == first["messages"]
+    assert not ev(events, "replace") and ev(events, "done")[0]["cap_hit"] is False
+
+
+def test_a_turn_that_stays_under_the_limit_is_sent_as_before(app, engine):
+    engine.script(call("search", query="mussel"), say("done"))
+    run_turn(app, ask("search once"))
+    for r in engine.chat_requests():
+        assert "tool_choice" not in r["body"]
+        assert all(m.get("content") != app.LAST_ASK for m in r["body"]["messages"])
+
+
+@pytest.mark.parametrize("reply, shown", [
+    (say(""), "NO_ANSWER"),
+    (say("<tool_call>\n<function=search>\n<parameter=query>\nmore\n</parameter>\n</function>\n</tool_call>"), "NO_ANSWER"),
+    (say("The mussels were counted twice. <tool_call>{\"name\": \"search\"}</tool_call>"), "The mussels were counted twice."),
+    (say("The mussels were counted twice.\n<function=search>\n</function>\n</tool_call>"), "The mussels were counted twice."),
+    (call("search", query="yet more"), "NO_ANSWER"),
+])
+def test_the_last_request_never_leaves_the_reader_without_words(app, engine, reply, shown):
+    four = calls(*[("search", {"query": f"mussel {i}"}) for i in range(4)])
+    engine.script(four, reply)
+    events = run_turn(app, ask("search a lot"))
+    assert ev(events, "replace")[-1]["text"] == (app.NO_ANSWER if shown == "NO_ANSWER" else shown)
+    assert len(ev(events, "tool_call")) == 4 and len(engine.chat_requests()) == 2
+    assert ev(events, "done")
+
+
+def test_silence_after_a_repeated_call_gets_one_last_request(app, engine):
+    engine.script(call("get_table", number="1"), call("get_table", number="1"), say(""), say("It is 2.7."))
+    events = run_turn(app, ask("error in table 1?"))
+    assert engine.chat_requests()[-1]["body"]["tool_choice"] == "none"
+    assert "".join(t["text"] for t in ev(events, "token")) == "It is 2.7."
 
 
 def test_empty_tool_arguments_reach_the_model_as_text(app, engine):
@@ -331,7 +366,7 @@ def test_text_tool_call_after_the_limit_is_not_run(app, engine):
     engine.script(four, say('<tool_call>{"name": "search", "arguments": {"query": "more"}}</tool_call>'))
     events = run_turn(app, ask("x"))
     assert len(ev(events, "tool_call")) == 4
-    assert "after the tool-call limit" in ev(events, "replace")[0]["text"]
+    assert ev(events, "replace")[0]["text"] == app.NO_ANSWER
     assert ev(events, "done")[0]["cap_hit"] is True      # the limit stopped the model, as with a refused structured call
 
 
