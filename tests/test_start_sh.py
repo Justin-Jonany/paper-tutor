@@ -185,6 +185,16 @@ def test_a_context_dir_that_does_not_exist_is_refused_before_anything_starts(rig
     assert uv is None, "uv was run although the context folder is missing"
 
 
+def test_search_by_meaning_can_be_turned_off_and_is_reported(rig):
+    _, uv = rig()
+    assert "--meaning-search" not in uv   # on is the app's own default
+    _, uv = rig("--no-meaning-search")
+    assert flag(uv, "--meaning-search") == "off"
+    body = {**models_body(loaded="27b"), "search": {"meaning": "off", "why": "missing: a file"}}
+    r, _ = rig("27b", extra_env=rig.canned(body))
+    assert "search by meaning: off (missing: a file)" in r.stdout
+
+
 # ---- "ready" means the model is loaded ----------------------------------------------------------
 def test_ready_is_printed_only_after_the_model_is_loaded_and_says_what_was_loaded(rig):
     env = rig.canned(models_body(loading="27b"), models_body(loading="27b"), models_body(loaded="27b", draft=True))
