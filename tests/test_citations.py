@@ -104,6 +104,11 @@ def test_sentences_with_numbers_and_no_citation():
     assert [u["numbers"] for u in r["uncited"]] == [["3"], ["48"]]
 
 
+def test_labels_names_and_refusals_need_no_citation():
+    assert one("**0**: off topic\n- **1**: on topic\n2: partly")["uncited"] == []
+    assert one("Recall R@5 is better. The paper does not give the cost of all 540 questions.")["uncited"] == []
+
+
 def test_general_knowledge_and_names_need_no_citation():
     assert one("General knowledge, not from the paper: pi is 3.14. And e is 2.72.\n\nGPT-4 and L12 are names.")["uncited"] == []
 

@@ -173,7 +173,8 @@ def _sentences(text):
     sentence's full stop, or on a line of its own, belongs to that sentence."""
     out = []
     for line in text.split("\n"):
-        line = re.sub(r"^\s*(?:#{1,6}\s+|>\s*|[-*+]\s+|\d+[.)]\s+)", "", line)   # list markers are not claims
+        # list markers, and a number that labels its line ("**2**: partly"), are not claims
+        line = re.sub(r"^\s*(?:(?:#{1,6}\s+|>\s*|[-*+]\s+|\d+[.)]\s+)\s*)?(?:[*_]*\d+[*_]*\s*:(?=[*_]*\s))?", "", line)
         parts, start = [], 0
         for m in _SPLIT.finditer(line):
             if not _ABBREV.search(line[start:m.start()]):
@@ -203,9 +204,9 @@ _MATH = re.compile(r"```[\s\S]*?(?:```|\Z)|`[^`\n]*`|\$\$[\s\S]+?\$\$|\\\[[\s\S]
 
 def _claimed(sentence):
     """The number matches of a sentence that state something: not the number of a table or section, and not one inside
-    a name such as "GPT-4" or "L12"."""
+    a name such as "GPT-4", "L12" or "R@5"."""
     s = LATEX_NOISE.sub(" ", _REFERENCE.sub(" ", sentence))
-    return [m for m in NUM_RX.finditer(s) if not re.search(r"[^\W\d_][\-_.]?$", s[:m.start()])]
+    return [m for m in NUM_RX.finditer(s) if not re.search(r"[^\W\d_][\-_.@]?$", s[:m.start()])]
 
 
 def _computed(m, inputs):
@@ -280,6 +281,8 @@ def check(answer, blocks, quotes=()):
             if not missing:
                 continue
             if not ids:
+                if refuses(text):   # "the paper does not give the cost for all 540": there is nothing to cite
+                    continue
                 uncited.append({"numbers": missing, "text": _MATH.sub(" ", text)})
                 continue
             for i in ids:
