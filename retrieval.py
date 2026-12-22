@@ -139,6 +139,44 @@ def _paper_passages(records):
     return out
 
 
+CAPTION_NUMBER = re.compile(r"^(?:Table|TABLE)\s+([A-Z]?\.?\d+(?:\.\d+)*|[IVXL]+)\b", re.M)
+CITED = re.compile(r"\b(?:Tables?|Tab\.)\s+((?:[A-Z]?\.?\d+(?:\.\d+)*|[IVXL]+)"
+                   r"(?:(?:\s*,)?(?:\s+and|\s*&)?\s*(?:[A-Z]?\.?\d+(?:\.\d+)*|[IVXL]+)\b)*)")
+
+
+def _sentences(text):
+    start = 0
+    for m in re.finditer(r"(?<=[.!?])\s+(?=[A-Z(\[])", text):
+        if not library.ABBREV.search(text[start:m.start()]):
+            yield text[start:m.start()]
+            start = m.end()
+    yield text[start:]
+
+
+def _add_citations(passages):
+    """A table is a caption and cells: the words that say what it is about stand in the sentences of the text that
+    cite it. A table passage is searched under those too (`cited`); what it shows and returns is unchanged."""
+    cited = {}
+    for p in passages:
+        if p["kind"] != "text":
+            continue
+        for sentence in _sentences(" ".join(p["text"].split())):
+            for m in CITED.finditer(sentence):
+                for number in re.findall(r"[A-Z]?\.?\d+(?:\.\d+)*|[IVXL]+", m.group(1)):
+                    found = cited.setdefault(number, [])
+                    if sentence not in found:
+                        found.append(sentence)
+    for p in passages:
+        m = CAPTION_NUMBER.search(p["text"]) if p["kind"] == "table" else None
+        words = []
+        for sentence in cited.get(m.group(1), []) if m else []:
+            if len(words) + len(sentence.split()) > PASSAGE_WORDS:
+                break
+            words += sentence.split()
+        if words:
+            p["cited"] = " ".join(words)
+
+
 def _pack_passages(pack, records):
     """Notes, terms, prepared questions, figure descriptions and corrected tables, each pointing at paper blocks.
     An entry of the wrong shape, or about a block that is not searchable text of this paper, is left out.
@@ -183,7 +221,9 @@ def _pack_passages(pack, records):
 def passages(paper_blocks, pack=None, readings=None):
     """`paper_blocks` is blocks.json (the whole dict, or its `blocks` list) or library's paper with blocks per section."""
     records = _records(paper_blocks, readings)
-    return _paper_passages(records) + (_pack_passages(pack, records) if isinstance(pack, dict) else [])
+    paper = _paper_passages(records)
+    _add_citations(paper)
+    return paper + (_pack_passages(pack, records) if isinstance(pack, dict) else [])
 
 
 # ---- ranking -----------------------------------------------------------------
@@ -269,7 +309,8 @@ class Index:
 
     def __init__(self, passages, embed=None, cache=None):
         self.passages = list(passages)
-        self.docs = [f"{p['section']}\n{p['text']}" for p in self.passages]
+        # the citing sentences go first: a long table loses its end, not them, when it is embedded
+        self.docs = ["\n".join(x for x in (p["section"], p.get("cited"), p["text"]) if x) for p in self.passages]
         self.tf = [Counter(terms(d)) for d in self.docs]
         self.len = [sum(c.values()) for c in self.tf]
         self.df = Counter()

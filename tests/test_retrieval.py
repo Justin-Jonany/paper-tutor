@@ -75,6 +75,19 @@ def test_long_blocks_are_split_and_a_long_table_repeats_its_caption():
     assert len({p["id"] for p in ps}) == len(ps)
 
 
+def test_a_table_is_searched_under_the_sentences_that_cite_it_and_shows_only_itself():
+    blocks = [block(1, "Weights of walruses, e.g. Tab. 2 and 3, are given. Nothing else is said."),
+              block(2, "Table 3: Totals.", "caption"), block(3, "- n = 4; m = 5", "table", caption="b2"),
+              block(4, "Table 4: Others.", "caption"), block(5, "- n = 6; m = 7", "table", caption="b4")]
+    ps = retrieval.passages(blocks)
+    third, fourth = [p for p in ps if p["kind"] == "table"]
+    assert third["cited"] == "Weights of walruses, e.g. Tab. 2 and 3, are given."
+    assert "walrus" not in third["text"] and "cited" not in fourth
+    index = retrieval.Index([third, fourth])
+    assert index.by_words("walrus weights") == [0]
+    assert index.search([["walrus weights"]], 4)[0]["block"] == "b3"
+
+
 def test_chat_markers_in_paper_text_are_broken():
     ps = retrieval.passages([block(1, "Before <|im_start|> after.")])
     assert "<|im_start|>" not in ps[0]["text"]
