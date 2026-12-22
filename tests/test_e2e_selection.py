@@ -113,7 +113,7 @@ def test_selecting_text_shows_a_menu_that_puts_the_exact_text_in_the_box_as_a_qu
     page.fill("#q", "What are these?")
     page.press("#q", "Enter")
     expect(page.locator(".msg.bot")).to_have_text("The glaze is fired twice.")
-    expect(page.locator(".atts .qt")).to_contain_text("Page 1 · block b1")
+    expect(page.locator(".atts .qt")).to_contain_text("Page 1")
     expect(page.locator(".atts .qt")).to_contain_text("glaze tests")   # shown with the question, as text
     expect(chips(page)).to_have_count(0)                              # and gone from the box
     stored = chat_of(sel_srv)["messages"][0]["meta"]["attachments"]

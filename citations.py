@@ -193,7 +193,7 @@ def _sentences(text):
 
 
 # "Table 2", "Section 3.1", "p. 5": a place, not a quantity.
-_REFERENCE = re.compile(r"(?<![A-Za-z])(?:tables?|tab\.|figures?|figs?\.|sections?|secs?\.|§|eqs?\.|equations?|appendix|"
+_REFERENCE = re.compile(r"(?<![A-Za-z])(?:tables?|tab\.|figures?|figs?\.?|sections?|secs?\.?|§|eqs?\.?|equations?|appendix|"
                         r"appendices|steps?|algorithms?|lines?|pages?|pp?\.)\s*(?:[A-Z]\.?)?\d+(?:\.\d+)*[a-z]?"
                         r"(?:\s*(?:and|or|to|,|-|–)\s*\d+(?:\.\d+)*[a-z]?(?![\w%.]))*", re.I)
 _GENERAL = re.compile(r"^\W*general knowledge\b", re.I)

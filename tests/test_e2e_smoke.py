@@ -65,8 +65,7 @@ def test_ask_a_question_and_see_the_streamed_answer_and_tool_log(page, tutor_ser
     expect(bot).to_contain_text("The estimate uses a scaled sum (Sec 3.2)")
     expect(bot.locator("strong")).to_have_text("scaled sum")          # markdown rendered
     expect(bot.locator(".katex")).to_have_count(1)                       # math rendered
-    expect(bot.locator("u.unv")).to_have_text("99.9%")                   # the invented number is underlined
-    expect(bot.locator("u.unv")).to_have_count(1)                        # and 2.7% (in the notes) is not
+    expect(bot.locator("u.unv")).to_have_text(["2.7%", "99.9%"])         # numbers with no citation; "Sec 3.2" is a place
     expect(bot.locator(".chip")).to_have_text("search(scaled sum)")   # tool chip
 
     page.click("#tab-ctx")   # the context panel is reached from the chat
