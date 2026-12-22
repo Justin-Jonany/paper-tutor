@@ -252,3 +252,8 @@ def test_the_tables_of_a_pack_count_as_the_blocks_text(app, tmp_path, monkeypatc
     app.lib().mark_pack(PAPER_ID, "v1")
     got = app.cite_answer(PAPER_ID, "The updraught kiln had 17 cracked pots.", [app.build_fixed(PAPER_ID)[0]], [], ())
     assert [i["id"] for i in got["items"]] == ["b2"] and got["uncited"] == []
+
+
+@pytest.mark.parametrize("verb", ["explicitly analyze", "examine", "quantify"])
+def test_saying_the_paper_did_not_look_into_something_is_not_cited(verb):
+    assert citations._LACKS.search(f"The paper does not {verb} how results change with the number of kilns.")

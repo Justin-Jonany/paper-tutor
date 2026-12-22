@@ -244,7 +244,7 @@ REFUSAL = re.compile(
 _LACKS = re.compile(
     r"\b(?:paper|authors?|study|text)\b[^.;]{0,40}?\b(?:does not|do not|doesn't|don't|did not|didn't|never)\s+"
     r"(?:\w+ly\s+)?(?:say|state|report|mention|specify|provide|give|include|discuss|address|cover|describe|contain|"
-    r"test|present|evaluate|measure|study|explore|show)"
+    r"test|present|evaluate|measure|study|explore|show|analy[sz]e|examine|compare|investigate|quantify|explain|consider)"
     r"|\bno (?:\w+ )?(?:results?|information|data|details?|experiments?|mention|evaluation|analysis|numbers?|values?)\b"
     r"[^.;]{0,60}?\b(?:is|are|was|were) (?:\w+ly )?(?:reported|given|provided|presented|mentioned|included|available)\b", re.I)
 
