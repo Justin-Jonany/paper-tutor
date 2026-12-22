@@ -1982,6 +1982,9 @@ def open_pdf(pdf_path):
         doc.close()
         raise PdfError(f"the PDF has {n} pages; the limit is {MAX_PAGES}")
     for i in range(doc.page_count):
+        # What a reader typed onto a page or into a form is not the paper: left out of the text and the crops by
+        # dropping the page's annotations (form fields are annotations too) from the copy in memory, never the file.
+        doc.xref_set_key(doc.page_xref(i), "Annots", "null")
         r = doc[i].rect
         if max(r.width, r.height) > MAX_PAGE_PT:
             doc.close()
