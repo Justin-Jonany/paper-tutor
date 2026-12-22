@@ -769,3 +769,44 @@ def test_claude_gets_a_rebuilt_pdf_with_the_pages_content_and_nothing_laid_over_
         was, now = a[0].get_pixmap(annots=False).samples, b[0].get_pixmap().samples
         assert max(abs(x - y) for x, y in zip(was, now)) <= 4   # the same page, up to the renderer's rounding
     assert b"CANARY" not in (tmp_path / "out.pdf").read_bytes()
+
+
+def lined(*lines, xs=(50, 140, 200, 300)):
+    """printed() for a table given line by line, one cell per column ('' for none); line k stands at y = 100 + 14k."""
+    return printed(*[(t, xs[i], 100 + 14 * k) for k, line in enumerate(lines) for i, t in enumerate(line) if t])
+
+
+PRINTED = (("Item", "Recall", "Speed"), ("Alpha", "71.2", "4.5"), ("Beta", "64.8", "3.1"), ("Gamma", "59.3", "7.7"))
+
+
+@pytest.mark.parametrize("rows", [
+    [PRINTED[1], ("Beta", "59.3", "7.7"), ("Gamma", "64.8", "3.1")],                       # neighbouring rows' values swapped
+    [PRINTED[1], ("Beta", "59.3", "3.1"), ("Gamma", "64.8", "7.7")],                       # one column swapped between them
+    [("Alpha", "64.8", "3.1"), ("Beta", "59.3", "7.7"), ("Gamma", "71.2", "4.5")],         # every row's values moved up
+    [PRINTED[1], PRINTED[3], PRINTED[2]],                                                  # not in the page's order
+    [("Beta", "71.2", "4.5"), ("Beta", "64.8", "3.1"), PRINTED[3]],                        # a label repeated onto a neighbour
+    [("Beta", "71.2", "4.5"), ("Beta", "64.8", "3.1"), ("Beta", "59.3", "7.7")],
+    [("Beta", "71.2", "4.5"), ("", "64.8", "3.1"), PRINTED[3]],
+], ids=["rows", "column", "rotated", "order", "repeated", "repeated-all", "moved-label"])
+def test_each_row_must_stand_on_its_own_printed_line(rows):
+    words, spans = lined(*PRINTED)
+    assert prepare.placed(reading([list(PRINTED[0])], *map(list, PRINTED[1:])), words, spans)
+    assert not prepare.placed(reading([list(PRINTED[0])], *map(list, rows)), words, spans)
+
+
+def test_a_label_of_several_rows_is_printed_once_in_their_middle():
+    """One group name centred between two of its three rows' lines and one centred on the middle row."""
+    words, spans = printed(
+        ("Group", 50, 80), ("Part", 140, 80), ("Score", 200, 80),
+        ("a", 140, 100), ("1.5", 200, 100), ("b", 140, 114), ("2.5", 200, 114), ("North", 50, 114), ("c", 140, 128), ("3.5", 200, 128),
+        ("d", 140, 142), ("4.5", 200, 142), ("South", 50, 149), ("e", 140, 156), ("5.5", 200, 156))
+    head = [["Group", "Part", "Score"]]
+    body = [["North", "a", "1.5"], ["North", "b", "2.5"], ["North", "c", "3.5"], ["South", "d", "4.5"], ["South", "e", "5.5"]]
+    once = [[r[0] if i in (0, 3) else "", *r[1:]] for i, r in enumerate(body)]
+    for right in (body, once):
+        assert prepare.placed(reading(head, *map(list, right)), words, spans)
+    swapped_names = [["South", *r[1:]] if r[0] == "North" else ["North", *r[1:]] for r in body]
+    wrong_row = [list(r) for r in body]
+    wrong_row[2][0] = "South"
+    for wrong in (swapped_names, wrong_row):
+        assert not prepare.placed(reading(head, *wrong), words, spans)

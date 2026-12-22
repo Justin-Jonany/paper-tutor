@@ -307,95 +307,108 @@ def _words_of(text, digits=False):
     return [w for w in _WORD.findall(t) if digits or any(c.isalpha() for c in w)]
 
 
-def _shared_with(row_of, i, step):
-    """The indexes from i onwards in direction `step` that one printed cell may cover: empty, or the same text."""
-    j = i + step
-    while 0 <= j < len(row_of) and (not row_of[j] or row_of[j] == row_of[i]):
-        yield j
-        j += step
+def _printed(word, among):
+    """Whether one of these printed words holds `word`, or they do together (a long word broken at a line's end)."""
+    return any(word in h[3] for h in among) or len(word) > 3 and word in "".join(t for h in among for t in h[3] if not t.isdigit())
+
+
+def _run(body, r, i):
+    """(first, last) of the body rows the text cell (r, i) may stand for: those that repeat it, or leave it empty below."""
+    a = b = r
+    while a and body[a - 1][i] == body[r][i]:
+        a -= 1
+    while b + 1 < len(body) and body[b + 1][i] in ("", body[r][i]):
+        b += 1
+    return a, b
+
+
+def _on_line(cells, line, near, spans_rows):
+    """({column: x}, columns not there) when every number of a row stands on `line` and every word on it or in `near`
+    (the lines of a wrapped label), each cell to the right of the one before. A text cell of `spans_rows` may stand
+    elsewhere. None otherwise."""
+    out, away, floor = {}, [], float("-inf")
+    for i, numbers, names in cells:
+        got = []
+        for tokens, at, among in ((numbers, 2, line), (names, 3, near)):
+            for t in tokens:
+                xs = [h[0] for h in among if t in h[at] and h[0] > floor]
+                if xs:
+                    got.append(min(xs))
+                elif i in spans_rows:
+                    away.append(i)
+                elif at == 2 or any(t in h[at] for h in among) or not _printed(t, among):
+                    return None
+        if got:
+            out[i], floor = (min(got) + max(got)) / 2, max(got)
+    return (out, sorted(set(away))) if out else None
+
+
+def _spanned(label, lines, at, tall):
+    """Whether a label cell that spans rows is printed for them: each word once from their first line to their last, at
+    their middle or on the first of them, and nothing else printed in its place on the lines of the others."""
+    held = [h for line in lines[at[0]:at[-1] + 1] for h in line]
+    words = [[h for h in held if w in h[3]] for w in label]
+    if not all(len(found) == 1 for found in words):
+        return False
+    y = sum(found[0][1] for found in words) / len(words)
+    top, bottom = lines[at[0]][0][1], lines[at[-1]][0][1]
+    if min(abs(y - top), abs(y - (top + bottom) / 2)) > tall / 2:
+        return False
+    left, right = min(f[0][4] for f in words), max(f[0][5] for f in words)
+    return not any(h[4] < right and h[5] > left and not set(h[3]) & set(label) for k in at for h in lines[k])
 
 
 def placed(rows, words, spans):
-    """Whether a reading's names sit where the page prints them, which the number checks do not ask: every label's words
-    in the lines of its row's numbers, every header word above the data and over its column, numbers of a row from left
-    to right, and no word that the table does not print. A cell that may span (its neighbours empty or the same) is
-    looked for across all of them. `spans` are the words' upright boxes."""
+    """Whether a reading stands where the page prints it, which the number checks do not ask. Each body row is one
+    printed line, further down than the row before: its numbers on that line, left to right, its words there too or on
+    the lines of its label that carry no number (`_spanned` for a label of several rows). Each column name stands above
+    the rows and over its column. Whatever cannot be matched like this is refused: the local reader reads it instead.
+    `spans` are the words' upright boxes."""
     if len(spans) != len(words) or not words:
         return False
     head = getattr(rows, "head", None) or 1
-    have = [(w, (s[0] + s[2]) / 2, (s[1] + s[3]) / 2, number_set(w), _words_of(w, True)) for w, s in zip(words, spans)]
     tall = sorted(s[3] - s[1] for s in spans)[len(spans) // 2]
-    lines = []
-    for h in sorted(have, key=lambda h: h[2]):
-        if lines and h[2] - lines[-1][-1][2] <= tall / 2:
-            lines[-1].append(h)
+    lines, last = [], None
+    for y, x, w, x0, x1 in sorted(((s[1] + s[3]) / 2, (s[0] + s[2]) / 2, w, s[0], s[2]) for w, s in zip(words, spans)):
+        if last is None or y - last > tall / 2:   # from the line's first word: a label between two rows must not join them
+            lines.append([])
+            last = y
+        lines[-1].append((x, y, number_set(w), _words_of(w, True), x0, x1))
+    for line in lines:
+        line.sort()
+    numbered = [any(h[2] for h in line) for line in lines]
+    body = [r for r in rows[head:] if any(number_set(c) or _words_of(c) for c in r)]
+    below, ats, columns, away = -1, [], {}, []
+    for r, row in enumerate(body):
+        cells = [(i, number_set(c), _words_of(c)) for i, c in enumerate(row)]
+        cells = [c for c in cells if c[1] or c[2]]
+        spans_rows = {i for i, _, names in cells if names and _run(body, r, i) != (r, r)}
+        for at in range(below + 1, len(lines)):
+            top = end = at
+            if any(c[1] for c in cells):   # only such a row may have its label wrapped onto lines without numbers
+                while top - 1 > below and not numbered[top - 1]:
+                    top -= 1
+                while end + 1 < len(lines) and not numbered[end + 1]:
+                    end += 1
+            found = _on_line(cells, lines[at], [h for line in lines[top:end + 1] for h in line], spans_rows)
+            if found is not None:
+                break
         else:
-            lines.append([h])
-
-    def printed(word, among):
-        return any(word in h[4] for h in among) or len(word) > 3 and word in "".join(x for h in among for x in h[4])
-
-    if not all(printed(w, have) for r in rows for c in r for w in _words_of(c)):
+            return False
+        below = at
+        ats.append(at)
+        away += [(r, i) for i in found[1]]
+        for i, x in found[0].items():
+            columns.setdefault(i, []).append(x)
+    for r, i in away:
+        a, b = _run(body, r, i)
+        if not _spanned(_words_of(body[r][i], True), lines, ats[a:b + 1], tall):
+            return False
+    first = ats[0] if ats else None
+    if first is None:
         return False
-    value = [[bool(number_set(c)) and not any(len(w) > 2 for w in _words_of(c)) and i > 0 for i, c in enumerate(r)] for r in rows]
-    ys, centres, last = {}, {}, -1.0
-    for r in range(head, len(rows)):
-        want = [n for i, c in enumerate(rows[r]) if value[r][i] for n in number_set(c)]
-        if not want:
-            continue
-        score = [(len(set(want) & {n for h in line for n in h[3]}), line) for line in lines]
-        best = max(s for s, _ in score)
-        if not best:
-            continue
-        found = [line for s, line in score if s == best]
-        line = next((l for l in found if l[0][2] > last), found[0])
-        ys[r] = last = line[0][2]
-        near = sorted((h for h in have if abs(h[2] - ys[r]) <= tall * 1.2), key=lambda h: h[1])
-        left, used = float("-inf"), set()
-        for i, c in enumerate(rows[r]):
-            if not value[r][i]:
-                continue
-            got = []
-            for n in number_set(c):
-                hit = next((k for k, h in enumerate(near) if k not in used and n in h[3] and h[1] > left), None)
-                if hit is None:
-                    return False   # this row's numbers do not stand in this order in its lines
-                used.add(hit)
-                got.append(near[hit][1])
-            left = min(got)
-            centres.setdefault(i, []).append((left + max(got)) / 2)   # a cell of several numbers is centred as one
-    if not ys:
-        return True
-    order = sorted(ys)
-    gaps = sorted(ys[b] - ys[a] for a, b in zip(order, order[1:]) if ys[b] > ys[a])
-    pitch = gaps[len(gaps) // 2] if gaps else tall * 2
-
-    def band(r):
-        k = order.index(r)
-        top = (ys[order[k - 1]] + ys[r]) / 2 if k else ys[r] - max(pitch / 2, tall)
-        end = (ys[r] + ys[order[k + 1]]) / 2 if k + 1 < len(order) else ys[r] + max(pitch, tall * 1.5)
-        return top, end
-
-    for r in order:
-        for i, c in enumerate(rows[r]):
-            names = [] if value[r][i] else _words_of(c, True)
-            if not _words_of(" ".join(names)):
-                continue
-            column = [row[i] for row in rows]
-            column[:head] = ["\0"] * head   # a label never spans up into the header
-            span = [r, *_shared_with(column, r, 1), *_shared_with(column, r, -1)]
-            bands = [band(x) for x in span if x in ys]
-            top, end = min(b[0] for b in bands), max(b[1] for b in bands)
-            among = [h for h in have if top - 1 <= h[2] <= end + 1]
-            if not all(printed(w, among) for w in names):
-                return False
-    mid = {i: sorted(v)[len(v) // 2] for i, v in centres.items()}
-    for i in range(len(rows[0])):   # a column without numbers: where its words stand
-        xs = sorted(h[1] for r in order if i < len(rows[r]) for h in have
-                    if abs(h[2] - ys[r]) <= tall / 2 and set(h[4]) & set(_words_of(rows[r][i])))
-        if i not in mid and xs:
-            mid[i] = xs[len(xs) // 2]
-    above = [h for h in have if h[2] < ys[order[0]] - tall / 2]
+    mid = {i: sorted(v)[len(v) // 2] for i, v in columns.items()}
+    above = [h for line in lines[:first] for h in line]
     for row in rows[:head]:
         for i, c in enumerate(row):
             stands = {}   # the columns a word belongs to -> where those words are printed
@@ -410,10 +423,10 @@ def placed(rows, words, spans):
                 if not known:
                     continue
                 at = sum(known) / len(known)
-                xs = [h[1] for h in above if w in h[4]]
+                xs = [h[0] for h in above if w in h[3]]
                 if xs:
                     stands.setdefault(frozenset(span), []).append(min(xs, key=lambda x: abs(x - at)))
-                elif not printed(w, above):
+                elif not _printed(w, above):
                     return False
             for span, xs in stands.items():
                 # Together, not one by one: a long name wraps and its first and last words reach past a narrow column.
