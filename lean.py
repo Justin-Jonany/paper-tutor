@@ -97,7 +97,8 @@ def writer(pack):
 
 def floats(data):
     """The paper's tables and figures in reading order, one entry per label: {kind, label, number, block, page, box,
-    caption, blocks}. `box` is None for one known only by its caption."""
+    caption, full, blocks}. `caption` is without its label, `full` as the paper prints it. `box` is None for one
+    known only by its caption."""
     blocks = [b for b in data.get("blocks") or [] if b.get("zone") != "references"]
     by_id = {b.get("id"): b for b in blocks}
     caption_of = {}   # as library.paper_from_blocks pairs them: the linked one, else a neighbour with the same label
@@ -128,7 +129,7 @@ def floats(data):
         seen.add(label.lower())
         number = label.split()[-1].rstrip(".:") if label else ""
         out.append({"kind": kind, "label": label or kind.capitalize(), "number": number, "block": b.get("id"),
-                    "page": b.get("page"), "box": b.get("bbox") if typ != "caption" else None,
+                    "page": b.get("page"), "box": b.get("bbox") if typ != "caption" else None, "full": str(cap.get("text") or ""),
                     "caption": re.sub(r"^\s*(?:table|figure|fig\.)\s*[\w.]*?\s*[:.|]\s+", "", text, flags=re.I),
                     "blocks": [x for x in (b.get("id"), cap.get("id")) if x]})
     return out
@@ -161,8 +162,10 @@ STEPS = [(None, 30, True, None, 30), (None, 15, True, None, 30), (None, 0, True,
 
 
 def paper_prompt(paper, data, pack, count, room):
-    """(text, [(part name, its text)]) of the paper's part of the fixed prompt, in at most `room` tokens (`count`).
-    `paper` is library.load_paper's, `data` its blocks.json, `pack` a current pack or None."""
+    """(text, [(part name, its text)], shown) of the paper's part of the fixed prompt, in at most `room` tokens
+    (`count`). `paper` is library.load_paper's, `data` its blocks.json, `pack` a current pack or None. `shown` is the
+    paper's own words that are in it uncut (never the pack's), for citations: a caption is printed without its label
+    there, so it is given here as the paper has it."""
     meta = {s.get("id"): s for s in data.get("sections") or [] if isinstance(s, dict)}
     secs = paper["sections"]
     abstract = next((s for s in secs if re.fullmatch(r"\W*abstract\W*", s["title"], re.I)), None)
@@ -171,8 +174,10 @@ def paper_prompt(paper, data, pack, count, room):
 
     def build(main, sub, deep, terms, caption, rows_kept=None, lines_kept=None):
         parts = [("title", f"Title: {paper['title']}")]
+        shown = []
         if abstract:
             parts.append(("abstract", "## Abstract (the paper's own words)\n" + clip(abstract["text"], ABSTRACT_WORDS)))
+            shown.append(clip(abstract["text"], ABSTRACT_WORDS))   # a sentence cut short matches nothing
         if pack and isinstance(pack.get("summary"), str) and pack["summary"].strip():
             parts.append(("summary", f"## Summary (a note written by {by}, not the paper's words)\n"
                                      + clip(pack["summary"], SUMMARY_WORDS)))
@@ -191,11 +196,14 @@ def paper_prompt(paper, data, pack, count, room):
                 text = clip(next(retrieval._sentences(" ".join(str(text).split())), ""), sub)
             else:
                 text = clip(text, main)
+            if s.get("sid") not in described:
+                shown.append(text)
             where = f" (page {m['page']}{', appendix' if s['appendix'] else ''})" if m.get("page") else ""
             mark = f"[{s['sid']}] " if s.get("sid") else ""
             lines.append(f"{'  ' * (min(level, 3) - 1)}- {mark}{s['title']}{where}" + (f": {text}" if text else ""))
         parts.append(("outline", "\n".join(_first(lines, None if lines_kept is None else lines_kept + 1))))
         rows = [f"- {f['label']} [{f['block']}], page {f['page']}: {clip(f['caption'], caption)}" for f in floats(data)]
+        shown.extend(f["full"] for f in floats(data)[:rows_kept] if clip(f["caption"], caption) == clip(f["caption"], None))
         if rows:
             parts.append(("tables and figures", "## Tables and figures (the paper's captions; numbers for get_table "
                                                 "and view_figure)\n" + "\n".join(_first(rows, rows_kept))))
@@ -208,12 +216,12 @@ def paper_prompt(paper, data, pack, count, room):
         parts = [(n, fence(t, "paper_overview")) for n, t in parts]
         body = "\n\n".join(t for _, t in parts)
         head = f"=== PAPER: {library.defuse_markers(paper['title'])} (id {paper['id']}) ==="
-        return f"{head}\n{ABOUT}\n<paper_overview>\n{body}\n</paper_overview>", parts
+        return f"{head}\n{ABOUT}\n<paper_overview>\n{body}\n</paper_overview>", parts, shown
 
     for step in STEPS:
-        text, parts = build(*step)
+        text, parts, shown = build(*step)
         if count(text) <= room:
-            return text, parts
+            return text, parts, shown
     # Hundreds of sections or tables: the list of tables and figures loses its end first, then the outline.
     n_rows, n_lines = len(floats(data)), sum(s is not abstract for s in secs)
     for total, cut in ((n_rows, lambda n: build(*STEPS[-1], rows_kept=n)),
@@ -222,10 +230,10 @@ def paper_prompt(paper, data, pack, count, room):
         while low < high:   # the most that still fits
             mid = (low + high + 1) // 2
             low, high = (mid, high) if count(cut(mid)[0]) <= room else (low, mid - 1)
-        text, parts = cut(low)
+        text, parts, shown = cut(low)
         if count(text) <= room:
             break
-    return text, parts
+    return text, parts, shown
 
 
 def section_named(paper, data, query):
@@ -256,7 +264,8 @@ def figure(data, pack, name):
     f = next((x for x in figs if key and key in (x["number"].lower(), str(x["block"]).lower())), None)
     if f is None:
         return None, ", ".join(x["number"] or x["block"] for x in figs)
-    out = [f"[{f['label']}, page {f['page']}]", "Caption (the paper's): " + (f["caption"] or "none found")]
+    # whole, as the paper prints it: a citation needs the sentence as it stands
+    out = [f"[{f['label']}, page {f['page']}]", "Caption (the paper's):\n" + (f["full"] or "none found")]
     out += [f"Description (a note written by {writer(pack)}, not the paper's words): {clip(e['text'], 200)}"
             for e in _entries(pack, "figures") if e.get("block") in f["blocks"] and isinstance(e.get("text"), str)]
     return fence("\n".join(out)), f
@@ -292,7 +301,7 @@ def hits(index, data, pack, results):
             section, page, text = first["section"], first["page"], "\n\n".join(p["text"] for p in own)
         elif f and f["kind"] == "figure":   # a figure has no text of its own: its caption stands for it
             section, page = (notes[0]["section"] if notes else ""), f["page"]
-            text = f"{f['label']}: {f['caption']} (a figure: view_figure shows it)"
+            text = f"{f['full'] or f['label']}\n(a figure: view_figure shows it)"
         else:
             unit = next((p for p in index.passages
                          if p["kind"] not in retrieval.PACK_KINDS and r["block"] in p["points_to"]), None)

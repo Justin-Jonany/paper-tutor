@@ -451,6 +451,11 @@ class ChatStore:
             return [(r["role"], r["content"], json.loads(r["meta"]).get("attachments") or [])
                     for r in self._path(cid, leaf)]
 
+    def citations(self, cid, leaf):
+        """The stored citations of the answers on the path to `leaf`."""
+        with self._lock:
+            return [c for r in self._path(cid, leaf) if (c := json.loads(r["meta"]).get("citations"))]
+
     def check_turn(self, cid, parent_id, regenerate):
         """Raise ChatsError unless a turn may start from `parent_id`. A new question hangs under an answer (or is the
         first message); a regenerated answer hangs under the question it answers."""

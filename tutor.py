@@ -680,7 +680,8 @@ def current_pack(pid):
 
 
 def build_lean(pid):
-    """build_fixed's counterpart for the lean prompt (lean.py): (text, items, notes_by, tokens)."""
+    """build_fixed's counterpart for the lean prompt (lean.py): (text, items, notes_by, tokens, shown), `shown` the
+    paper's own words in it (lean.paper_prompt)."""
     paper = load_paper(pid)
     if paper is None:
         raise EngineError(f"paper {pid!r} is not ready")
@@ -696,13 +697,13 @@ def build_lean(pid):
                       **({"reason": body} if state == "error" else {})})
     pack = current_pack(pid)
     cap = min(lean.CAP, CFG["fixed_limit"])
-    text, parts = lean.paper_prompt(paper, paper_doc(pid), pack, count_tokens, cap - sum(i["tokens"] + 2 for i in items))   # 2: the blank line after each file
+    text, parts, shown = lean.paper_prompt(paper, paper_doc(pid), pack, count_tokens, cap - sum(i["tokens"] + 2 for i in items))   # 2: the blank line after each file
     text = "\n\n".join(texts + [text])
     tokens = count_tokens(text)
     if tokens > cap:
         raise EngineError(f"the lean prompt is {tokens:,} tokens even at its shortest; limit {cap:,}")
     items += [{"name": name, "status": "loaded", "tokens": count_tokens(t)} for name, t in parts]
-    return text, items, (pack or {}).get("by") or "code", tokens
+    return text, items, (pack or {}).get("by") or "code", tokens, shown
 
 
 def window():
@@ -714,9 +715,10 @@ def window():
 TALK_ROOM = 4000   # "auto": what a whole-paper prompt must still leave for the conversation
 
 
-def fixed_prompt(pid):
+def fixed_prompt(pid, shown=None):
     """The part of the prompt that is the same for every question about a paper:
-    (text, items, dropped, tokens, mode, notes_by), as CFG["context"] says."""
+    (text, items, dropped, tokens, mode, notes_by), as CFG["context"] says. `shown`, a list, is given the paper's own
+    words that a lean prompt holds in another form than the paper's."""
     whole = None
     if CFG["context"] != "lean":
         try:
@@ -730,11 +732,13 @@ def fixed_prompt(pid):
                                              whole[3] + CFG["max_gen"] + RESERVE_TOOL + MARGIN + TALK_ROOM <= window()):
                 return whole
     try:
-        text, items, notes_by, tokens = build_lean(pid)
+        text, items, notes_by, tokens, own = build_lean(pid)
     except EngineError:
         if whole is None:
             raise
         return whole   # no overview fits either: the whole paper, cut, is better than no answer
+    if shown is not None:
+        shown.extend(own)
     return text, items, [], tokens, "lean", notes_by
 
 
@@ -1162,17 +1166,22 @@ def figure_picture(pid, data, f):
 def lean_get_table(args, pid):
     """get_table as the overview's list invites it: by the paper's number or by the block id shown there."""
     number = re.sub(r"^\s*table\s*", "", str(args.get("number", "")), flags=re.I).strip().strip("[].:")
-    f = next((f for f in lean.floats(paper_doc(pid)) if number.lower() in [str(b).lower() for b in f["blocks"]]), None)
+    figs = lean.floats(paper_doc(pid))
+    f = next((f for f in figs if number.lower() in [str(b).lower() for b in f["blocks"]]), None) or \
+        next((f for f in figs if f["kind"] == "table" and number and number.lower() == f["number"].lower()), None)
     if f is None:
         return tool_get_table(args, pid)
     if f["kind"] == "figure":
         return Rejected(f"{number} is {f['label']}; use view_figure.")
     if f["number"]:
-        return tool_get_table({**args, "number": f["number"]}, pid)
-    # a table without a number: the block's own text, with the reading of its picture when one is applied
+        out = tool_get_table({**args, "number": f["number"]}, pid)
+        if not out.startswith(f"Table {f['number']} not found"):
+            return out
+    # No number, or a caption get_table cannot read a number from ("Table 1 | ..."): the block's own text, with the
+    # reading of its picture when one is applied (which can be stored under the caption).
     for s in load_paper(pid)["sections"]:
         for b in s["blocks"]:
-            if b["id"] in f["blocks"] and b["type"] == "table":
+            if b["id"] in f["blocks"] and b["type"] in ("table", "caption"):
                 return paginate(f"[{pid} | {s['title']}]", b["text"].split("\n"), "", to_int(args.get("part")),
                                 f"get_table(number={number!r})")
     return f"The text of that table is not in {pid}. Use search."
@@ -1637,11 +1646,15 @@ def saved_turn(turn, user, answer, emit):
         quoted += [m["content"] for m in messages if m["role"] == "user"]
         quoted += [a["text"] for one in atts for a in one if isinstance(a.get("text"), str)]
         had_ids += [a["block_id"] for one in atts for a in one if a.get("block_id")]
+        # An earlier answer's tool results are not sent again, so what it cited of this parse of the paper still counts.
+        now = blocks_sha(chat["paper_id"])
+        earlier = [i["id"] for c in store.citations(chat["id"], leaf) if c.get("blocks") == now for i in c.get("items", [])]
+        had_ids += earlier
         # The search runs on the reader's own words, not on the quoted passages the model also gets.
         payload = {"paper": chat["paper_id"], "messages": messages, "search_text": last_question(store, chat["id"], leaf)}
         emit({"type": "saved", "chat_id": chat["id"], "message_id": aid, "user_message": user,
               "assistant_message": answer, "model": model})
-        chat_turn(payload, on_event, atts, turn["pictures"], sources)
+        chat_turn(payload, on_event, atts, turn["pictures"], sources, earlier)
     except Closed:
         if not st["ended"]:
             # A write that fails here is tried once more as an error row, as the error path does: a row left
@@ -1744,11 +1757,12 @@ def stream_completion(messages, tools, emit, overrides=None, last=False):
     return "".join(text), [calls[i] for i in sorted(calls)], finish, {**usage, **({"cache_n": timings["cache_n"]} if "cache_n" in timings else {})}
 
 
-def chat_turn(payload, emit, attachments=None, pictures=None, sources=None):
+def chat_turn(payload, emit, attachments=None, pictures=None, sources=None, earlier_cited=()):
     """Answer the last question of payload["messages"]. `attachments` (made by the server from validated requests,
     never read from `payload`) lists the attachments of each message, `pictures` holds the pictures of their regions;
     a model that can read pictures is shown a region's picture beside its text, any other only the text.
-    Every text the model is sent is also appended to `sources`, a list the caller may read if the turn is cut off."""
+    Every text the model is sent is also appended to `sources`, a list the caller may read if the turn is cut off.
+    `earlier_cited`: ids of the blocks the earlier answers of a saved chat were cited to, which count as had."""
     if not isinstance(payload, dict) or not isinstance(payload.get("messages"), list):
         raise EngineError("bad request: expected {paper, messages: [{role, content}]}")
     key = payload.get("paper")
@@ -1773,7 +1787,8 @@ def chat_turn(payload, emit, attachments=None, pictures=None, sources=None):
 
     ctx = window()
     slow_pictures.clear()
-    fixed_text, items, dropped, fixed_tokens, mode, notes_by = fixed_prompt(key)
+    paper_shown = []
+    fixed_text, items, dropped, fixed_tokens, mode, notes_by = fixed_prompt(key, paper_shown)
     lean_mode = mode == "lean"
     max_calls = lean.MAX_TOOL_CALLS if lean_mode else CFG["max_tool_calls"]
 
@@ -1853,8 +1868,7 @@ def chat_turn(payload, emit, attachments=None, pictures=None, sources=None):
                [{"role": m["role"], "content": with_images(*shown[start + i])} for i, m in enumerate(kept)] + \
                [{"role": "user", "content": with_images((block + "\n\n" if block else "") + shown[-1][0], shown[-1][1])}]
     sources = [] if sources is None else sources
-    checked = (lambda text: without_labels(text, key)) if lean_mode else (lambda text: text)
-    sources += [checked(fixed_text)] + extra + [t for (t, _), m in zip(shown, msgs) if m["role"] == "user"] + ([checked(block)] if block else [])
+    sources += [fixed_text] + extra + [t for (t, _), m in zip(shown, msgs) if m["role"] == "user"] + ([block] if block else []) + paper_shown
     n_calls, answer, usage, finish = 0, "", {}, None
     made = set()   # (tool, arguments) of the calls run in this turn whose result the model was shown
     repeated = False   # the model asked for a call it had already been given
@@ -1892,7 +1906,7 @@ def chat_turn(payload, emit, attachments=None, pictures=None, sources=None):
                 answer = "[The model wrote a tool call as text instead of an answer, so it is hidden. Ask again.]"
                 emit({"type": "replace", "text": answer})
         if not calls:
-            if repeated and not answer.strip():
+            if n_calls and not answer.strip():
                 stop = True
                 continue
             break
@@ -1946,7 +1960,7 @@ def chat_turn(payload, emit, attachments=None, pictures=None, sources=None):
             picture = regionpic.image_tokens(png) if png else 0
             tok += picture
             room -= count_tokens(result) + picture + 8   # 8: the per-message overhead the history budget uses
-            sources.append(checked(result))
+            sources.append(result)
             try:
                 shown_args = json.loads(c["args"] or "{}")
             except json.JSONDecodeError:
@@ -1958,14 +1972,15 @@ def chat_turn(payload, emit, attachments=None, pictures=None, sources=None):
     # generation on the slot. The cost is the save time (0.3 s for the 9B's 700 MB) before the answer counts as ended.
     if pc and use.key:
         pc.after(use, first_cache_n, finish is not None, images=any(isinstance(m["content"], list) for m in messages))
-    bad = unverified_numbers(answer, sources)
+    # citations read the texts as sent; the bare number check reads them without the labels the app wrote into them
+    bad = unverified_numbers(answer, [without_labels(s, key) for s in sources] if lean_mode else sources)
     # The reader's own words and selections, without the wrapper the model is shown them in (its page and block
     # numbers are not theirs).
     quoted = [m["content"] for m, _ in pairs if m["role"] == "user"]
     quoted += [a["text"] for _, atts in pairs for a in atts if isinstance(a.get("text"), str)]
     emit({"type": "done", "finish": finish, "paper_cache": use.info, "unverified": bad,
           "citations": cite_answer(key, answer, sources, quoted,
-                                   [a["block_id"] for _, atts in pairs for a in atts if a.get("block_id")]),
+                                   [a["block_id"] for _, atts in pairs for a in atts if a.get("block_id")] + list(earlier_cited)),
           "prompt_tokens": usage.get("prompt_tokens"), "completion_tokens": usage.get("completion_tokens"),
           "tool_calls": n_calls, "truncated": finish == "length",
           "prompt_tokens_total": prompt_total, "completion_tokens_total": completion_total,
