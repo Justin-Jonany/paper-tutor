@@ -14,6 +14,7 @@ Everything here takes paper and pack text as untrusted data. Standard library on
 paper is cut up, so search and read_section agree).
 """
 import hashlib
+import http.client
 import json
 import math
 import os
@@ -31,6 +32,8 @@ RRF_K = 60              # the usual constant of reciprocal rank fusion
 SAME_TEXT = 0.9         # a result that shares this much of its words with an earlier one says nothing new
 MIN_SAME_TERMS = 8      # ... unless it is too short for that to mean anything
 PACK_KINDS = ("note", "question", "figure")   # pack passages: they point into the paper, they are not the paper
+# What a down, cut off or odd embedding server raises.
+EMBED_ERRORS = (OSError, ValueError, KeyError, TypeError, http.client.HTTPException)
 
 
 # ---- passages ----------------------------------------------------------------
@@ -235,7 +238,7 @@ class Index:
         if embed is not None and self.passages:
             try:
                 self.vectors = self._vectors(Path(cache) if cache else None)
-            except (OSError, ValueError, KeyError) as e:
+            except EMBED_ERRORS as e:
                 self.problem = f"{type(e).__name__}: {e}"
 
     def _vectors(self, cache):
@@ -281,7 +284,7 @@ class Index:
             return []
         try:
             qv = [_unit_length(v) for v in self.embed(queries, "query")]
-        except (OSError, ValueError, KeyError) as e:
+        except EMBED_ERRORS as e:
             self.problem = f"{type(e).__name__}: {e}"
             return []
         return [sorted(range(len(self.passages)),
