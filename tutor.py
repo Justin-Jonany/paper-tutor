@@ -34,6 +34,7 @@ import engine
 import library
 import papercache
 import regionpic
+import retrieval
 import tableread
 import tablequeue
 import warmup
@@ -460,6 +461,21 @@ def paper_reparsed(pid, moved):
             print(f"[tutor] the block ids of {pid} could not be moved in the chats: {e}", file=sys.stderr, flush=True)
     if WARM is not None:
         WARM.reread(pid)
+
+
+# ---- search by meaning (retrieval.py) ----------------------------------------
+# Not used by a chat turn yet: SEARCH.for_paper(id) is what one will ask.
+EMBED = engine.ExternalEmbed()   # the embedding server; until main() says otherwise, search works on words alone
+
+
+def make_search(server):
+    # no vectors are made while an answer is being written or the model is reading a paper: neither should slow down
+    return retrieval.PaperSearch(
+        lib, server, hold=lambda: busy.locked() or (WARM is not None and WARM.state()["state"] == "reading"),
+        first=lambda: OPEN_PAPER)
+
+
+SEARCH = make_search(EMBED)
 
 
 # ---- fixed prompt -----------------------------------------------------------
@@ -1799,7 +1815,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/warm":
             return self._send(200, warm_info())
         if path == "/api/models":
-            return self._send(200, {**MODELS.describe(), "paper_cache": paper_cache_status()})
+            return self._send(200, {**MODELS.describe(), "paper_cache": paper_cache_status(), "search": EMBED.status()})
         if path == "/api/health":
             settings = {k: CFG[k] for k in ("temperature", "max_gen", "max_tool_calls", "tool_cap")}
             try:
@@ -2283,6 +2299,11 @@ def main():
     ap.add_argument("--models-dir", default=str(HERE / "models"))
     ap.add_argument("--log-dir", default=str(HERE / "logs"), help="the llama-server logs (llama-<model id>.log) go here")
     ap.add_argument("--no-draft", action="store_true", help="never load a draft model")
+    ap.add_argument("--meaning-search", choices=["on", "off"], default="on",
+                    help=f"search a paper by meaning as well as by words, on a second small llama-server on the CPU, when "
+                    f"{engine.EMBED_FILE} is in the models folder")
+    ap.add_argument("--embed-url", default=None, help="with --engine only: URL of an embedding server that is already "
+                    "running, for search by meaning (off without it)")
     ap.add_argument("--engine-cache-mib", default=None, metavar="N",
                     help="the llama-server's own prompt cache limit in MiB, passed as its --cache-ram: N sets a limit, "
                          "'default' passes nothing so llama-server's default applies (8192 MiB); omitted: 0, which turns it "
@@ -2308,6 +2329,8 @@ def main():
     ap.add_argument("--temperature", type=float, default=CFG["temperature"])
     ap.add_argument("--quiet", action="store_true")
     a = ap.parse_args()
+    if a.embed_url and not a.engine:
+        ap.error("--embed-url goes with --engine: without it the app starts its own embedding server")
     if a.engine and a.model:
         ap.error("--model cannot be used with --engine: an engine that is already running is used as it is, so no "
                  "model would be loaded. Drop one of the two.")
@@ -2324,7 +2347,14 @@ def main():
                temperature=a.temperature, paper_cache_bytes=int(a.paper_cache_gb * 1000 ** 3))
     if a.ctx:
         CFG["ctx"] = a.ctx
-    global MODELS, TABLEQ, WARM
+    global MODELS, TABLEQ, WARM, EMBED, SEARCH
+    if a.meaning_search == "off":
+        EMBED = engine.ExternalEmbed(why="turned off (--meaning-search off)")
+    elif a.engine:
+        EMBED = engine.ExternalEmbed(a.embed_url, why="--engine was given without --embed-url")
+    else:
+        EMBED = engine.EmbedServer(Path(a.models_dir) / engine.EMBED_FILE, Path(a.log_dir))
+    SEARCH = make_search(EMBED)
     if a.engine:
         CFG["engine"] = a.engine.rstrip("/")
     else:
@@ -2332,7 +2362,7 @@ def main():
         MODELS = engine.ModelManager(
             engine.REGISTRY, dirs={"models": Path(a.models_dir), "cache": Path.home() / ".cache" / "klavis-models"},
             port=a.llama_port, ctx=a.ctx, data_dir=CFG["data_dir"], log_dir=Path(a.log_dir), gate=busy,
-            use_draft=False if a.no_draft else None, cache_mib=a.engine_cache_mib)
+            use_draft=False if a.no_draft else None, cache_mib=a.engine_cache_mib, beside=lambda: EMBED.memory())
     # start.sh stops the app with SIGTERM, which would end the process at once and leave a parse child running; as
     # an interrupt it takes the same way out as Ctrl-C, through the `finally` below. Installed before the library's
     # worker starts: a parse child can exist from that moment, and a stop in the gap would orphan it.
@@ -2345,6 +2375,8 @@ def main():
             chat_store()   # opened now so a file left by a crash is repaired before the first request
         except chats.ChatsError as e:
             print(f"[tutor] {e}", file=sys.stderr, flush=True)
+        EMBED.start()   # before the chat model is chosen: it counts in that model's memory check
+        SEARCH.start()
         TABLEQ = make_table_queue(a.table_reader, a.table_idle)
         if TABLEQ is not None:
             TABLEQ.start()
@@ -2373,6 +2405,8 @@ def main():
         if TABLEQ is not None:
             TABLEQ.stop()   # before the engine goes: a table in flight is cut off, not left to fail
         MODELS.shutdown()   # the llama-server this app started, and only that one
+        SEARCH.stop()
+        EMBED.shutdown()    # the same for the embedding server
         lib().stop()   # ends a parse in progress, so no child process outlives the app
         if _chats is not None:
             _chats.close()

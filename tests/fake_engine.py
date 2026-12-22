@@ -1,6 +1,7 @@
 """A scripted stand-in for llama-server, speaking only what tutor.py uses:
-GET /health, GET /props, GET /v1/models, POST /tokenize, POST /detokenize and a streaming
-POST /v1/chat/completions. Tests queue Turns; each chat request consumes one.
+GET /health, GET /props, GET /v1/models, POST /tokenize, POST /detokenize, a streaming
+POST /v1/chat/completions, and POST /v1/embeddings (the embedding server of search by meaning: a text's vector counts
+its words, so texts that share words are near each other; `embed_delay` makes it slow). Tests queue Turns; each chat request consumes one.
 
 A chat request that carries an image and no system message is a table reading (tableread.py): it is answered, not streamed, from `tables`
 (a queue of TableReply, or callables taking the request body) or else `table_default`. A reply with a `gate` is held
@@ -37,6 +38,7 @@ import socket
 import threading
 import time
 import urllib.parse
+import zlib
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -147,6 +149,7 @@ class FakeEngine:
             self.table_default = TableReply(text="| Item | Value |\n| --- | --- |\n| Item A | 1 |")
             self.table_log, self.table_log_file = [], None
             self.chat_log_file = None                     # a file that gets one JSON line per question
+            self.embed_delay = 0
 
     def script(self, *turns):
         with self._lock:
@@ -261,6 +264,15 @@ class _Handler(BaseHTTPRequestHandler):
             return self._json(200, {"content": e.detokenize(body["tokens"])})
         if self.path == "/v1/chat/completions":
             return self._chat(body)
+        if self.path == "/v1/embeddings":
+            time.sleep(e.embed_delay)
+            data = []
+            for i, text in enumerate(body["input"]):
+                vector = [0.01] * 32
+                for word in re.findall(r"[a-z]+", text.lower()):
+                    vector[zlib.crc32(word.encode()) % 32] += 1
+                data.append({"index": i, "embedding": vector})
+            return self._json(200, {"data": data})
         url = urllib.parse.urlparse(self.path)
         m = re.fullmatch(r"/slots/([0-9]+)", url.path)
         if m:

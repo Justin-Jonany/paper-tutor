@@ -4,6 +4,7 @@
 #   ./start.sh            9B (default)
 #   ./start.sh 27b        27B, with its draft model (multi-token-prediction speculative decoding); --no-mtp turns that off
 #   options: --no-mtp  --mtp (accepted for the 27B, where it is the default; an error for the 9B)  --no-open
+#            --no-meaning-search (search by words only; no second llama-server for the embedding model)
 #            --context-dir DIR  --fixed-limit N (token limit of the fixed prompt; the app's own default if omitted)
 #            --engine-cache-mib N (MiB of llama-server's own prompt cache; default: 0 = off; the word `default` = llama-server's own default)
 # Env: LLAMA_PORT (8091)  TUTOR_PORT (8765)  CTX (40960)  FIXED_LIMIT (same as --fixed-limit)  ENGINE_CACHE_MIB (same as --engine-cache-mib)
@@ -16,7 +17,7 @@ set -u
 cd "$(dirname "$0")"
 ROOT=$PWD
 
-MODEL=9b; MTP=""; OPEN=1; CONTEXT_DIR="$ROOT/context"; FIXED_LIMIT=${FIXED_LIMIT:-}
+MODEL=9b; MTP=""; OPEN=1; MEANING=on; CONTEXT_DIR="$ROOT/context"; FIXED_LIMIT=${FIXED_LIMIT:-}
 CACHE_MIB=${ENGINE_CACHE_MIB:-}
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -27,7 +28,8 @@ while [ $# -gt 0 ]; do
     --engine-cache-mib) shift; CACHE_MIB=${1:?--engine-cache-mib needs a number} ;;
     --no-open) OPEN=0 ;;
     --context-dir) shift; CONTEXT_DIR=${1:?--context-dir needs a path} ;;
-    -h|--help) sed -n '2,13p' "$0"; exit 0 ;;
+    --no-meaning-search) MEANING=off ;;
+    -h|--help) sed -n '2,14p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1 (try ./start.sh --help)" >&2; exit 2 ;;
   esac
   shift
@@ -49,6 +51,7 @@ TUTOR_ARGS=(--model "$MODEL" --llama-port "$LLAMA_PORT" --models-dir "$MODELS_DI
 [ "$MTP" = 0 ] && [ "$MODEL" != 9b ] && TUTOR_ARGS+=(--no-draft)
 [ -n "$FIXED_LIMIT" ] && TUTOR_ARGS+=(--fixed-limit "$FIXED_LIMIT")
 [ -n "$CACHE_MIB" ] && TUTOR_ARGS+=(--engine-cache-mib "$CACHE_MIB")
+[ "$MEANING" = off ] && TUTOR_ARGS+=(--meaning-search off)
 
 # The app launches it, so it must be findable from here.
 command -v llama-server >/dev/null || { echo "llama-server not found on PATH (brew install llama.cpp)" >&2; exit 1; }
@@ -110,6 +113,8 @@ m = by_id[d["loaded"]]; f = m["features"]
 draft = "on" if f["draft"]["on"] else "off"
 pictures = "on" if f["vision"]["on"] else "off"
 print("loaded: " + m["label"] + "; draft model: " + draft + "; pictures: " + pictures)
+s = d.get("search") or {}
+print("search by meaning: " + s.get("meaning", "off") + (" (" + s["why"] + ")" if s.get("why") else ""))
 if asked_draft and not f["draft"]["on"]:
     print("WARNING: the draft model was asked for but is NOT used, so answers will be slower. " + (f["draft"]["note"] or "The app gave no reason."))' "$MODEL" "$MTP"; }
 

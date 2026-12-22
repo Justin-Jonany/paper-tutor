@@ -150,7 +150,8 @@ def write_json(path, data):
 
 
 def complete(url, messages, seed, max_tokens):
-    body = {"messages": messages, "temperature": 0.2, "seed": seed, "max_tokens": max_tokens, "cache_prompt": True}
+    body = {"messages": messages, "temperature": 0.2, "seed": seed, "max_tokens": max_tokens, "cache_prompt": True,
+            "id_slot": tutor.CHAT_SLOT}   # the chat's slot: any other would take a table's, and share no start
     req = urllib.request.Request(url.rstrip("/") + "/v1/chat/completions", json.dumps(body).encode(),
                                  {"Content-Type": "application/json"})
     t = time.monotonic()

@@ -20,6 +20,9 @@ import json
 import math
 import os
 import re
+import sys
+import threading
+import time
 import urllib.error
 import urllib.request
 from array import array
@@ -304,10 +307,11 @@ def _checked(vectors, count, dim=None):
 class Index:
     """The search index of one paper. `embed(texts, kind)` (kind "document" or "query") returns one vector per text;
     with `cache` (a file path, one per paper) the passage vectors are kept and made again only when the passages or
-    `embed.key` change. If embedding fails the search goes on with words alone and `problem` says why; after a
+    `embed.key` change. With `build=False` they are only read from the cache, so that nobody waits for a paper to be
+    embedded. If embedding fails the search goes on with words alone and `problem` says why; after a
     failed query this index asks no more (make it again to retry: cached passage vectors cost nothing)."""
 
-    def __init__(self, passages, embed=None, cache=None):
+    def __init__(self, passages, embed=None, cache=None, build=True):
         self.passages = list(passages)
         # the citing sentences go first: a long table loses its end, not them, when it is embedded
         self.docs = ["\n".join(x for x in (p["section"], p.get("cited"), p["text"]) if x) for p in self.passages]
@@ -326,11 +330,11 @@ class Index:
         self.embed, self.problem, self.vectors = embed, "", None
         if embed is not None and self.passages:
             try:
-                self.vectors = self._vectors(Path(cache) if cache else None)
+                self.vectors = self._vectors(Path(cache) if cache else None, build)
             except EMBED_ERRORS as e:
                 self.problem = f"{type(e).__name__}: {e}"
 
-    def _vectors(self, cache):
+    def _vectors(self, cache, build):
         sig = hashlib.sha256("\0".join([getattr(self.embed, "key", "")] + self.docs).encode()).hexdigest()
         if cache is not None:
             try:
@@ -341,6 +345,8 @@ class Index:
                     return [flat[i:i + meta["dim"]] for i in range(0, len(flat), meta["dim"])]
             except (OSError, ValueError, KeyError, TypeError, RecursionError):
                 pass   # no cache yet, or a broken one: it is made again
+        if not build:
+            return None
         vectors = _checked(self.embed(self.docs, "document"), len(self.docs))
         if cache is not None:
             tmp = cache.with_name(cache.name + ".tmp")
@@ -459,6 +465,8 @@ class Index:
 MAX_QUESTIONS = 4
 MAX_LINE = 300          # characters of one rewritten question
 OUTLINE_CHARS = 12000   # about 3,000 tokens
+# Nothing in the app sends a plan request. Whatever does must pin it to the chat's slot ("id_slot": tutor.CHAT_SLOT):
+# the other slots read tables.
 HISTORY_TURNS = 4       # earlier messages the planner sees, each cut to HISTORY_WORDS
 HISTORY_WORDS = 80
 PLAN_MAX_TOKENS = 300   # 4 questions of a few dozen words fit well inside this
@@ -532,3 +540,127 @@ def groups_for(question, plan):
     """The groups to search, one per planned question: the reader's own words fused with that question rewritten.
     With no plan this is the plain search."""
     return [[question, q["question"]] for q in plan] or [[question]]
+
+
+# ---- the app's indexes ------------------------------------------------------
+# Passages embedded per request in the background: under a second of CPU, so a question's own query, which the one
+# embedding slot serves after it, does not wait long.
+BACKGROUND_BATCH = 4
+LOOK_EVERY = 5          # seconds between looks for a paper without vectors (a new one, a new parse, new table readings)
+RETRY_AFTER = 60        # seconds before a paper whose embedding failed is tried again
+
+
+class _Stopped(Exception):
+    pass
+
+
+class PaperSearch:
+    """`for_paper(id)` is the search over one paper of the library with whatever is there now: words at once, meaning
+    too when the embedding server is up and the paper's vectors are made. One background thread makes them, in the
+    paper's own folder (so removing the paper removes them), and only while `hold()` is false, so that it never
+    competes with an answer."""
+
+    def __init__(self, library_of, server, hold=lambda: False, first=lambda: None):
+        """`library_of()` returns the library.Library; `server` is engine.EmbedServer or ExternalEmbed; `first()` the
+        id of the paper to embed before the others (the open one)."""
+        self.library_of, self.server, self.hold, self.first = library_of, server, hold, first
+        self._wanted, self._done, self._failed = [], {}, {}
+        self._wake, self._ended, self._thread = threading.Event(), threading.Event(), None
+
+    def _source(self, pid):
+        """(passages, the folder of the paper) of a ready paper, or None."""
+        lib = self.library_of()
+        path = lib.blocks_path(pid)
+        if path is None:
+            return None
+        data = json.loads(path.read_text(encoding="utf-8"))
+        readings = lib._readings(pid, (lib.get(pid) or {}).get("tables_version"), data)   # the text the app shows
+        return passages(data, readings=readings), path.parent
+
+    def _embedder(self):
+        url = self.server.url()
+        return Embedder(url, self.server.name) if url else None
+
+    def for_paper(self, pid):
+        """The Index of a ready paper, or None. It never embeds the paper: missing vectors are asked of the background
+        thread. A search on it waits at most the query timeout for the server."""
+        try:
+            source = self._source(pid)
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
+            return None
+        if source is None:
+            return None
+        embed = self._embedder()
+        index = Index(source[0], embed, cache=source[1] / f"vectors-{self.server.name}", build=False)
+        if embed is not None and index.vectors is None:
+            self._wanted.append(pid)
+            self._wake.set()
+        return index
+
+    # -- the background thread ------------------------------------------------
+    def start(self):
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+
+    def stop(self):
+        self._ended.set()
+        self._wake.set()
+        if self._thread is not None:
+            self._thread.join(QUERY_TIMEOUT)
+
+    def _paced(self, embed):
+        def make(texts, kind):
+            out = []
+            for i in range(0, len(texts), BACKGROUND_BATCH):
+                while self.hold() and not self._ended.is_set():
+                    self._ended.wait(0.2)
+                if self._ended.is_set():
+                    raise _Stopped
+                out += embed(texts[i:i + BACKGROUND_BATCH], kind)
+            return out
+        make.key = embed.key
+        return make
+
+    def _next(self):
+        """The first paper that may need vectors and what its folder looks like now, or None."""
+        lib = self.library_of()
+        ready = {m["id"]: m for m in lib.list_papers() if m.get("state") == "ready" and m.get("id")}
+        wanted, self._wanted = self._wanted, []
+        for pid in dict.fromkeys([*wanted, self.first(), *ready]):
+            if pid not in ready:
+                continue
+            path = lib.blocks_path(pid)
+            try:
+                seen = (str(path.parent), path.stat().st_mtime_ns, ready[pid].get("tables_version"), self.server.name)
+                cached = (path.parent / f"vectors-{self.server.name}").is_file()
+            except (OSError, AttributeError):
+                continue
+            if self._done.get(pid) == seen and cached:
+                continue
+            if time.monotonic() - self._failed.get((pid, seen), -RETRY_AFTER) < RETRY_AFTER:
+                continue
+            return pid, seen
+        return None
+
+    def _run(self):
+        while not self._ended.is_set():
+            self._wake.clear()
+            try:
+                embed = self._embedder()
+                found = self._next() if embed and not self.hold() else None
+                if found:
+                    pid, seen = found
+                    source = self._source(pid)
+                    index = Index(source[0], self._paced(embed), cache=source[1] / f"vectors-{self.server.name}")
+                    if index.problem:
+                        self._failed[(pid, seen)] = time.monotonic()
+                        print(f"[search] {pid} has no vectors yet: {index.problem}", file=sys.stderr, flush=True)
+                    else:
+                        self._done[pid] = seen
+                    continue
+            except _Stopped:
+                return
+            except Exception as e:   # one odd paper must not end the thread for all the others
+                print(f"[search] {type(e).__name__}: {e}", file=sys.stderr, flush=True)
+                self._ended.wait(RETRY_AFTER)
+            self._wake.wait(LOOK_EVERY)
