@@ -245,7 +245,7 @@ class PaperCache:
                 with os.fdopen(fd, "w", encoding="utf-8") as out:
                     json.dump({"paper": use.paper}, out)
             except OSError as e:
-                self._give_up(use, f"not saved: the note beside the state could not be written: {e}")
+                self._give_up(use, f"saving the state failed: its note could not be written: {e}")
                 return
         t0 = time.monotonic()
         try:

@@ -529,3 +529,21 @@ def test_an_extended_corrupt_code_counts_as_damage_and_a_busy_one_does_not():
     assert not chats._damaged(err(sqlite3.SQLITE_BUSY)) and not chats._damaged(err(sqlite3.SQLITE_LOCKED))
     assert not chats._damaged(err(sqlite3.SQLITE_BUSY | (1 << 8)))   # SQLITE_BUSY_RECOVERY
     assert not chats._damaged(sqlite3.DatabaseError("no code"))
+
+
+def test_after_a_paper_is_parsed_again_highlights_and_quotes_follow_their_blocks_or_lose_the_id(tmp_path):
+    store = chats.ChatStore(tmp_path / "chats.db")
+    cid = store.create_chat("p")["id"]
+    atts = [{"type": "quote", "text": "kept words", "block_id": "b1", "page": 1},
+            {"type": "quote", "text": "other words", "block_id": "b2", "page": 1},
+            {"type": "region", "page": 1, "box": [0, 0, 1, 1], "image": None, "text": "[b1] one [b1]\n[b2] two\n[b3] three"}]
+    user, _ = store.begin_turn(cid, None, "why?", atts, False)
+    marks = [store.add_highlight("p", 1, [[0, 0, 1, 1]], t, block_id=b)["id"] for t, b in (("x", "b1"), ("y", "b2"), ("z", "b3"))]
+    other = store.add_highlight("q", 1, [[0, 0, 1, 1]], "w", block_id="b1")["id"]
+    store.remap_blocks("p", {"b1": "b2", "b2": None})   # b1 is now b2, what was b2 cannot be told
+    got = store.history(cid, user["id"])[-1][2]
+    assert [a.get("block_id") for a in got[:2]] == ["b2", None] and got[0]["text"] == "kept words"
+    assert got[2]["text"] == "[b2] one [b1]\ntwo\n[b3] three"
+    assert {h["id"]: h["block_id"] for h in store.list_highlights("p")} == dict(zip(marks, ["b2", None, "b3"]))
+    assert [h["block_id"] for h in store.list_highlights("q") if h["id"] == other] == ["b1"]
+    store.close()

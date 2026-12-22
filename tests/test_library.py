@@ -15,6 +15,7 @@ import pytest
 
 import library
 import pdfparse
+import tableread as T
 from conftest import FIX, PAPER_ID, make_package, make_pdf
 
 GOOD = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")
@@ -1146,3 +1147,96 @@ sys.argv = [""", 1)
         if child and alive(child):
             os.kill(child, signal.SIGKILL)
         server.stderr.close()
+
+
+# ---- parsing again after the parser changed ------------------------------------------------------
+def parsed(tmp_path, **kw):
+    """A library with one ready paper whose blocks.json says an older parser made it."""
+    lib = library.Library(tmp_path / "library", parallel=1, **kw)
+    pid = lib.add_pdf(make_pdf(("One line of the first page.", "Another line on the second page.")), "p.pdf")["id"]
+    assert lib.parse_next() == pid
+    return lib, pid
+
+
+def age(lib, pid, **change):
+    path = lib.blocks_path(pid)
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["parser"] = {**pdfparse.PARSER, "version": "0"}
+    for b in data["blocks"]:
+        b.update(change)
+    path.write_text(json.dumps(data))
+    return data
+
+
+def test_a_paper_made_by_an_older_parser_is_parsed_again_and_keeps_its_custom_title(tmp_path):
+    heard = []
+    lib, pid = parsed(tmp_path)
+    lib.reparsed = lambda *a: heard.append(a)
+    assert lib.reparse_next() is None   # made by this parser: nothing to do
+    lib.rename(pid, "My own title")
+    fresh = json.loads(lib.blocks_path(pid).read_text())
+    old = age(lib, pid, id="b99") if len(fresh["blocks"]) == 1 else age(lib, pid)
+    before = lib.load_paper(pid)
+    assert lib.reparse_next() == pid
+    now = json.loads(lib.blocks_path(pid).read_text())
+    assert now["parser"] == pdfparse.PARSER and now["blocks"] == fresh["blocks"] and before["title"] == "My own title"
+    meta = lib.get(pid)
+    assert meta["state"] == "ready" and meta["title"] == "My own title" and "reparse" not in meta
+    assert not (lib.root / library.REPARSE / pid).exists() and lib.reparse_next() is None
+    assert heard == [(pid, library.moved_blocks(old["blocks"], now["blocks"]))]
+
+
+def test_a_paper_stays_usable_while_and_after_a_second_parse_that_fails_and_it_is_not_retried(tmp_path, monkeypatch):
+    lib, pid = parsed(tmp_path)
+    age(lib, pid)
+    text, seen = lib.load_paper(pid), []
+    fake_child(monkeypatch, "print('error: broken', file=sys.stderr); sys.exit(1)")
+    real = library.Library._run_parser
+
+    def during(self, *a):
+        seen.append((self.get(pid)["state"], self.load_paper(pid) == text))
+        return real(self, *a)
+    monkeypatch.setattr(library.Library, "_run_parser", during)
+    assert lib.reparse_next() == pid and seen == [("ready", True)]
+    assert lib.get(pid)["state"] == "ready" and lib.load_paper(pid) == text
+    assert lib.reparse_next() is None and len(seen) == 1
+    monkeypatch.setattr(pdfparse, "PARSER", {"name": "fast", "version": "next"})   # a newer parser gets its own try
+    assert lib.reparse_next() == pid and len(seen) == 2
+
+
+def test_a_paper_deleted_while_it_is_parsed_again_stays_deleted(tmp_path, monkeypatch):
+    lib, pid = parsed(tmp_path)
+    age(lib, pid)
+    real = library.Library._run_parser
+
+    def deleted(self, *a):
+        data = real(self, *a)
+        self.remove(pid)
+        return data
+    monkeypatch.setattr(library.Library, "_run_parser", deleted)
+    assert lib.reparse_next() == pid
+    assert not (lib.root / pid).exists() and lib.list_papers() == []
+
+
+def test_blocks_that_kept_their_content_are_found_under_their_new_ids_and_doubtful_ones_are_not():
+    block = lambda i, text, y=0, page=1: {"id": i, "type": "paragraph", "text": text, "page": page, "bbox": [0, y, 9, y + 9]}
+    old = [block("b1", "alpha"), block("b2", "twin", 20), block("b3", "twin", 40), block("b4", "gone", 60), block("b5", "moved", 80)]
+    new = [block("b1", "a new heading", 90), block("b2", "alpha"), block("b3", "twin", 20), block("b4", "twin", 40),
+           block("b5", "moved", 81)]
+    assert library.moved_blocks(old, new) == {"b1": "b2", "b2": "b3", "b3": "b4", "b4": None}
+    # two blocks that nothing tells apart are not guessed at
+    assert library.moved_blocks([block("b1", "x", 1), block("b2", "x", 2)], [block("b7", "x", 3), block("b8", "x", 4)]) == {"b1": None, "b2": None}
+
+
+def test_table_readings_follow_their_blocks_to_new_ids(tmp_path):
+    store = T.Store(tmp_path / "tables.db")
+    v = "0" * 16
+    rec = lambda b, text, h: {"block": b, "status": "replaced", "text": text, "jobhash": h}
+    store.put("p", v, rec("b1", "one", "a" * 12))
+    store.put("p", v, rec("b2", "two", "b" * 12 + ":cafecafe"))
+    store.put("p", v, rec("b3", "stale", "c" * 12))
+    store.rekey("p", {"b2": "a" * 12, "b3": "b" * 12, "b4": "d" * 12})
+    assert {b: r["text"] for b, r in store.get("p", v).items()} == {"b2": "one", "b3": "two"}
+    store.rekey("p", {"b2": "a" * 12, "b3": "b" * 12})   # nothing moved: nothing changes
+    assert sorted(store.get("p", v)) == ["b2", "b3"]
+    store.close()

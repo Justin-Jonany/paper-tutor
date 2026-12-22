@@ -128,7 +128,7 @@ def test_the_paper_text_changes_only_when_the_last_table_is_stored(rig, engine):
     engine.tables = [TableReply(text=markdown(corrected)), right(1), TableReply(text=markdown(rows_of(2)), gate=held)]
     rig.start()
     assert wait_for(lambda: len(rig.records("p")) == 2, LONG)
-    assert wait_for(lambda: engine.table_log.count("start") == 3 and rig.queue._holding, LONG)   # the third is in flight
+    assert wait_for(lambda: engine.table_log.count("start") == 3 and rig.queue._flights, LONG)   # the third is in flight
     s = rig.state("p")
     assert s["state"] == "reading" and (s["done"], s["total"]) == (2, 3) and s["replaced"] == 1 and s["same"] == 1
     assert table_text(rig, "p") == parser_rows and "Item Q" not in table_text(rig, "p")   # two stored, still the parser's text
@@ -160,10 +160,10 @@ def test_a_question_cuts_a_held_read_off_gets_the_lock_and_the_table_is_read_aga
     held = threading.Event()
     engine.tables = [TableReply(text=markdown(rows_of(0)), gate=held)]
     rig.start(idle=0.5)
-    assert wait_for(lambda: engine.table_log == ["start"] and rig.queue._holding, LONG)
-    assert rig.gate.locked() and rig.forgets == 1
-    assert rig.queue.yield_now() is True   # returns once the queue let go
-    assert rig.gate.acquire(blocking=False), "the lock was not free right after the queue gave way"
+    assert wait_for(lambda: engine.table_log == ["start"] and rig.queue._flights, LONG)
+    assert not rig.gate.locked() and rig.forgets == 1   # one slot shared with chat: the paper is no longer in it
+    assert rig.queue.yield_now() is True   # returns once the request has ended
+    assert not rig.queue._flights and rig.gate.acquire(blocking=False)
     rig.gate.release()
     assert wait_for(lambda: engine.table_log == ["start", "cut"], LONG)   # the engine saw the client go away
     assert rig.records("p") == {}
@@ -189,7 +189,7 @@ def test_stop_cuts_a_read_in_flight_off_and_ends_the_thread(rig, engine):
     rig.paper("p", 1)
     engine.tables = [TableReply(text=markdown(rows_of(0)), gate=threading.Event())]
     rig.start()
-    assert wait_for(lambda: rig.queue._holding, LONG)
+    assert wait_for(lambda: rig.queue._flights, LONG)
     t = rig.queue._thread
     rig.queue.stop()
     assert not t.is_alive() and not rig.gate.locked()
@@ -334,7 +334,7 @@ def test_a_question_cuts_a_streaming_read_off_in_the_middle_as_before(rig, engin
     reached, hold = threading.Event(), threading.Event()
     engine.tables = [TableReply(text=markdown(rows_of(0)), reached=reached, hold=hold)]
     rig.start(idle=0.5)
-    assert reached.wait(LONG) and rig.queue._holding   # the engine has sent the text and is still writing
+    assert reached.wait(LONG) and rig.queue._flights   # the engine has sent the text and is still writing
     assert rig.queue.yield_now() is True
     assert rig.gate.acquire(blocking=False), "the lock was not free right after the queue gave way"
     rig.gate.release()
@@ -349,7 +349,7 @@ def test_a_stream_that_ends_before_the_reading_is_complete_is_a_failure_to_try_a
     rig.paper("p", 1)
     seen = []
 
-    def stream_stub(body, stop):
+    def stream_stub(body, stop, progress):
         seen.append(body)
         raise tablequeue.ReadError("the engine's stream ended before the reading was complete")
     rig.start(post=stream_stub, retry_pause=60)
@@ -507,7 +507,7 @@ def test_a_reading_that_comes_back_after_the_paper_was_deleted_is_dropped(rig, e
     held = threading.Event()
     engine.tables = [TableReply(text=markdown(rows_of(0)), gate=held), right(4)]
     rig.start()
-    assert wait_for(lambda: rig.queue._holding, LONG)
+    assert wait_for(lambda: rig.queue._flights, LONG)
     rig.lib.remove("gone")   # the delete went through while the engine was still working on this table
     rig.queue.discard("gone")
     held.set()   # ... and now the reading comes back
@@ -532,7 +532,7 @@ def test_a_half_read_paper_continues_where_it_stopped_after_a_restart(rig, engin
     held = threading.Event()
     engine.tables = [right(0), right(1), TableReply(text="", gate=held)]
     rig.start()
-    assert wait_for(lambda: len(rig.records("p")) == 2 and rig.queue._holding, LONG)
+    assert wait_for(lambda: len(rig.records("p")) == 2 and rig.queue._flights, LONG)
     rig.queue.stop()   # the app goes away mid-read
     assert len(rig.records("p")) == 2 and not rig.marked("p")
     assert wait_for(lambda: engine.table_log[-1:] == ["cut"], LONG)
@@ -629,7 +629,7 @@ def test_a_reading_made_for_another_parse_is_read_again_and_the_paper_is_applied
     engine.table_log.clear()
     engine.tables = [TableReply(text=markdown(rows_of(0)), gate=held)]
     rig.start()
-    assert wait_for(lambda: rig.queue._holding, LONG)
+    assert wait_for(lambda: rig.queue._flights, LONG)
     assert not rig.marked("p") and rig.state("p")["done"] == 0      # pending again, and nothing stale is applied meanwhile
     held.set()
     assert wait_for(lambda: rig.marked("p"), LONG)
@@ -651,7 +651,7 @@ def test_a_paper_whose_readings_go_stale_tells_the_applied_hook_so_the_open_pape
     held = threading.Event()
     engine.tables = [TableReply(text=markdown(rows_of(0)), gate=held)]
     rig.start(applied=told.append)
-    assert wait_for(lambda: rig.queue._holding, LONG)
+    assert wait_for(lambda: rig.queue._flights, LONG)
     assert not rig.marked("p") and told == ["p", "p"]   # the paper's text went back to the parser's: the model's read of it is stale
     held.set()
     assert wait_for(lambda: rig.marked("p") and told == ["p", "p", "p"], LONG)
@@ -690,7 +690,7 @@ def test_opening_another_paper_mid_way_redirects_the_next_table_and_no_table_is_
     opened, held = [None], threading.Event()
     engine.tables = [TableReply(text=markdown(rows_of(0)), gate=held)] + [right(k) for k in (10, 11, 1, 5, 6)]
     rig.start(open_paper=lambda: opened[0])
-    assert wait_for(lambda: seen == ["10.5"] and rig.queue._holding, LONG)   # a's first table is in flight
+    assert wait_for(lambda: seen == ["10.5"] and rig.queue._flights, LONG)   # a's first table is in flight
     opened[0] = "c"
     held.set()
     assert wait_for(lambda: all(rig.marked(p) for p in "abc"), LONG)
@@ -738,7 +738,7 @@ def test_the_open_paper_that_finishes_is_applied_once_and_the_applied_hook_hears
 def test_a_failing_post_with_a_path_in_its_message_shows_a_fixed_phrase_and_logs_the_detail(rig, engine, capsys):
     rig.paper("p", 1)
 
-    def post(body, stop):
+    def post(body, stop, progress):
         raise OSError("[Errno 2] No such file or directory: '/Users/someone/data/secret.bin'")
     rig.start(post=post, retry_pause=60)
     assert wait_for(lambda: rig.state("p")["why"] == "the picture reader failed; trying again", LONG)
