@@ -295,3 +295,32 @@ def test_auto_goes_lean_when_the_window_is_too_small_for_the_whole_paper(leanapp
     engine.n_ctx = whole + leanapp.CFG["max_gen"] + leanapp.RESERVE_TOOL + leanapp.MARGIN + 100   # nothing left to talk in
     events = run_turn(leanapp, ask("How big is each plot?"))
     assert ev(events, "context")[0]["mode"] == "lean" and ev(events, "done") and not ev(events, "error")
+
+
+def test_a_table_found_through_a_prepared_question_comes_with_its_rows(leanapp, engine):
+    write_pack(leanapp.CFG["data_dir"] / "library" / PAPER_ID, notes=[], sections=[], terms=[],
+               questions=[{"q": "Which wombat figure is largest?", "a": "See the first table.", "blocks": [table_block()["id"]]}])
+    block, found = leanapp.lean_passages(PAPER_ID, ["wombat"], 3, 4000)
+    head = block.split("<passage>")[1]
+    assert f"[{table_block()['label']}, in the section:" in head and table_block()["text"].split("\n")[1] in head
+    assert "a figure: view_figure shows it" not in block
+
+
+def table_block():
+    return next(b for b in BLOCKS["blocks"] if b["type"] == "table" and b.get("label"))
+
+
+def test_get_table_takes_the_block_ids_of_the_overview(leanapp):
+    root = leanapp.CFG["data_dir"] / "library"
+    base = {"zone": "body", "section": "s1", "page": 1}
+    make_package(root, "kiln", {"title": "Kiln log", "pages": [{"page": 1, "width": 595, "height": 842}],
+        "sections": [{"id": "s1", "title": "1 Firing", "level": 1, "page": 1, "parent": None}],
+        "blocks": [{"id": "b1", "type": "heading", **base, "text": "1 Firing"},
+                   {**base, "id": "b3", "type": "figure", "label": "Figure 1", "text": "", "bbox": [1, 1, 100, 100]},
+                   {**base, "id": "b5", "type": "table", "label": "Table 1", "text": "- kiln = one; pots = 4"},
+                   {**base, "id": "b7", "type": "table", "text": "- kiln = two; pots = 9"}]})
+    ran = lambda number: leanapp.run_lean_tool("get_table", {"number": number}, "kiln")   # noqa: E731
+    figure = ran("[b3]")
+    assert isinstance(figure, leanapp.Rejected) and figure == "b3 is Figure 1; use view_figure."
+    assert "pots = 4" not in figure
+    assert "pots = 9" in ran("b7") and "pots = 4" not in ran("Table [b7]")

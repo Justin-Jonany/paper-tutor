@@ -287,9 +287,10 @@ def hits(index, data, pack, results):
         notes = [p for p in via if p["kind"] in retrieval.PACK_KINDS]
         first = own[0] if own else None
         f = figs.get(r["block"])
+        src = first   # the paper's passage the head is about
         if first:
             section, page, text = first["section"], first["page"], "\n\n".join(p["text"] for p in own)
-        elif f:   # a figure has no text of its own: its caption stands for it
+        elif f and f["kind"] == "figure":   # a figure has no text of its own: its caption stands for it
             section, page = (notes[0]["section"] if notes else ""), f["page"]
             text = f"{f['label']}: {f['caption']} (a figure: view_figure shows it)"
         else:
@@ -297,13 +298,12 @@ def hits(index, data, pack, results):
                          if p["kind"] not in retrieval.PACK_KINDS and r["block"] in p["points_to"]), None)
             if unit is None:
                 continue
-            section, page, text = unit["section"], unit["page"], unit["text"]
-        table = figs.get(r["block"])
+            section, page, text, src = unit["section"], unit["page"], unit["text"], unit
         head = f"[From the section: {section}, page {page}]"
-        if first and first["kind"] == "table" and table and table["number"]:
-            head = f"[{table['label']}, in the section: {section}, page {page}]"
-            if pieces.get(first["block"], 0) > 1:
-                text += f"\n(part of the table; get_table with number {table['number']} has all of it)"
+        if src and src["kind"] == "table" and f and f["number"]:
+            head = f"[{f['label']}, in the section: {section}, page {page}]"
+            if pieces.get(src["block"], 0) > 1:
+                text += f"\n(part of the table; get_table with number {f['number']} has all of it)"
         note = "\n".join(
             f"{'A prepared question and answer' if p['kind'] == 'question' else 'Note'} about this passage (written by "
             f"{writer(pack)}, not the paper's words): {clip(p['text'], NOTE_WORDS)}" for p in notes[:2])

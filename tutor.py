@@ -1143,6 +1143,25 @@ def figure_picture(pid, data, f):
     return regionpic.Pictures(lib().pdf_path(pid)).get(f["page"], box)
 
 
+def lean_get_table(args, pid):
+    """get_table as the overview's list invites it: by the paper's number or by the block id shown there."""
+    number = re.sub(r"^\s*table\s*", "", str(args.get("number", "")), flags=re.I).strip().strip("[].:")
+    f = next((f for f in lean.floats(paper_doc(pid)) if number.lower() in [str(b).lower() for b in f["blocks"]]), None)
+    if f is None:
+        return tool_get_table(args, pid)
+    if f["kind"] == "figure":
+        return Rejected(f"{number} is {f['label']}; use view_figure.")
+    if f["number"]:
+        return tool_get_table({**args, "number": f["number"]}, pid)
+    # a table without a number: the block's own text, with the reading of its picture when one is applied
+    for s in load_paper(pid)["sections"]:
+        for b in s["blocks"]:
+            if b["id"] in f["blocks"] and b["type"] == "table":
+                return paginate(f"[{pid} | {s['title']}]", b["text"].split("\n"), "", to_int(args.get("part")),
+                                f"get_table(number={number!r})")
+    return f"The text of that table is not in {pid}. Use search."
+
+
 def run_lean_tool(name, args, pid):
     if name == "search":
         query = str(args.get("query", "")).strip()
@@ -1155,9 +1174,7 @@ def run_lean_tool(name, args, pid):
         title, listing = lean.section_named(load_paper(pid), paper_doc(pid), str(args.get("section", "")))
         return listing or tool_read_section({**args, "section": title} if title else args, pid)
     if name == "get_table":
-        number = str(args.get("number", "")).strip().strip("[]")
-        by_block = next((f["number"] for f in lean.floats(paper_doc(pid)) if f["block"] == number and f["number"]), None)
-        return tool_get_table({**args, "number": by_block or number}, pid)
+        return lean_get_table(args, pid)
     if name == "view_figure":
         data = paper_doc(pid)
         text, f = lean.figure(data, current_pack(pid), args.get("figure") or args.get("number") or "")
