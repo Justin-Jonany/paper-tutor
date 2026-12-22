@@ -509,7 +509,7 @@ def test_a_warm_up_that_takes_the_lock_just_after_the_questions_yield_is_cut_and
     monkeypatch.setenv("STAND_IN_ANSWER_HOLD", "1")
     load(api, "9b")
     w = warm(idle=3600)   # a cut one is armed for much later: only the first start is in play
-    app, real, fired = api.app, api.app.yield_tables, []
+    app, real, fired, reading = api.app, api.app.yield_tables, [], []
     chat = new_chat(api) if form == "saved" else None
 
     def yield_then_warm():
@@ -518,12 +518,13 @@ def test_a_warm_up_that_takes_the_lock_just_after_the_questions_yield_is_cut_and
             fired.append(1)
             w.request(PAPER_ID)
             assert wait_for(lambda: w.state()["state"] == "reading", LONG)   # it has the lock and is reading
+            reading.append(1)
     monkeypatch.setattr(app, "yield_tables", yield_then_warm)
     answered = []
     ask = (lambda: ask_paper(api)) if form == "stateless" else (lambda: ask_saved(api, chat, "first"))
     t = threading.Thread(target=lambda: answered.append(ask()))
     t.start()
-    assert wait_for(lambda: fired and w.state()["state"] != "reading", LONG)   # the question's next turn cut the read
+    assert wait_for(lambda: reading and w.state()["state"] != "reading", LONG)   # the question's next turn cut the read
     api.rig.release(F9)   # the question's own answer is held too
     t.join(LONG)
     assert len(answered) == 1 and of(answered[0], "done")
