@@ -917,3 +917,87 @@ def test_no_table_starts_while_a_question_waits_for_the_cut_ones_to_end(rig, eng
         assert rig.queue.yield_now() is True
         assert len(posts) == 4 and flying(rig) == 1
     rig.queue.stop()
+
+
+def test_the_last_table_beside_an_answer_changes_the_papers_text_only_after_the_answer(rig, engine, monkeypatch):
+    rig.paper("p", 1)
+    last = held(0)
+    by_picture(monkeypatch, rig, engine, t0=last)
+    several(rig).start()
+    assert wait_for(lambda: flying(rig) == 1, LONG)
+    before = table_text(rig, "p")
+    with rig.gate:   # a question: the one table goes on beside it, and is the paper's last
+        rig.queue.yield_now()
+        last.gate.set()
+        assert wait_for(lambda: len(rig.records("p")) == 1 and flying(rig) == 0, LONG)
+        time.sleep(1.5)
+        assert not rig.marked("p") and table_text(rig, "p") == before
+    assert wait_for(lambda: rig.marked("p"), LONG)
+
+
+def test_no_picture_is_made_while_an_answer_is_written(rig, engine, monkeypatch):
+    rig.paper("p", 2)
+    made, real = [], tablequeue.render_command
+    monkeypatch.setattr(tablequeue, "render_command", lambda *a: (made.append(1), real(*a))[1])
+    with rig.gate:
+        several(rig).start()
+        assert wait_for(lambda: rig.state("p")["why"] == "an answer is being written", LONG)
+        time.sleep(1.5)
+        assert made == []
+    assert wait_for(lambda: rig.marked("p"), LONG)
+
+
+def test_a_table_that_ends_every_request_on_the_server_does_not_give_up_its_neighbours(rig, engine, monkeypatch):
+    rig.paper("p", 4)
+    real = T.read_one
+    monkeypatch.setattr(T, "read_one", lambda job, png, post: real(job, png, lambda b: post({**b, "k": job["block"]})))
+    bad = "b3"
+    live, lock, down = set(), threading.Lock(), threading.Event()
+
+    def post(body, stop, progress):
+        k = body["k"]
+        with lock:
+            live.add(k)
+        try:
+            # the bad one ends the server's requests after 3 s: long enough for the others' pictures to be made
+            end = time.monotonic() + (3 if k == bad else 4)
+            while time.monotonic() < end and not down.is_set():
+                time.sleep(0.05)
+            if k == bad or down.is_set():
+                down.set()
+                time.sleep(0.3)
+                raise OSError("server error for every slot")
+            return {"choices": [{"finish_reason": "stop", "message": {"content": markdown(rows_of((int(k[1:]) - 3) // 4))}}]}
+        finally:
+            with lock:
+                live.discard(k)
+                if not live:
+                    down.clear()
+    monkeypatch.setattr(tablequeue, "erase_slot", lambda url, slot: None)
+    several(rig, post=post).start()
+    assert wait_for(lambda: rig.marked("p"), LONG)
+    reasons = {b: r["reason"] for b, r in rig.records("p").items()}
+    assert reasons.pop(bad) == "reader_failed" and "reader_failed" not in reasons.values()
+
+
+def test_a_reading_that_ends_after_a_new_parse_moved_the_blocks_goes_to_the_moved_block(rig, engine, monkeypatch):
+    data, tables = rig.paper("p", 2)
+    second = held(1)
+    by_picture(monkeypatch, rig, engine, t1=second)
+    several(rig, idle=0.0).start()
+    assert wait_for(lambda: len(rig.records("p")) == 1 and flying(rig) == 1, LONG)
+    new = json.loads(json.dumps(data))   # four more blocks in front: every id moves up
+    names = {b["id"]: f"b{int(b['id'][1:]) + 4}" for b in new["blocks"]}
+    for b in new["blocks"]:
+        b["id"], b["caption"] = names[b["id"]], names.get(b.get("caption"))
+    new["blocks"][:0] = [{**data["blocks"][0], "id": f"b{i + 1}", "type": "paragraph", "text": f"new words {i}",
+                          "bbox": [0, i, 5, i + 1], "caption": None} for i in range(4)]
+    out = rig.lib.root / library.REPARSE / "p"
+    out.mkdir(parents=True)
+    (out / "blocks.json").write_text(json.dumps(new))
+    rig.lib._swap_parse("p", out, new)
+    second.gate.set()
+    assert wait_for(lambda: rig.marked("p"), LONG)
+    records = rig.records("p")
+    assert {b: r["jobhash"] for b, r in records.items()} == {names[t]: rig.hash("p", names[t]) for t in tables}
+    assert engine.table_log.count("start") == 2

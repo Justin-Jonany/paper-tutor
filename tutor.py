@@ -231,8 +231,29 @@ def table_store(create=False):
         return _tables
 
 
+SWITCH_ASKED = []    # one entry for each model switch that was asked for and has not yet begun or been refused
+
+
+def switch_model(mid):
+    """MODELS.select with the tables and the warm-up out of its way. Returns whether a switch began; raises Refused."""
+    SWITCH_ASKED.append(mid)
+    try:
+        for tries in range(YIELD_TRIES):   # as take_busy: the queue's worker may hold the lock for an instant
+            yield_tables(all=True)   # a table being read must not make the switch look like an answer in progress
+            try:
+                return MODELS.select(mid)
+            except engine.Refused as e:
+                if e.code != "busy" or not background_runs() or tries == YIELD_TRIES - 1:
+                    raise
+            time.sleep(0.05)
+    finally:
+        SWITCH_ASKED.pop()
+
+
 def table_engine_state():
     """(ok, why): whether the reading model is loaded with pictures on and no switch is under way, else why, in plain words."""
+    if SWITCH_ASKED:   # the tables have been cut for it: none may start in the moment before the switch begins
+        return False, "waiting while a model is loading"
     if not MODELS.managed:
         return True, ""   # only reached when the owner asked for the queue against an engine the app does not manage
     d = MODELS.describe()
@@ -305,7 +326,7 @@ def yield_tables(all=False, paper=None):
 
 
 def background_runs():
-    return TABLEQ is not None or WARM is not None
+    return TABLEQ is not None or WARM is not None or (_lib is not None and _lib.swapping)
 
 
 def take_busy(paper):
@@ -450,16 +471,26 @@ def warm_info():
     return {"enabled": WARM is not None, **(WARM.state() if WARM is not None else {"paper": None, "state": "none"})}
 
 
-def paper_reparsed(pid, moved):
-    """library.py swapped in a new parse: what points at block ids follows, and the open paper's text is read into
-    the model again."""
-    if moved:
-        try:
-            chat_store().remap_blocks(pid, moved)
-        except (chats.ChatsError, sqlite3.Error) as e:
-            print(f"[tutor] the block ids of {pid} could not be moved in the chats: {e}", file=sys.stderr, flush=True)
+def paper_reparsed(pid):
+    """library.py swapped in a new parse: the open paper's text is read into the model again, and what points at block
+    ids follows. A failure here is the library's cue to try again at the next start."""
     if WARM is not None:
         WARM.reread(pid)
+    blocks = paper_blocks(pid)
+    if not blocks:
+        raise library.LibraryError("its blocks.json could not be read")
+    chat_store().remap_blocks(pid, lambda page, text, old, rects: library.place_block(page, text, old, blocks, rects))
+
+
+def checked_quotes(pid, attachments):
+    """A page left open while the paper was parsed again still has the old block ids: a quote keeps one only if the
+    block of that id holds its text."""
+    quotes = [a for a in attachments if a["type"] == "quote" and a.get("block_id")]
+    if quotes:
+        blocks = paper_blocks(pid)
+        for a in quotes:
+            a["block_id"] = library.place_block(a["page"], a["text"], a["block_id"], blocks)
+    return attachments
 
 
 # ---- fixed prompt -----------------------------------------------------------
@@ -1204,6 +1235,7 @@ def prepare_saved(payload):
     text, check = region_tools(chat["paper_id"])
     attachments = chats.normalize_attachments(payload.get("attachments"), text,
                                               lambda name: store.image_path(chat["id"], name) is not None, check)
+    attachments = checked_quotes(chat["paper_id"], attachments)
     # The pictures are made here, before the question lock: a slow or hostile page then holds up only this request.
     # The history's regions are the ones on the path to `parent` (a regenerated answer's parent is its question).
     pictures = regionpic.Pictures(lib().pdf_path(chat["paper_id"]))
@@ -1233,7 +1265,7 @@ def prepare_stateless(payload):
         raw = m.get("attachments") if isinstance(m, dict) else None
         if raw and m.get("role") != "user":
             raise chats.ChatsError("only a question can carry attachments")
-        out.append(chats.normalize_attachments(raw, text, lambda name: False, check))
+        out.append(checked_quotes(key, chats.normalize_attachments(raw, text, lambda name: False, check)))
     pictures = regionpic.Pictures(lib().pdf_path(key))
     if MODELS.loaded_has_vision():
         picture_plan(out, pictures, True)
@@ -1901,15 +1933,10 @@ class Handler(BaseHTTPRequestHandler):
             mid = None
         if not isinstance(mid, str) or not mid:
             return self._send(400, {"error": 'expected {"id": "<model id>"}'})
-        for tries in range(YIELD_TRIES):   # as take_busy: the queue's worker may hold the lock for an instant
-            yield_tables(all=True)   # a table being read must not make the switch look like an answer in progress
-            try:
-                started = MODELS.select(mid)
-                break
-            except engine.Refused as e:
-                if e.code != "busy" or not background_runs() or tries == YIELD_TRIES - 1:
-                    return self._send(e.status, {"error": str(e), "code": e.code})
-            time.sleep(0.05)
+        try:
+            started = switch_model(mid)
+        except engine.Refused as e:
+            return self._send(e.status, {"error": str(e), "code": e.code})
         self._send(202 if started else 200, {"id": mid, "started": started, **MODELS.describe()})
 
     def _post_warm(self):
@@ -2093,7 +2120,11 @@ class Handler(BaseHTTPRequestHandler):
                 body = self._json_body()
                 if body is None:
                     return
-                return self._send(201, store.add_highlight(pid, **chats.check_highlight(body)))
+                fields = chats.check_highlight(body)
+                if fields["block_id"]:   # the page may have been open since before the paper was parsed again
+                    fields["block_id"] = library.place_block(fields["page"], fields["text"], fields["block_id"],
+                                                             paper_blocks(pid), fields["rects"])
+                return self._send(201, store.add_highlight(pid, **fields))
             return self._send(405, {"error": "method not allowed"})
         if method == "PATCH":
             body = self._json_body()
@@ -2340,6 +2371,7 @@ def main():
     srv = None
     try:
         lib().reparsed = paper_reparsed
+        lib().gate = busy
         lib().start()
         try:
             chat_store()   # opened now so a file left by a crash is repaired before the first request

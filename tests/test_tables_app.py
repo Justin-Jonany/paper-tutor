@@ -368,3 +368,27 @@ def test_with_no_queue_a_held_lock_is_still_refused_at_once(tapi):
         assert s == 409 and d["code"] == "busy"
     finally:
         tapi.app.busy.release()
+
+
+def test_no_table_starts_between_the_cut_for_a_model_switch_and_the_switch(app, engine, tmp_path, monkeypatch):
+    monkeypatch.setitem(app.CFG, "data_dir", str(tmp_path))
+    monkeypatch.setattr(app, "_lib", None)
+    monkeypatch.setattr(app, "_tables", None)
+    make_table_paper(tmp_path / "library", "tp", 2, tmp_path / "w")
+    engine.table_default = TableReply(text=markdown(rows_of(0)), gate=threading.Event())
+    monkeypatch.setattr(app, "TABLEQ", app.make_table_queue("on", 0.0))
+    seen = []
+
+    def select(mid):   # the switch takes a moment to begin; the queue, with no quiet time, looks again meanwhile
+        before = engine.table_log.count("start")
+        time.sleep(1.5)
+        seen.append(engine.table_log.count("start") - before)
+        return True
+    monkeypatch.setattr(app.MODELS, "select", select)
+    app.TABLEQ.start()
+    try:
+        assert wait_for(lambda: engine.table_log == ["start"], 60)
+        assert app.switch_model("other") is True and seen == [0]
+    finally:
+        engine.table_default.gate.set()
+        app.TABLEQ.stop()

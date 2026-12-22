@@ -397,11 +397,11 @@ def test_tool_calls_usage_and_warnings_are_kept_with_the_answer(srv, engine):
 def test_quotes_and_regions_reach_the_model_as_delimited_passages(srv, engine):
     chat = new_chat(srv)
     image = ok(srv, "POST", f"/api/chats/{chat['id']}/images", raw=PNG, headers={"Content-Type": "image/png"}, status=201)["image"]
-    quote = {"type": "quote", "text": "relative error of 2.7% on the benchmark", "block_id": "b2", "page": 1}
+    quote = {"type": "quote", "text": "a sampling design that estimates", "block_id": "b2", "page": 1}
     region = {"type": "region", "page": 1, "box": [0, 90, 612, 140], "image": image, "text": "FORGED BY THE CLIENT"}
     events = ask_saved(srv, chat, "Explain these.", parent=None, attachments=[quote, region])
     prompt = engine.chat_requests()[-1]["body"]["messages"][-1]["content"]
-    assert '<quote n="1">\n(page 1, block b2)\nrelative error of 2.7% on the benchmark\n</quote>' in prompt
+    assert '<quote n="1">\n(page 1, block b2)\na sampling design that estimates\n</quote>' in prompt
     assert '<region n="2">' in prompt and "rectangular region of page 1" in prompt and "no picture" in prompt
     assert "[b2] We present Quadrat" in prompt and "FORGED" not in prompt   # the text under the box comes from the paper
     assert prompt.endswith("\n\nExplain these.") and prompt.index("</region>") < prompt.index("Explain these.")
@@ -543,11 +543,11 @@ def test_search_over_titles_and_messages(srv, engine):
 def test_highlights_crud(srv):
     base = f"/api/papers/{PAPER_ID}/highlights"
     assert ok(srv, "GET", base) == {"highlights": []}
-    h = ok(srv, "POST", base, {"page": 2, "rects": [[10, 20, 100, 40], [10, 42.5, 80, 60]], "text": "selected words",
-                               "block_id": "b4"}, status=201)
-    assert re.fullmatch(r"[0-9a-f]{16}", h["id"]) and h["colour"] == "yellow" and h["note"] == "" and h["block_id"] == "b4"
-    assert h["rects"] == [[10.0, 20.0, 100.0, 40.0], [10.0, 42.5, 80.0, 60.0]] and h["paper_id"] == PAPER_ID and h["page"] == 2
-    h2 = ok(srv, "POST", base, {"page": 1, "rects": [[0, 0, 5, 5]], "text": "earlier page", "colour": "#aabbcc", "note": "mine"}, status=201)
+    h = ok(srv, "POST", base, {"page": 2, "rects": [[80, 101, 200, 110], [80, 112.5, 180, 120]],
+                               "text": "Table 1 summarizes accuracy", "block_id": "b20"}, status=201)
+    assert re.fullmatch(r"[0-9a-f]{16}", h["id"]) and h["colour"] == "yellow" and h["note"] == "" and h["block_id"] == "b20"
+    assert h["rects"] == [[80.0, 101.0, 200.0, 110.0], [80.0, 112.5, 180.0, 120.0]] and h["paper_id"] == PAPER_ID and h["page"] == 2
+    h2 = ok(srv, "POST", base, {"page": 1, "rects": [[0, 0, 5, 5]], "text": "an earlier mark", "colour": "#aabbcc", "note": "mine"}, status=201)
     assert [x["id"] for x in ok(srv, "GET", base)["highlights"]] == [h2["id"], h["id"]]   # by page
     assert ok(srv, "GET", f"{base}/{h['id']}") == h
     upd = ok(srv, "PATCH", f"{base}/{h['id']}", {"colour": "green", "note": "why this matters"})
@@ -947,3 +947,12 @@ def test_a_failed_final_write_after_the_page_closed_still_ends_the_answer(srv, e
     engine.script(say("Next."))
     ask_saved(srv, chat, "again")   # not refused with 409
     assert path_texts(srv, chat)[-1] == "Next."
+
+
+def test_a_block_id_from_a_page_left_open_across_a_new_parse_is_checked_against_the_text(app):
+    blocks = app.paper_blocks(PAPER_ID)
+    at = next(b for b in blocks if b["type"] == "paragraph" and len(b["text"].split()) > 5)
+    wrong = next(b["id"] for b in blocks if b["id"] != at["id"])
+    quote = {"type": "quote", "text": " ".join(at["text"].split()[:5]), "block_id": wrong, "page": at["page"]}
+    assert app.checked_quotes(PAPER_ID, [quote])[0]["block_id"] == at["id"]
+    assert app.checked_quotes(PAPER_ID, [{**quote, "text": "words no block has"}])[0]["block_id"] is None
