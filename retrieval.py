@@ -589,9 +589,12 @@ class PaperSearch:
         path = lib.blocks_path(pid)
         if path is None:
             return None
-        data = json.loads(path.read_text(encoding="utf-8"))
+        raw = path.read_bytes()
+        data = json.loads(raw)
         readings = lib._readings(pid, (lib.get(pid) or {}).get("tables_version"), data)   # the text the app shows
-        return passages(data, readings=readings), path.parent
+        readings = {**readings, **lib._pack_tables(pid, raw)}
+        # a current pack's notes and questions are found too, and lead to the paper's passage
+        return passages(data, lib.current_pack(pid, raw), readings=readings), path.parent
 
     def _embedder(self):
         url = self.server.url()
@@ -651,7 +654,9 @@ class PaperSearch:
                 continue
             path = lib.blocks_path(pid)
             try:
-                seen = (str(path.parent), path.stat().st_mtime_ns, ready[pid].get("tables_version"), self.server.name)
+                pack = path.parent / "pack.json"
+                seen = (str(path.parent), path.stat().st_mtime_ns, ready[pid].get("tables_version"), self.server.name,
+                        pack.stat().st_mtime_ns if pack.is_file() else None)
             except (OSError, AttributeError):
                 continue
             if pid not in wanted and self._done.get(pid) == seen:

@@ -232,7 +232,7 @@ def test_tool_call_limit_per_question(app, engine):
 def test_an_identical_repeated_call_is_not_run_again_and_the_turn_still_answers(app, engine, monkeypatch):
     ran = []
     real = app.run_tool
-    monkeypatch.setattr(app, "run_tool", lambda name, args, pid: ran.append((name, args)) or real(name, args, pid))
+    monkeypatch.setattr(app, "run_tool", lambda name, args, pid, mode: ran.append((name, args)) or real(name, args, pid, mode))
     engine.script(call("get_table", number="1"),
                   # the same call, spelled differently: another case, extra spacing, an empty option
                   call("get_table", number=" 1 ", rows=""),

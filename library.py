@@ -252,11 +252,16 @@ class Library:
             return {}
         return {b: r["text"] for b, r in recs.items() if r["status"] in ("replaced", "unchecked", "merged") and r["text"].strip()}
 
+    def current_pack(self, pid, blocks_raw):
+        """The paper's pack when it was made from this very blocks.json, else None."""
+        pack = read_json(self.root / pid / "pack.json")
+        return pack if pack and pack.get("blocks_sha256") == hashlib.sha256(blocks_raw).hexdigest() else None
+
     def _pack_tables(self, pid, blocks_raw):
         """{block id: rows} of the corrected tables in the paper's pack (prepare.py checked each against the PDF's
         text layer before storing it), when the pack was made by Claude from this very blocks.json."""
-        pack = read_json(self.root / pid / "pack.json")
-        if not pack or pack.get("by") != "claude" or pack.get("blocks_sha256") != hashlib.sha256(blocks_raw).hexdigest():
+        pack = self.current_pack(pid, blocks_raw)
+        if not pack or pack.get("by") != "claude":
             return {}
         tables = pack.get("tables")
         return {t["block"]: t["text"] for t in (tables if isinstance(tables, list) else [])
@@ -997,7 +1002,7 @@ def paper_from_blocks(data, pid, readings=None):
     unique_titles(sections, parent_of)
     # The one place paper text becomes what the app shows a model: sections, chunks and the title all come from here.
     out = [{"title": defuse_markers(s["title"]), "text": defuse_markers("\n\n".join(s["parts"])),
-            "appendix": s["appendix"]} for s in sections]
+            "appendix": s["appendix"], "sid": s.get("sid")} for s in sections]
     return {"id": pid, "title": defuse_markers(data.get("title") or pid), "sections": out, "chunks": pack(out)}
 
 

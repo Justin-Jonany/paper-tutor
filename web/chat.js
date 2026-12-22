@@ -124,6 +124,13 @@ function paperStateLine(p) {
     return `Paper state restored from disk (${p.tokens_reused == null ? "" : fmt(p.tokens_reused) + " tokens, "}${p.seconds} s)`;
   return `Paper state: ${p.reason}`;
 }
+// One line on what the model holds: the paper itself, or an overview of it and who wrote the notes in it.
+function modeLine(x) {
+  if (x.mode !== "lean") return "The paper itself is in the prompt.";
+  const by = { claude: "summary and notes written by Claude", local: "summary and notes written by the local model" }[x.notes_by]
+    || "overview made by code (the paper is not prepared)";
+  return `Lean: the paper itself is not in the prompt, only an overview of it (${by}). The rest is searched and read as needed.`;
+}
 // One line about the open paper's tables (tablequeue.py): counts from the server, never table text.
 function tablesLine(t) {
   if (t.done < t.total) return `Tables: ${t.done} of ${t.total} read from pictures so far. Until all are read the model sees the parser's text version of every table.`;
@@ -144,6 +151,7 @@ function drawPanel() {
   const pct = (a, b) => Math.min(100, (a / b) * 100).toFixed(1);
   let html = `<h2>What the model sees</h2>`;
   if (x) {
+    if (x.mode) html += `<div id="context-mode">${esc(modeLine(x))}</div>`;
     html += `<div>Fixed prompt (measured with the engine's /tokenize): <b>${fmt(x.fixed_tokens)}</b> of ${fmt(x.fixed_limit)} allowed</div>
     <div class="bar ${x.fixed_tokens > x.fixed_limit ? "over" : ""}"><i style="width:${pct(x.fixed_tokens, x.fixed_limit)}%"></i></div>`;
     const total = x.fixed_tokens + x.history_tokens + (x.auto_search?.tokens || 0);
@@ -173,8 +181,8 @@ function drawPanel() {
     }
     if (x.auto_search?.passages?.length) {
       html += `<h3>Found by the automatic search (${fmt(x.auto_search.tokens)} tokens)</h3><ul>` +
-        x.auto_search.passages.map((p) => `<li>${esc(p.section)} (${fmt(p.tokens)} tokens)</li>`).join("") +
-        `</ul><div class="mut">Added to your question for the model from sections that are not loaded; not part of what you wrote.</div>`;
+        x.auto_search.passages.map((p) => `<li>${esc(p.section)}${p.page ? `, page ${esc(p.page)}` : ""}${p.note ? ", with a note" : ""} (${fmt(p.tokens)} tokens)</li>`).join("") +
+        `</ul><div class="mut">Added to your question for the model from ${x.mode === "lean" ? "the paper" : "sections that are not loaded"}; not part of what you wrote.</div>`;
     }
     html += `<div class="mut">Conversation kept: ${x.kept_messages} message(s), ${fmt(x.history_tokens)} tokens.</div>`;
   } else {

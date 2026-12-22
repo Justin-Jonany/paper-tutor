@@ -133,6 +133,15 @@ def test_the_fixed_prompt_limit_is_passed_to_the_app_by_flag_or_env(rig):
     assert "--fixed-limit" not in uv   # the app's own default
 
 
+def test_the_context_mode_is_passed_to_the_app_and_a_wrong_one_is_refused(rig):
+    _, uv = rig("--context", "auto")
+    assert flag(uv, "--context") == "auto"
+    _, uv = rig()
+    assert "--context" not in uv   # the app's own default
+    r, uv = rig("--context", "short")
+    assert r.returncode == 2 and "--context needs" in r.stderr and uv is None
+
+
 def test_the_engine_cache_limit_is_passed_to_the_app_by_flag_or_env(rig):
     _, uv = rig("--engine-cache-mib", "0")
     assert flag(uv, "--engine-cache-mib") == "0"   # 0 is a value: it turns the cache off

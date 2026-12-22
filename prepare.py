@@ -1328,7 +1328,8 @@ class Preparer:
         # outside the mutex: the library has its own lock
         # with the parse's hash: the same rows for a new parse are a change too, the old pack's were not applied to it
         version = hashlib.sha256(json.dumps([plan["sha"], pack["tables"]], sort_keys=True).encode()).hexdigest()[:12] if pack["tables"] else None
-        if self.lib().mark_pack(pid, version) and self._applied is not None:
+        self.lib().mark_pack(pid, version)
+        if self._applied is not None:   # also with no corrected table: the lean prompt is made from the pack
             self._applied(pid)
 
 

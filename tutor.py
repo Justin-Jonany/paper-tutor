@@ -31,6 +31,7 @@ from pathlib import Path
 
 import chats
 import engine
+import lean
 import library
 import papercache
 import prepare
@@ -55,6 +56,7 @@ CFG = {
     "max_tool_calls": 4,
     "max_gen": 2048,
     "temperature": 0.2,
+    "context": "whole",   # how the prompt is built: "whole" paper, "lean" (lean.py), or "auto": lean only when the paper does not fit
     "paper_cache_bytes": 20 * 1000 ** 3,   # cap on the saved processed papers (disk; decimal GB as macOS shows disk); 0 turns it off
 }
 
@@ -62,6 +64,7 @@ CFG = {
 # as MISSING. NOTES maps a paper id to {"dir": ..., "loaded": [...], "search_only": [...]};
 # a paper without an entry has no notes, and none ship. system.md is always loaded.
 ALWAYS = ["system.md"]
+LEAN_ALWAYS = ["lean.md"]   # the lean prompt's instructions take the place of ALWAYS
 NOTES = {}
 # Sections dropped first when the fixed prompt is over its limit, in this order.
 DROP_ORDER = [
@@ -413,7 +416,8 @@ def paper_cache():
         if _paper_cache is None or _paper_cache.folder != MODELS.slot_dir or _paper_cache.cap != CFG["paper_cache_bytes"]:
             # the tool definitions are rendered into the engine's prompt before the system text, so they are part of the key
             _paper_cache = papercache.PaperCache(MODELS.slot_dir, CFG["paper_cache_bytes"], lambda: MODELS.state_identity(),
-                                                 slot_post, extra=json.dumps(TOOLS, sort_keys=True))
+                                                 slot_post,
+                                                 extra=json.dumps([TOOLS, lean.TOOLS], sort_keys=True))
         return _paper_cache
 
 
@@ -446,7 +450,7 @@ def warm_paper(pid, stop, reading):
         MODELS.check_ready()
     except engine.NoModel:
         return False
-    fixed_text, _, _, fixed_tokens = build_fixed(pid)
+    fixed_text, _, _, fixed_tokens, mode, _ = fixed_prompt(pid)
     if stop():
         raise tablequeue.Aborted()
     use = pc.before(fixed_text, fixed_tokens, paper=pid)
@@ -458,7 +462,7 @@ def warm_paper(pid, stop, reading):
     # The tools go in too: the engine renders them before the system text, so without them its prompt would not begin
     # with the same tokens as a question's and nothing would be reused.
     body = {"messages": [{"role": "system", "content": fixed_text}, {"role": "user", "content": WARM_USER}],
-            "tools": TOOLS, "stream": True, "max_tokens": 1, "temperature": CFG["temperature"], "id_slot": CHAT_SLOT}
+            "tools": tools_of(mode), "stream": True, "max_tokens": 1, "temperature": CFG["temperature"], "id_slot": CHAT_SLOT}
     try:
         tablequeue.post_chat(CFG["engine"], body, stop)
     except BaseException:
@@ -529,7 +533,7 @@ def checked_quotes(pid, attachments):
 
 
 # ---- search by meaning (retrieval.py) ----------------------------------------
-# Not used by a chat turn yet: SEARCH.for_paper(id) is what one will ask.
+# What a chat turn in lean mode asks: SEARCH.for_paper(id).
 EMBED = engine.ExternalEmbed()   # the embedding server; until main() says otherwise, search works on words alone
 
 
@@ -659,6 +663,56 @@ def build_fixed(pid):
         items.append({"name": f"{spec['dir']}/{f}", "tokens": 0,
                       "status": {"ok": "search-only"}.get(st, st)})
     return text, items, dropped, measured
+
+
+def current_pack(pid):
+    path = lib().blocks_path(pid)
+    try:
+        return lib().current_pack(pid, path.read_bytes()) if path else None
+    except OSError:
+        return None
+
+
+def build_lean(pid):
+    """build_fixed's counterpart for the lean prompt (lean.py): (text, items, notes_by, tokens)."""
+    paper = load_paper(pid)
+    if paper is None:
+        raise EngineError(f"paper {pid!r} is not ready")
+    spec = NOTES.get(pid, {})
+    files = LEAN_ALWAYS + [f"{spec['dir']}/{f}" for f in spec.get("loaded", [])]
+    texts, items = [], []
+    for rel in files:
+        state, body = note_state(rel)
+        if state == "ok":
+            texts.append(f"=== FILE: {rel} ===\n{body.strip()}")
+        items.append({"name": rel, "status": {"ok": "loaded"}.get(state, state),
+                      "tokens": count_tokens(texts[-1]) if state == "ok" else 0,
+                      **({"reason": body} if state == "error" else {})})
+    pack = current_pack(pid)
+    cap = min(lean.CAP, CFG["fixed_limit"])
+    text, parts = lean.paper_prompt(paper, paper_doc(pid), pack, count_tokens, cap - sum(i["tokens"] for i in items))
+    text = "\n\n".join(texts + [text])
+    tokens = count_tokens(text)
+    if tokens > cap:
+        raise EngineError(f"the lean prompt is {tokens:,} tokens even at its shortest; limit {cap:,}")
+    items += [{"name": name, "status": "loaded", "tokens": count_tokens(t)} for name, t in parts]
+    return text, items, (pack or {}).get("by") or "code", tokens
+
+
+def fixed_prompt(pid):
+    """The part of the prompt that is the same for every question about a paper:
+    (text, items, dropped, tokens, mode, notes_by), as CFG["context"] says."""
+    if CFG["context"] != "lean":
+        try:
+            whole = build_fixed(pid)
+        except EngineError:
+            if CFG["context"] == "whole":
+                raise
+        else:
+            if CFG["context"] == "whole" or not whole[2]:   # "auto": whole when nothing had to be dropped
+                return (*whole, "whole", None)
+    text, items, notes_by, tokens = build_lean(pid)
+    return text, items, [], tokens, "lean", notes_by
 
 
 # ---- search index (BM25) ----------------------------------------------------
@@ -1037,8 +1091,71 @@ REPEATED = ("This exact call was already made in this turn and its result is abo
             "another tool, or answer with what you have.")
 
 
-def run_tool(name, args, pid):
+class Pictured(str):
+    """A tool's text that comes with a picture (PNG bytes in `png`)."""
+    png = None
+
+
+def lean_passages(pid, queries, k, limit, intro=""):
+    """(block, shown) of the search of lean mode: paper passages found by words and meaning (retrieval.py), with any
+    note that led to one beside it."""
+    index = SEARCH.for_paper(pid)
+    if index is None:
+        return "", []
+    data, pack = paper_doc(pid), current_pack(pid)
+    found = lean.hits(index, data, pack, index.search([queries], k))
+    return lean.render(found, limit, count_tokens, cut_to_tokens, intro)
+
+
+def figure_picture(pid, data, f):
+    """The picture of a figure for a model that reads pictures, made as a region's picture is (regionpic.py), or
+    None. It is made while the question lock is held: the model asks for it in the middle of its answer."""
+    if not f["box"] or not MODELS.loaded_has_vision():
+        return None
+    pages = data.get("pages")
     try:
+        box = regionpic.check_region(pages if isinstance(pages, list) else [], f["page"], [float(v) for v in f["box"]])
+    except (chats.ChatsError, TypeError, ValueError):
+        return None
+    return regionpic.Pictures(lib().pdf_path(pid)).get(f["page"], box)
+
+
+def run_lean_tool(name, args, pid):
+    if name == "search":
+        query = str(args.get("query", "")).strip()
+        if not query:
+            return Rejected("search needs a query.")
+        block, _ = lean_passages(pid, [query], lean.TOOL_K, CFG["tool_cap"] - 100)
+        return block or f"No passage of the paper matches {query!r}."
+    args = {**args, "paper": None}   # the lean tools are about the open paper only
+    if name == "read_section":
+        title, listing = lean.section_named(load_paper(pid), paper_doc(pid), str(args.get("section", "")))
+        return listing or tool_read_section({**args, "section": title} if title else args, pid)
+    if name == "get_table":
+        number = str(args.get("number", "")).strip().strip("[]")
+        by_block = next((f["number"] for f in lean.floats(paper_doc(pid)) if f["block"] == number and f["number"]), None)
+        return tool_get_table({**args, "number": by_block or number}, pid)
+    if name == "view_figure":
+        data = paper_doc(pid)
+        text, f = lean.figure(data, current_pack(pid), args.get("figure") or args.get("number") or "")
+        if text is None:
+            return Rejected(f"no such figure; the figures are: {f or 'none'}.")
+        png = figure_picture(pid, data, f)
+        out = Pictured(text + ("\nThe picture of the figure is attached." if png else
+                               "\nYou cannot see its picture; rely on the caption, the description and the text."))
+        out.png = png
+        return out
+    return Rejected(f"unknown tool {name!r}; tools are search, read_section, get_table, view_figure.")
+
+
+def tools_of(mode):
+    return lean.TOOLS if mode == "lean" else TOOLS
+
+
+def run_tool(name, args, pid, mode="whole"):
+    try:
+        if mode == "lean":
+            return run_lean_tool(name, args, pid)
         if name == "search":
             return tool_search(args, pid)
         if name == "read_section":
@@ -1476,7 +1593,7 @@ def stream_completion(messages, tools, emit, overrides=None):
             "max_tokens": CFG["max_gen"], "stream_options": {"include_usage": True}, "id_slot": CHAT_SLOT}
     body.update(overrides or {})
     if tools:
-        body["tools"] = TOOLS
+        body["tools"] = tools
     conn, base = _engine_conn()
     text, calls, finish, usage, timings = [], {}, None, {}, {}
     try:
@@ -1552,10 +1669,14 @@ def chat_turn(payload, emit, attachments=None, pictures=None):
     real = engine_ctx()
     if real and real < ctx:
         ctx = real
-    fixed_text, items, dropped, fixed_tokens = build_fixed(key)
+    fixed_text, items, dropped, fixed_tokens, mode, notes_by = fixed_prompt(key)
+    lean_mode = mode == "lean"
+    max_calls = lean.MAX_TOOL_CALLS if lean_mode else CFG["max_tool_calls"]
 
     # History: whole turns, oldest dropped first, and said out loud.
-    budget = ctx - fixed_tokens - CFG["max_gen"] - RESERVE_TOOL - MARGIN
+    # lean mode looks more up, so more room is kept for it; never so much that a small window has none left to talk in
+    reserve = min(lean.TOOL_ROOM, ctx // 4) if lean_mode else RESERVE_TOOL
+    budget = ctx - fixed_tokens - CFG["max_gen"] - reserve - MARGIN
     hist = msgs[:-1]
     question = msgs[-1]
     # What each message is as the model gets it: its text with the attachments in place, and the pictures of its
@@ -1576,7 +1697,14 @@ def chat_turn(payload, emit, attachments=None, pictures=None):
     query = payload["search_text"] if isinstance(payload.get("search_text"), str) else question["content"]
     # Its room is what the window has left for this turn, not what the fixed prompt has left of its own limit:
     # a paper too long for that limit is exactly the one whose dropped sections the search is for.
-    block, found, auto_tokens = auto_search(key, query, loaded, budget - q_tokens)
+    if lean_mode:
+        earlier = next((m["content"] for m in reversed(hist) if m["role"] == "user"), None)
+        searched = [query] if isinstance(payload.get("search_text"), str) else lean.queries(query, earlier)
+        block, found = lean_passages(key, searched, lean.SEARCH_K, min(lean.SEARCH_TOKENS, budget - q_tokens),
+                                     lean.SEARCH_INTRO)
+        auto_tokens = count_tokens(block)
+    else:
+        block, found, auto_tokens = auto_search(key, query, loaded, budget - q_tokens)
     block_cost = auto_tokens + (2 if block else 0)
     sizes = [cost(*shown[i]) for i in range(len(hist))]
 
@@ -1608,6 +1736,7 @@ def chat_turn(payload, emit, attachments=None, pictures=None):
     shown_now = list(range(start, len(msgs)))   # the messages the model is shown, the question last
     pics = picture_report(vision, [(pairs[i][1], plans[i]) for i in shown_now])
     emit({"type": "context", "paper": key, "items": items, "dropped": dropped, "paper_cache": dict(use.info),
+          "mode": mode, **({"notes_by": notes_by} if notes_by else {}),
           "fixed_tokens": fixed_tokens, "fixed_limit": CFG["fixed_limit"], "ctx": ctx,
           "history_tokens": hist_tokens + q_tokens, "kept_messages": len(kept) + 1,
           "dropped_turns": dropped_turns, **({"tables": t} if (t := tables_context(key)) else {}),
@@ -1627,10 +1756,11 @@ def chat_turn(payload, emit, attachments=None, pictures=None):
     gen_seconds, cap_hit = 0.0, False
     first_cache_n = None
     while True:
-        allow = n_calls < CFG["max_tool_calls"]
+        allow = n_calls < max_calls
         t_call = time.monotonic()
         try:
-            answer, calls, finish, usage = stream_completion(messages, allow, emit, overrides)
+            answer, calls, finish, usage = stream_completion(messages, tools_of(mode) if allow else None, emit,
+                                                              overrides)
         finally:
             gen_seconds += time.monotonic() - t_call
             engine_calls += 1
@@ -1668,9 +1798,9 @@ def chat_turn(payload, emit, attachments=None, pictures=None):
                       usage.get("completion_tokens", 0)) - CFG["max_gen"] - MARGIN
         for i, c in enumerate(calls):
             cid = c["id"] or f"call_{n_calls}_{i}"
-            ran_key = None   # the call, if it ran and its result may be shown
-            if n_calls >= CFG["max_tool_calls"]:
-                result = (f"NOT RUN: the limit of {CFG['max_tool_calls']} tool calls per question "
+            ran_key, png = None, None   # the call, if it ran and its result may be shown; its picture
+            if n_calls >= max_calls:
+                result = (f"NOT RUN: the limit of {max_calls} tool calls per question "
                           "is used up. Answer now from what you have.")
                 tok, cut = 0, False
                 cap_hit = True
@@ -1684,7 +1814,8 @@ def chat_turn(payload, emit, attachments=None, pictures=None):
                 elif call_key(c["name"], args) in made:
                     result, tok, cut = REPEATED, 0, False   # a rerun would give the same text again
                 else:
-                    raw = run_tool(c["name"], args, key)
+                    raw = run_tool(c["name"], args, key, mode)
+                    png = getattr(raw, "png", None)
                     if not isinstance(raw, Rejected):
                         ran_key = call_key(c["name"], args)
                     result, tok, cut = capped(raw)
@@ -1696,17 +1827,24 @@ def chat_turn(payload, emit, attachments=None, pictures=None):
             elif room <= 0:
                 result, tok, cut = "[context window full: result not shown. Answer from what you have.]", 0, True
                 ran_key = None   # the model never saw it, so asking again is not a repeat
+                png = None
+            if png and tok + regionpic.image_tokens(png) > room:
+                png, ran_key = None, None
+                result += "\n[The picture is left out: the context window is nearly full.]"
+                tok = count_tokens(result)
             if ran_key:
                 made.add(ran_key)
-            room -= count_tokens(result) + 8   # 8: the per-message overhead the history budget uses
+            picture = regionpic.image_tokens(png) if png else 0
+            tok += picture
+            room -= count_tokens(result) + picture + 8   # 8: the per-message overhead the history budget uses
             sources.append(result)
             try:
                 shown_args = json.loads(c["args"] or "{}")
             except json.JSONDecodeError:
                 shown_args = c["args"]
             emit({"type": "tool_call", "n": n_calls, "name": c["name"], "args": shown_args,
-                  "result": result, "tokens": tok, "cut": cut})
-            messages.append({"role": "tool", "tool_call_id": cid, "content": result})
+                  "result": result, "tokens": tok, "cut": cut, **({"picture": True} if png else {})})
+            messages.append({"role": "tool", "tool_call_id": cid, "content": with_images(result, [png] if png else [])})
     # Saved before the page hears "done", while the question lock is still held: a save can never overlap another
     # generation on the slot. The cost is the save time (0.3 s for the 9B's 700 MB) before the answer counts as ended.
     if pc and use.key:
@@ -2427,6 +2565,9 @@ def main():
                     help="when a paper is opened or the model switched, make the model read the paper in the background "
                     "(before the first question), using the saved paper states; a question, a switch or a delete cuts it "
                     "off at once. Does nothing with --engine, whose save folder the app cannot know")
+    ap.add_argument("--context", choices=["whole", "lean", "auto"], default=CFG["context"],
+                    help="what is always in the prompt: the whole paper; lean: a short overview, with search and four "
+                    "tools for the rest; auto: whole when the paper fits, else lean (default %(default)s)")
     ap.add_argument("--temperature", type=float, default=CFG["temperature"])
     ap.add_argument("--quiet", action="store_true")
     a = ap.parse_args()
@@ -2447,7 +2588,7 @@ def main():
                  "option to pass")
     a.model = a.model or next(m["id"] for m in engine.REGISTRY if m.get("default"))
     CFG.update(context_dir=Path(a.context_dir), data_dir=Path(a.data_dir), fixed_limit=a.fixed_limit,
-               temperature=a.temperature, paper_cache_bytes=int(a.paper_cache_gb * 1000 ** 3))
+               context=a.context, temperature=a.temperature, paper_cache_bytes=int(a.paper_cache_gb * 1000 ** 3))
     if a.ctx:
         CFG["ctx"] = a.ctx
     global MODELS, TABLEQ, WARM, PREP, EMBED, SEARCH
