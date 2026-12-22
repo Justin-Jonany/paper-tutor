@@ -210,3 +210,18 @@ details pre{white-space:pre-wrap;max-height:260px;overflow:auto;margin:6px 0 2px
 .paper.renaming{padding:0}
 #health-note{padding:4px 14px;font-size:12px;border-bottom:1px solid var(--line)}
 .paper .open{padding-right:52px}
+
+/* preparing a paper, and reading what was prepared */
+.prepare{display:flex;flex-wrap:wrap;gap:4px 6px;align-items:center;padding:0 10px 7px}
+.prepare span{flex-basis:100%;overflow-wrap:anywhere}
+.prepare button{font-size:12px;padding:1px 7px}
+#packview{display:flex;flex-direction:column;gap:6px;overflow-wrap:anywhere}
+#packview h3{margin:0;font-size:14px}
+#packview p{margin:4px 0}
+#packview .pback{align-self:flex-start}
+.pitem{display:flex;flex-wrap:wrap;gap:2px 6px;align-items:baseline;padding:5px 0;border-bottom:1px solid var(--line)}
+.pitem pre{flex-basis:100%;margin:0;white-space:pre-wrap;font-size:11px}
+.pjump{font-size:11px;padding:0 5px}
+#papers[hidden]{display:none}
+.pstatus{font-size:12px;color:var(--mut)}
+.pstatus.pwarn{color:var(--warn)}

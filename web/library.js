@@ -30,7 +30,22 @@ function tablesLine(t) {
   return { text: `tables: ${t.done} of ${t.total} read${t.why ? ", " + t.why : ""}` };
 }
 
-export function createLibrary({ onOpen, onPapers, onRemoved, onDrop }) {
+const WRITER = { claude: "with Claude", local: "offline" };
+const CLAUDE_TITLE = "Prepare with Claude Code: sends this paper's PDF and text to Claude, on your subscription. Chats, notes and highlights are not sent.";
+const LOCAL_TITLE = "Prepare with the model loaded in this app. Nothing leaves this computer.";
+
+// The one line a card shows about preparing the paper; null before anyone asked for it.
+function prepareLine(s) {
+  if (!s || s.state === "none") return null;
+  const note = s.note ? ` (${s.note})` : "";
+  if (s.state === "preparing") return `Preparing ${WRITER[s.by]}: ${s.why}${s.total ? `, step ${Math.min(s.done + 1, s.total)} of ${s.total}` : ""}${note}`;
+  if (s.state === "waiting") return `Waiting to be prepared ${WRITER[s.by]}: ${s.why}${note}`;
+  if (s.state === "failed") return `Could not be prepared: ${s.why}${note}`;
+  const made = `Prepared ${WRITER[s.by]}, ${plural(s.notes, "note", "notes")}, ${s.dropped} dropped`;
+  return (s.state === "stale" ? `${made}. Out of date: the paper has been read again since` : made) + note;
+}
+
+export function createLibrary({ onOpen, onPapers, onRemoved, onDrop, onJump }) {
   let papers = [], shown = "", selected = null, confirming = null, renaming = null, timer = 0, refreshTimer = 0, loaded = false;
   // What is typed in the rename box is kept here: the list is redrawn on every poll while a paper is being read, and the
   // new box must start from the typed text with the caret where it was.
@@ -53,10 +68,10 @@ export function createLibrary({ onOpen, onPapers, onRemoved, onDrop }) {
     loaded = true;
     draw();
     onPapers(papers);
-    // The card follows parsing, and the tables being read after it, without a reload.
-    const tstate = (p) => p.tables?.state;
-    if (papers.some((p) => p.state === "queued" || p.state === "parsing" || tstate(p) === "reading")) timer = setTimeout(refresh, POLL_MS);
-    else if (papers.some((p) => tstate(p) === "waiting")) timer = setTimeout(refresh, WAIT_POLL_MS);
+    // The card follows parsing, and the tables being read and the pack being made after it, without a reload.
+    const tstate = (p) => p.tables?.state, pstate = (p) => p.prepare?.state;
+    if (papers.some((p) => p.state === "queued" || p.state === "parsing" || tstate(p) === "reading" || pstate(p) === "preparing")) timer = setTimeout(refresh, POLL_MS);
+    else if (papers.some((p) => tstate(p) === "waiting" || pstate(p) === "waiting")) timer = setTimeout(refresh, WAIT_POLL_MS);
     return papers;
   }
   const soon = () => { clearTimeout(refreshTimer); refreshTimer = setTimeout(refresh, 150); };
@@ -94,7 +109,70 @@ export function createLibrary({ onOpen, onPapers, onRemoved, onDrop }) {
       li.append(h("button", { type: "button", class: "del", title: "Delete from the library", "aria-label": "Delete " + (p.title || p.id),
         onclick: () => { confirming = p.id; draw(); } }, "×"));
     }
+    if (p.prepare && confirming !== p.id) li.append(prepareRow(p));
     return li;
+  }
+
+  // ---- preparing a paper --------------------------------------------------------------
+  function prepareRow(p) {
+    const s = p.prepare, busy = s.state === "waiting" || s.state === "preparing";
+    const box = h("div", { class: "prepare", "data-prepare": s.state });
+    const text = prepareLine(s);
+    if (text) box.append(h("span", { class: s.state === "failed" || s.state === "stale" ? "pstatus pwarn" : "pstatus", text }));
+    const button = (cls, label, title, onclick) => h("button", { type: "button", class: cls, title, onclick }, label);
+    if (busy) box.append(button("pcancel", "Cancel", "Stop preparing this paper", () => prepare(p, null)));
+    else box.append(button("pclaude", "Prepare with Claude", CLAUDE_TITLE, () => prepare(p, "claude")),
+      button("plocal", "Prepare offline", LOCAL_TITLE, () => prepare(p, "local")));
+    if (s.pack) box.append(button("pread", "Read", "Read what was prepared", () => readPack(p)));
+    return box;
+  }
+
+  async function prepare(p, by) {
+    try {
+      const url = "/api/papers/" + encodeURIComponent(p.id) + "/prepare";
+      const r = await fetch(url, by ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ by }) } : { method: "DELETE" });
+      const body = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(body.error || "HTTP " + r.status);
+    } catch (e) { line(`${p.title || p.id}: ${e.message}`, "err"); }
+    await refresh();
+  }
+
+  function closePack() {
+    $("packview")?.remove();
+    $("papers").hidden = false;
+  }
+
+  // The pack, shown in place of the list; every entry goes to the page it is about.
+  async function readPack(p) {
+    let pack, stale, paper;
+    try {
+      const get = async (kind) => {
+        const r = await fetch(`/api/papers/${encodeURIComponent(p.id)}/${kind}`);
+        if (!r.ok) throw new Error("HTTP " + r.status);
+        return r.json();
+      };
+      [{ pack, stale }, paper] = await Promise.all([get("pack"), get("blocks")]);
+    } catch (e) { line(`${p.title || p.id}: could not read what was prepared: ${e.message}`, "err"); return; }
+    closePack();
+    const pageOf = new Map(paper.blocks.map((b) => [b.id, b.page]));
+    const sections = new Map(paper.sections.map((s) => [s.id, { title: s.title, page: paper.blocks.find((b) => b.section === s.id)?.page }]));
+    const jump = (page) => page ? h("button", { type: "button", class: "pjump", title: "Show this page", onclick: () => onJump(p, page) }, "p. " + page) : null;
+    const part = (title, items, row) => items?.length
+      ? h("details", { open: title === "Summary" || title === "Sections" }, h("summary", { text: `${title} (${items.length})` }), ...items.map((x) => h("div", { class: "pitem" }, ...row(x))))
+      : null;
+    const text = (t, cls) => h("span", { class: cls, text: t });
+    $("papers").hidden = true;
+    $("papers").after(h("div", { id: "packview" },
+      h("button", { type: "button", class: "pback", onclick: closePack }, "Back to the library"),
+      h("h3", { text: p.title || p.id }),
+      h("p", { class: "mut", text: `Prepared ${WRITER[pack.by]} (${pack.model}).${stale ? " Out of date: the paper has been read again since." : ""} Written by a model: check what matters against the page.` }),
+      pack.summary ? h("details", { open: true }, h("summary", { text: "Summary" }), h("p", { text: pack.summary })) : null,
+      part("Sections", pack.sections, (s) => [h("b", { text: sections.get(s.sid)?.title || s.sid }), jump(sections.get(s.sid)?.page), text(s.text)]),
+      part("Notes", pack.notes, (n) => [jump(pageOf.get(n.block)), text(n.text), text(`"${n.quote}"`, "mut")]),
+      part("Questions", pack.questions, (x) => [h("b", { text: x.q }), jump(pageOf.get(x.blocks[0])), text(x.a)]),
+      part("Terms", pack.terms, (t) => [h("b", { text: t.term }), jump(pageOf.get(t.block)), text(t.meaning)]),
+      part("Figures", pack.figures, (f) => [jump(pageOf.get(f.block)), text(f.text)]),
+      part("Corrected tables", pack.tables, (t) => [jump(pageOf.get(t.block)), h("pre", { text: t.text })])));
   }
 
   // What goes with the paper, said before the reader agrees (null counts: saved chats are unavailable).
@@ -159,6 +237,7 @@ export function createLibrary({ onOpen, onPapers, onRemoved, onDrop }) {
       const r = await fetch("/api/papers/" + encodeURIComponent(p.id), { method: "DELETE" });
       if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || "HTTP " + r.status);
       if (selected === p.id) selected = null;
+      closePack();
       onRemoved(p.id);
     } catch (e) {
       line(`${p.title || p.id}: could not delete: ${e.message}`, "err");
