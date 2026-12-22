@@ -43,6 +43,7 @@ from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
+import citations
 import pdfparse
 import tableread
 from chats import defuse_markers
@@ -637,19 +638,31 @@ def units(text):
             yield from (x for line in block.split("\n") for x in split_sentences(line))
 
 
+def chunk(title, buf):
+    """One search chunk from [(block id, unit)]: the plain text the search reads, the same text with a tag where each
+    block starts (again when a chunk begins inside a block), and the ids."""
+    marked, ids = [], []
+    for bid, unit in buf:
+        fresh = not ids or ids[-1] != bid
+        marked.append(citations.tagged(bid, unit) if fresh else unit)
+        if fresh:
+            ids.append(bid)
+    return {"section": title, "text": "\n\n".join(u for _, u in buf), "tagged": "\n\n".join(marked), "blocks": ids}
+
+
 def pack(sections):
     chunks = []
     for s in sections:
         buf, count = [], 0
-        for unit in units(s["text"]):
+        for bid, unit in ((b["id"], u) for b in s["blocks"] for u in units(b["text"])):
             words = len(unit.split())
             if buf and count + words > CHUNK_WORDS:
-                chunks.append({"section": s["title"], "text": "\n\n".join(buf)})
+                chunks.append(chunk(s["title"], buf))
                 buf, count = [], 0
-            buf.append(unit)
+            buf.append((bid, unit))
             count += words
         if buf:
-            chunks.append({"section": s["title"], "text": "\n\n".join(buf)})
+            chunks.append(chunk(s["title"], buf))
     return chunks
 
 
@@ -683,6 +696,9 @@ def paper_from_blocks(data, pid, readings=None):
     - a reading replaces the text of the table block it is stored under; one stored under a "Table N" caption
       that has no table block (the reader found the table anyway) follows that caption, so the caption and the
       rows read as one table block, as a parsed table does
+    - each section keeps its blocks ({id, page, type, text}, a table also the id of its caption as `caption`), and
+      `tagged` is its text as the model reads it, every block led by its id (citations.py); text of the paper that
+      looks like such a tag is turned into round brackets here
     - section titles are unique, so a tool can name one: a repeated title is qualified with its
       parent heading's ("Parent › Title"), and what is still repeated gets " (2)", " (3)"
     """
@@ -738,12 +754,20 @@ def paper_from_blocks(data, pid, readings=None):
         if cur is None:
             cur = {"title": "Preamble", "parts": [], "appendix": zone == "appendix"}
             sections.append(cur)
-        cur["parts"].append(text)
+        part = {"id": b.get("id"), "page": b.get("page"), "type": typ, "text": text}
+        if typ == "table" and i in caption_of:
+            part["caption"] = blocks[caption_of[i]].get("id")
+        cur["parts"].append(part)
     unique_titles(sections, parent_of)
     # The one place paper text becomes what the app shows a model: sections, chunks and the title all come from here.
-    out = [{"title": defuse_markers(s["title"]), "text": defuse_markers("\n\n".join(s["parts"])),
-            "appendix": s["appendix"]} for s in sections]
-    return {"id": pid, "title": defuse_markers(data.get("title") or pid), "sections": out, "chunks": pack(out)}
+    clean = lambda text: defuse_markers(citations.defuse_tags(text))   # noqa: E731
+    out = []
+    for s in sections:
+        parts = [{**p, "text": clean(p["text"])} for p in s["parts"]]
+        out.append({"title": clean(s["title"]), "text": "\n\n".join(p["text"] for p in parts),
+                    "tagged": "\n\n".join(citations.tagged(p["id"], p["text"]) for p in parts),
+                    "appendix": s["appendix"], "blocks": parts})
+    return {"id": pid, "title": clean(data.get("title") or pid), "sections": out, "chunks": pack(out)}
 
 
 # ---- command line --------------------------------------------------------------

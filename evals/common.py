@@ -55,6 +55,22 @@ def _load_validate():
 # The number rules of the goldens validator are reused, not copied: the grader must
 # read a number the way the person who wrote the key did.
 _V = _load_validate()
+
+
+def _load_citations():
+    spec = importlib.util.spec_from_file_location("citations", HERE.parent / "citations.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+_CITATIONS = _load_citations()
+
+
+def reader_text(answer):
+    """An answer as the reader sees it: the app shows citations as chips, so the block ids in them (and the quote the
+    chip holds) are not words of the answer and must not be read as numbers or claims."""
+    return _CITATIONS.replace(answer, {})
 extract_numbers = _V.extract_numbers
 normalize_math = _V.normalize_math
 distinctive = _V.distinctive

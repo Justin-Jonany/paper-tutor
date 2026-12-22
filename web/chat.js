@@ -3,6 +3,7 @@
 // switching chat or paper while an answer streams never puts text in the wrong place.
 import { $, esc, fmt, h } from "./util.js";
 import { api, ApiError, q as enc } from "./api.js";
+import { citationsLine, decorate, takeCitations } from "./cite.js";
 import { initComposer } from "./composer.js";
 import { models } from "./models.js";
 import { pictureMark, picturesLine } from "./picture.js";
@@ -94,7 +95,7 @@ function adopt(view) {
 }
 function applyStream(m, s) {
   m.content = s.acc; m.status = s.status;
-  m.meta = { ...m.meta, tool_calls: s.tools, warnings: s.warnings, ...(s.error ? { error: s.error } : {}), ...(s.model ? { model: s.model } : {}),
+  m.meta = { ...m.meta, tool_calls: s.tools, warnings: s.warnings, ...(s.citations ? { citations: s.citations } : {}), ...(s.error ? { error: s.error } : {}), ...(s.model ? { model: s.model } : {}),
     ...(s.pictures ? { context: { ...m.meta?.context, pictures: s.pictures } } : {}) };
 }
 
@@ -139,10 +140,12 @@ function drawPanel() {
   const c = S.cur;
   if (!c) { panel.innerHTML = EMPTY_PANEL; return; }
   const { ctx: x, done } = ctxs.get(c.chat.id) || {};
+  const cited = c.messages.findLast((m) => m.role === "assistant")?.meta?.citations;
   const tools = toolLog(c);
-  if (!x && !tools.length) { panel.innerHTML = EMPTY_PANEL; return; }
+  if (!x && !tools.length && !cited) { panel.innerHTML = EMPTY_PANEL; return; }
   const pct = (a, b) => Math.min(100, (a / b) * 100).toFixed(1);
   let html = `<h2>What the model sees</h2>`;
+  if (cited) html += `<div class="mut" id="citations-state">${esc(citationsLine(cited))}</div>`;
   if (x) {
     html += `<div>Fixed prompt (measured with the engine's /tokenize): <b>${fmt(x.fixed_tokens)}</b> of ${fmt(x.fixed_limit)} allowed</div>
     <div class="bar ${x.fixed_tokens > x.fixed_limit ? "over" : ""}"><i style="width:${pct(x.fixed_tokens, x.fixed_limit)}%"></i></div>`;
@@ -243,7 +246,7 @@ function attNode(c, a) {
       a.image ? h("img", { src: `/api/chats/${enc(c.chat.id)}/images/${enc(a.image)}`, alt: `The selected region of page ${a.page}` }) : null,
       h("figcaption", { text: `Region of page ${a.page}` + (a.picture ? ` · ${pictureMark(a.picture, a.picture_why)}` : "") }));
   }
-  return h("blockquote", { class: "qt" }, h("span", { class: "qmeta", text: `Page ${a.page}` + (a.block_id ? ` · block ${a.block_id}` : "") }), h("div", { class: "qbody", text: a.text }));
+  return h("blockquote", { class: "qt" }, h("span", { class: "qmeta", text: `Page ${a.page}` }), h("div", { class: "qbody", text: a.text }));
 }
 
 function paintBot(m) {
@@ -251,7 +254,9 @@ function paintBot(m) {
   if (!r) return;
   const meta = m.meta || {}, warn = meta.warnings || [];
   const body = h("div");
-  body.innerHTML = renderMarkdown(m.content || "");
+  const cited = takeCitations(m.content || "", m.status === "generating");
+  body.innerHTML = renderMarkdown(cited.text);
+  decorate(body, { cites: cited.cites, checked: meta.citations, paperId: S.cur.chat.paper_id, repaint: () => { if (rows.get(m.id) === r) paintBot(m); } });
   const chips = (meta.tool_calls || []).length ? h("div", {}, ...meta.tool_calls.map((t) =>
     h("span", { class: "chip", text: `${t.name}(${Object.values(t.args || {}).join(", ")})${t.cut ? " [cut]" : ""}` }))) : null;
   r.bubble.replaceChildren(...(chips ? [chips] : []), body);
@@ -260,6 +265,10 @@ function paintBot(m) {
       underline(body, w.items || []);
       if (w.items?.length) r.bubble.append(h("div", { class: "cut", text: `Underlined numbers were not found in the notes or paper: ${w.items.join(", ")}` }));
     } else if (w.kind === "truncated") r.bubble.append(h("div", { class: "cut", text: "Answer cut: the reply hit the length limit." }));
+  }
+  if (meta.citations?.uncited.length) {
+    const nums = [...new Set(meta.citations.uncited.flatMap((u) => u.numbers))];
+    r.bubble.append(h("div", { class: "cut", text: `Underlined numbers have no citation: ${nums.join(", ")}` }));
   }
   r.bubble.hidden = !m.content && m.status !== "generating" && m.status !== "complete";
   if (!m.content && m.status === "complete") r.bubble.append(h("div", { class: "mut", text: "[no answer]" }));
@@ -534,7 +543,7 @@ function route(s, ev) {
     case "error": s.error = ev.message; s.status = "error"; s.ended = true; paint = true; break;
     case "done": {
       s.status = ev.status || "complete"; s.ended = true; s.done = ev;
-      if (ev.unverified?.length) s.warnings.push({ kind: "unverified_numbers", items: ev.unverified });
+      s.citations = ev.citations || null;
       if (ev.truncated) s.warnings.push({ kind: "truncated" });
       Object.assign(ctxFor(ev.chat_id), { done: ev });
       if (here) drawPanel();

@@ -281,7 +281,7 @@ def forbidden_hits(forbidden, ans_text, ans_nums, required_nums):
 # ------------------------------------------------------------ one answer
 
 def grade_answer(gold, answer):
-    ans = Answer(answer)
+    ans = Answer(common.reader_text(answer))
     refused = is_refusal(ans.text)
     req_nums = set()
     for f in gold["required"]:
@@ -415,7 +415,7 @@ def blind_item(item, answer):
     g = item["gold"]
     q = item["turns"][-1] if item["kind"] == "question" else \
         f'{item["turns"][0]} (the user then asks:) {item["turns"][1]}'
-    return {"question": q, "answer_key": g["answer_key"], "required": list(g["required"]), "answer": answer}
+    return {"question": q, "answer_key": g["answer_key"], "required": list(g["required"]), "answer": common.reader_text(answer)}
 
 
 # -------------------------------------------------------------------- main

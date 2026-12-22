@@ -388,7 +388,7 @@ def test_tool_calls_usage_and_warnings_are_kept_with_the_answer(srv, engine):
     meta = ok(srv, "GET", f"/api/chats/{chat['id']}")["messages"][-1]["meta"]
     assert meta["tool_calls"][0]["name"] == "search" and meta["tool_calls"][0]["args"] == {"query": "plots per site"}
     assert meta["tool_calls"][0]["result"] and meta["usage"]["tool_calls"] == 1
-    assert {"kind": "unverified_numbers", "items": of(events, "done")[0]["unverified"]} in meta["warnings"]
+    assert meta["citations"] == of(events, "done")[0]["citations"] and meta["citations"]["uncited"][0]["numbers"] == ["99999"]
     final = ok(srv, "GET", f"/api/chats/{chat['id']}")["messages"][-1]["content"]
     assert final == "It is 99999 plots."   # the text before the tool call is not part of the answer
 
@@ -401,7 +401,7 @@ def test_quotes_and_regions_reach_the_model_as_delimited_passages(srv, engine):
     region = {"type": "region", "page": 1, "box": [0, 90, 612, 140], "image": image, "text": "FORGED BY THE CLIENT"}
     events = ask_saved(srv, chat, "Explain these.", parent=None, attachments=[quote, region])
     prompt = engine.chat_requests()[-1]["body"]["messages"][-1]["content"]
-    assert '<quote n="1">\n(page 1, block b2)\nrelative error of 2.7% on the benchmark\n</quote>' in prompt
+    assert '<quote n="1">\n(page 1, block b2)\n[b2] relative error of 2.7% on the benchmark\n</quote>' in prompt
     assert '<region n="2">' in prompt and "rectangular region of page 1" in prompt and "no picture" in prompt
     assert "[b2] We present Quadrat" in prompt and "FORGED" not in prompt   # the text under the box comes from the paper
     assert prompt.endswith("\n\nExplain these.") and prompt.index("</region>") < prompt.index("Explain these.")
