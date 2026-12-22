@@ -1370,21 +1370,22 @@ def test_a_header_cell_wrapped_onto_a_row_with_no_key_stays_in_the_header_of_a_t
 
 # --- spaced-out text -------------------------------------------------------
 
-def typeset(page, y, text, pitch, x=72, width=468, indent=0, size=12, font="tiro"):
+def typeset(page, y, text, pitch, x=72, width=468, indent=0, size=12, font="tiro", hang=0, full=False):
     """Justified lines set one by one at a fixed line distance, as a word processor does; returns
-    the baseline of the line after the last."""
+    the baseline of the line after the last. hang indents every line but the first; full justifies the
+    last line too."""
     words, lines = text.split(), [[]]
     for w in words:
-        room = width - (indent if len(lines) == 1 else 0)
+        room = width - (indent if len(lines) == 1 else hang)
         if lines[-1] and pymupdf.get_text_length(" ".join(lines[-1] + [w]), font, size) > room:
             lines.append([])
         lines[-1].append(w)
     for i, line in enumerate(lines):
-        left = x + (indent if i == 0 else 0)
+        left = x + (indent if i == 0 else hang)
         right = x + width
         gaps = len(line) - 1
         natural = sum(pymupdf.get_text_length(w, font, size) for w in line)
-        space = (right - left - natural) / gaps if i < len(lines) - 1 and gaps else size * .25
+        space = (right - left - natural) / gaps if (full or i < len(lines) - 1) and gaps else size * .25
         for w in line:
             page.insert_text((left, y), w, fontsize=size, fontname=font)
             left += pymupdf.get_text_length(w, font, size) + space
@@ -1457,3 +1458,174 @@ def test_figure_panels_above_a_caption_are_one_figure(tmp_path):
     x0, y0, x1, y1 = figure["bbox"]
     assert x0 <= 72 and y0 <= 100 and x1 >= 540 and y1 >= 380
     assert not [x for x in data["blocks"] if x["type"] == "paragraph" and x["text"].startswith("(")]
+
+
+# Each case draws after a page of ordinary double-spaced prose and says what must come out.
+
+def texts(data, kind):
+    return [squash(x["text"]) for x in data["blocks"] if x["type"] == kind]
+
+
+def panel(page, x, y, letter, width=220, height=100):
+    r = pymupdf.Rect(x, y, x + width, y + height)
+    page.draw_rect(r)
+    page.draw_line(r.bl, r.tr)
+    page.insert_text(((r.x0 + r.x1) / 2 - 6, r.y1 + 14), f"({letter})", fontsize=10, fontname="tiro")
+
+
+def caption(page, x, y, s):
+    page.insert_text((x, y), s, fontsize=10, fontname="tiro")
+
+
+def figures(data):
+    return {x["label"]: x["bbox"] for x in data["blocks"] if x["type"] == "figure"}
+
+
+FULL = "Counts were pooled across the three reaches before the bootstrap interval was computed here."
+
+
+def tiny_hidden_text(b):
+    page = b.new_page()
+    for i in range(60):
+        page.insert_text((72, 60 + i * 10), "tiny hidden words here " * 20, fontsize=.2)
+    return lambda data: "A page of ordinary double-spaced prose" in str(data["blocks"])
+
+
+def panels_of_two_columns(b):
+    page = b.new_page()
+    for x, k in ((72, 1), (320, 2)):
+        panel(page, x, 80, "a")
+        panel(page, x, 210, "b")
+        caption(page, x, 370, f"Figure {k}: Counts by site and depth.")
+    return lambda data: all(figures(data)[f"Figure {k}"][0] >= x - 1 and figures(data)[f"Figure {k}"][2] <= x + 221
+                            and figures(data)[f"Figure {k}"][3] > 300 for k, x in ((1, 72), (2, 320)))
+
+
+def panels_of_two_figures(b):
+    page = b.new_page()
+    panel(page, 72, 80, "a")
+    caption(page, 72, 225, "Figure 1: Counts by site.")
+    page.insert_text((72, 260), "3 Results", fontsize=12, fontname="hebo")
+    panel(page, 72, 290, "b")
+    caption(page, 72, 440, "Figure 2: Counts by depth.")
+    return lambda data: figures(data)["Figure 1"][3] < 225 and figures(data)["Figure 2"][1] > 260 \
+        and "3 Results" in texts(data, "heading")
+
+
+def heading_between_panels(b):
+    page = b.new_page()
+    panel(page, 72, 80, "a")
+    page.insert_text((72, 215), "4 Discussion", fontsize=12, fontname="hebo")
+    typeset(page, 232, SENTENCES[0], 12, size=10)
+    panel(page, 72, 270, "b")
+    caption(page, 72, 415, "Figure 1: Counts.")
+    return lambda data: "4 Discussion" in texts(data, "heading")
+
+
+def table_between_panels(b):
+    page = b.new_page()
+    panel(page, 72, 80, "a")
+    for i in range(5):
+        page.draw_line((72, 230 + i * 16), (300, 230 + i * 16))
+    for x in (72, 148, 224, 300):
+        page.draw_line((x, 230), (x, 294))
+    for i, row in enumerate(("Site Depth Count", "A 1.5 20", "B 2.5 30", "C 3.5 41")):
+        for j, cell in enumerate(row.split()):
+            caption(page, 78 + 76 * j, 242 + 16 * i, cell)
+    panel(page, 72, 330, "b")
+    caption(page, 72, 470, "Figure 1: Counts.")
+
+    def check(data):
+        table, = [x["bbox"] for x in data["blocks"] if x["type"] == "table"]
+        return all(x["bbox"][3] <= table[1] or x["bbox"][1] >= table[3]
+                   for x in data["blocks"] if x["type"] == "figure")
+    return check
+
+
+def headings_after_a_full_line(b):
+    page = b.new_page()
+    y = 90
+    for head, font in (("2.1 Study Area", "tiro"), ("2.2 Field Season", "tiit"), ("Results", "tiro")):
+        y = typeset(page, y, FULL, 24, full=True)
+        page.insert_text((72, y), head, fontsize=12, fontname=font)
+        y = typeset(page, y + 24, SENTENCES[1], 24)
+    y = typeset(page, y, FULL, 24, full=True)
+    page.insert_text((72, y), "Data.", fontsize=12, fontname="hebo")
+    typeset(page, y, "We gathered counts from every reach in all of the seasons of the study.", 24, x=105, width=435)
+    return lambda data: {"2.1 Study Area", "2.2 Field Season", "Results", "Data"} <= set(texts(data, "heading"))
+
+
+def theorem_after_a_full_line(b):
+    page = b.new_page()
+    y = typeset(page, 90, FULL, 24, full=True)
+    typeset(page, y, "Theorem 1. The mean count exists on the whole river and it is unique.", 24)
+    return lambda data: any(p.startswith("Theorem 1.") for p in texts(data, "paragraph"))
+
+
+def hanging_list(b):
+    page = b.new_page()
+    y = typeset(page, 90, "The steps of the survey are these:", 24)
+    items = [f"{i}. {SENTENCES[i]} {SENTENCES[i + 1]}" for i in (1, 2, 3)]
+    for item in items:
+        y = typeset(page, y, item, 24, x=90, width=450, hang=14)
+    typeset(page, y, prose(3), 24)
+    return lambda data: texts(data, "list") == [" ".join(items)] and prose(3) in texts(data, "paragraph")
+
+
+def hanging_references(b):
+    page = b.new_page()
+    page.insert_text((72, 90), "References", fontsize=14, fontname="hebo")
+    doi = " https://doi.org/10.1000/"
+    refs = [f"Author, A. (2019). {SENTENCES[0]} Journal of Rivers, 12, 1-20.{doi}abcdefgh",
+            f"Builder, B. (2020). {SENTENCES[1]} Riverine Methods, 3, 44-61.{doi}qrstuvw",
+            f"Carver, C. (2021). {SENTENCES[2]} Annals of Cold Water, 9, 2-9.{doi}zzzyyy",
+            "Diver, D. (2022). Turbidity and detection. River Notes, 1, 1-3."]
+    y = 122
+    for ref in refs:
+        y = typeset(page, y, ref, 24, hang=36)
+    return lambda data: [r[:6] for r in texts(data, "reference")] == [r[:6] for r in refs]
+
+
+def legends_without_full_stops(b):
+    page = b.new_page()
+    legends = ["Table 1. Mussel counts by site", "Table 2. Mussel counts by depth",
+               "Figure 1. Map of the river reach", "Figure 2. Map of the lake shores"]
+    for i, legend in enumerate(legends):
+        page.insert_text((72, 90 + 24 * i), legend, fontsize=12, fontname="tiro")
+    return lambda data: texts(data, "caption") == legends
+
+
+def equation_with_few_symbols(b):
+    page = b.new_page()
+    y = typeset(page, 90, prose(2) + " The count is then written as", 24, indent=18)
+    page.insert_text((250, y), "a = b + c x = d", fontsize=12, fontname="tiro")
+    page.insert_text((520, y), "(4)", fontsize=12, fontname="tiro")
+    typeset(page, y + 24, "where the constant is measured along the bed of the river in every plot.", 24)
+    return lambda data: any(e.endswith("(4)") for e in texts(data, "equation"))
+
+
+def decimal_at_a_page_end(b):
+    page = b.new_page()
+    y = typeset(page, 90, prose(4), 18, indent=18)
+    typeset(page, y, "Over three seasons the pooled detector on the long reaches had a score of 0.95", 18, full=True)
+    typeset(b.new_page(), 90, "BLEU points and three other scores were recorded. " + prose(3), 18)
+    return lambda data: any("score of 0.95 BLEU points" in p for p in texts(data, "paragraph"))
+
+
+def notes_under_tables_on_two_pages(b):
+    note = ("Estimates of the pooled count for every reach and season of the survey, with the depth of each plot "
+            "and the number of passes that the divers made over it. Significance: * p<0.05")
+    typeset(b.new_page(), 90, note, 12, size=10)
+    typeset(b.new_page(), 90, note, 12, size=10)
+    return lambda data: texts(data, "paragraph").count(note) == 2
+
+
+@pytest.mark.parametrize("case", [
+    notes_under_tables_on_two_pages, tiny_hidden_text, panels_of_two_columns, panels_of_two_figures, heading_between_panels, table_between_panels,
+    headings_after_a_full_line, theorem_after_a_full_line, hanging_list, hanging_references,
+    legends_without_full_stops, equation_with_few_symbols, decimal_at_a_page_end], ids=lambda f: f.__name__)
+def test_spaced_out_pages_and_panels_keep_things_apart(tmp_path, case):
+    b = Builder()
+    typeset(b.new_page(), 90, "A page of ordinary double-spaced prose. " + prose(12), 24, indent=18)
+    check = case(b)
+    assert check(parse_pdf(b.save(tmp_path / "case.pdf"), tmp_path / "pkg", "case"))
