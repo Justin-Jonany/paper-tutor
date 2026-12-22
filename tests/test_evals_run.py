@@ -251,6 +251,22 @@ def test_a_full_run_needs_a_completed_pilot(tutor_server, engine, tmp_path, caps
     assert len({r["id"] for r in records(out) if r["model_label"] == "m1"}) == 3
 
 
+def test_a_pilot_of_one_set_does_not_unlock_the_other(tutor_server, engine, tmp_path, monkeypatch):
+    engine.script(*[responder()] * 40)
+    out = tmp_path / "r"
+    assert runner(tutor_server, out, "--pilot", "2", "--only", ",".join(QS)) == 0
+    pf = run.pilot_path(out, "m1", "A")
+    assert json.loads(pf.read_text())["set"] == "short"
+    monkeypatch.setattr(common, "LONG_PAPERS", (PAPER,))   # the same goldens, now of a long paper
+    assert runner(tutor_server, out, "--only", ",".join(QS)) == 2
+    old = json.loads(pf.read_text())
+    del old["set"]
+    pf.write_text(json.dumps(old))                         # a pilot from before sets counts as short
+    assert runner(tutor_server, out, "--only", ",".join(QS)) == 2
+    monkeypatch.setattr(common, "LONG_PAPERS", ())
+    assert runner(tutor_server, out, "--only", ",".join(QS)) == 0
+
+
 def test_a_failed_pilot_does_not_unlock_the_full_run(tutor_server, engine, tmp_path):
     engine.script(Turn(status=500), *[responder()] * 5)
     out = tmp_path / "r"

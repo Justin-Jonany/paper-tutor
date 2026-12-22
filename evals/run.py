@@ -399,6 +399,8 @@ def main(argv=None):
     if not items:
         print("no items selected", file=sys.stderr)
         return 2
+    # from the items, not --set: long goldens can also be named with --goldens
+    which = "long" if any(common.strip_version(i["paper"]) in common.LONG_PAPERS for i in items) else "short"
 
     out_dir = out_dir_for(a.out, a.split)
     if a.split == "heldout":
@@ -433,7 +435,8 @@ def main(argv=None):
             try:
                 p = json.loads(pf.read_text())
                 ok_pilot = (p.get("model_label") == a.model_label and p.get("condition") == a.condition
-                            and p.get("ok") == p.get("n") and p.get("n", 0) >= 1)
+                            and p.get("ok") == p.get("n") and p.get("n", 0) >= 1
+                            and p.get("set", "short") == which)   # pilots from before the long set were short
             except ValueError:
                 pass
         if not ok_pilot and not a.no_pilot and todo:
@@ -512,7 +515,7 @@ def main(argv=None):
         complete = bool(todo) and len(walls) == len(todo)
         if complete:
             pilot_path(out_dir, a.model_label, a.condition).write_text(json.dumps(
-                {"model_label": a.model_label, "condition": a.condition, "n": len(todo), "ok": len(walls),
+                {"model_label": a.model_label, "condition": a.condition, "set": which, "n": len(todo), "ok": len(walls),
                  "seconds_per_call": sum(walls) / len(walls), "total_calls": total_calls, "finished": now()}))
         else:
             print("pilot not completed: a full run stays blocked until a pilot finishes without errors")

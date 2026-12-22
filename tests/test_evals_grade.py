@@ -36,11 +36,29 @@ def test_the_synthetic_goldens_pass_the_validator():
 
 
 @pytest.mark.parametrize("category", ["figure", "explain"])
-def test_code_confirms_but_never_fails_an_answer_read_from_a_picture_or_explained(category):
+def test_code_never_grades_an_answer_read_from_a_picture_or_explained(category):
     g = gold(["about 27%"], category=category)
-    assert outcome(g, "It is 27%.") == "correct"
+    assert outcome(g, "It is 27%.") == "needs_judge"
+    assert outcome(g, "Model X reaches 27%, while model Y (the one you ask about) is at 41%.") == "needs_judge"
     assert outcome(g, "Roughly a quarter, 26%.") == "needs_judge"
+    assert outcome(gold(["needs no labels"], category=category),
+                   "People say it needs no labels, but that is false: labels are essential.") == "needs_judge"
     assert outcome(gold(["about 27%"]), "Roughly a quarter, 26%.") == "wrong"
+
+
+@pytest.mark.parametrize("category", ["figure", "explain", "single_fact", "multi", "followup"])
+def test_the_judge_is_told_the_mistakes_only_where_code_cannot_grade(category):
+    item = {"kind": "question", "turns": ["Q?"],
+            "gold": {"answer_key": "K.", "required": ["a"], "forbidden": ["says b"], "category": category}}
+    blind = grade.blind_item(item, "A.")
+    prompt = grade.CommandJudge("true").prompt(blind)
+    if category in ("figure", "explain"):
+        assert "- a\n\nMISTAKES (an answer that states one of these as true is not correct):\n- says b\n\nANSWER" in prompt
+    else:
+        # byte for byte what the judge got before, so earlier judged runs stay comparable
+        assert set(blind) == {"question", "answer_key", "required", "answer"}
+        assert "MISTAKES" not in prompt and "says b" not in prompt
+        assert "- a\n\nANSWER TO GRADE:\n<<<\nA.\n>>>" in prompt
 
 
 # ---- numbers ----------------------------------------------------------------

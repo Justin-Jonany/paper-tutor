@@ -158,6 +158,10 @@ def main(argv=None):
     if a.only:
         want = set(a.only.split(","))
         items = [i for i in items if i["id"] in want]
+    figures = sum(i["category"] == "figure" for i in items)
+    if figures:   # the picture is never sent here, so these would only measure that
+        items = [i for i in items if i["category"] != "figure"]
+        print(f"left out {figures} figure question(s): this arm sends text only")
     if not items:
         print("no items selected", file=sys.stderr)
         return 2

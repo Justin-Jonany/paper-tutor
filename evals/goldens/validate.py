@@ -611,6 +611,16 @@ def check_multi(r, where, required, locs):
     if not all(got) or {m.group(1) for m in got} != want:
         r.err(where, "multi: every required entry starts 'Part X: ' and each part has one (part 1 = A, 2 = B, ...); "
                      "parts need %s" % sorted(want))
+        return
+    nums = {}  # part letter -> numbers in its quotes and equivalents
+    for l in locs:
+        if l["part"] in range(1, 27):
+            nums.setdefault(chr(ord("A") + l["part"] - 1), set()).update(extract_numbers(l["quote"]))
+    for fact, m in zip(required, got):
+        own = m.group(1)
+        others = set().union(*(v for k, v in nums.items() if k != own))
+        for n in sorted((extract_numbers(fact[m.end():]) - nums.get(own, set())) & others):
+            r.err(where, "multi: number %s of a Part %s point is quoted only for another part" % (n, own))
 
 
 def validate(paper_d, g):
@@ -749,13 +759,18 @@ def check_followup(r, where, t2, paper):
     return locs, required
 
 
+# A caption label at the start of the quote (after panel letters, if any). Anchored, so that prose
+# which only mentions a figure is not taken for its caption.
+_CAPTION = re.compile(r"(?:\([a-z]\)\s*)*fig(?:ure|\.)?\s*(?:[A-Z]\.?)?\d+(?:\.\d+)*\s*[:.|]", re.I)
+
+
 def check_category_rules(r, where, cat, locs, paper):
     if not locs:
         return
     prim = [l for l in locs if l["role"] == "primary"]
     if cat == "figure":
         for l in prim:
-            if not re.search(r"Fig(?:ure|\.)\s*\d", l["quote"]):
+            if not _CAPTION.match(l["quote"]):
                 r.err(where, "figure primary must quote the figure's caption ('Figure N ...')")
     if cat == "table_lookup":
         if prim and prim[0]["table"] is None:

@@ -149,7 +149,9 @@ def outcome_table(rows, group):
         rs = groups[name]
         n = len(rs)
         out.append([name, n] + [pct(sum(r["outcome"] == o for r in rs), n) for o in OUTCOMES]
-                   + [sum(bool(r["correct_refusal"]) for r in rs), sum(bool(r["false_refusal"]) for r in rs)])
+                   + [sum(bool(r["correct_refusal"]) for r in rs),
+                      # a model that was not given the picture rightly says it cannot see it
+                      sum(bool(r["false_refusal"]) and r["category"] != "figure" for r in rs)])
     return out
 
 
@@ -165,7 +167,11 @@ def cell_section(model, cond, c):
         return "\n".join(L + [""])
     if any(r["split"] == "heldout" for r in rows):
         L += ["", "Held-out results: shown per paper id and per category only."]
-    L += ["", "### Outcomes", "", md_table([""] + OUT_HEAD, outcome_table(rows, lambda r: "all")), "",
+    totals = outcome_table(rows, lambda r: "all")
+    other = [r for r in rows if r["category"] != "figure"]
+    if len(other) < len(rows):
+        totals += outcome_table(other, lambda r: "all but figure")
+    L += ["", "### Outcomes", "", md_table([""] + OUT_HEAD, totals), "",
           "### By question category", "", md_table(["category"] + OUT_HEAD, outcome_table(rows, lambda r: r["category"])), "",
           "### By paper", "", md_table(["paper"] + OUT_HEAD, outcome_table(rows, lambda r: r["paper"])), ""]
     L += agreement_section(rows)

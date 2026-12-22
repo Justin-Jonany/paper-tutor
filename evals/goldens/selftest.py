@@ -521,6 +521,15 @@ def run_long_tests():
     bad("multi point without its part", lambda g: cat_q(g, "multi")["required"].__setitem__(1, "%s points" % val(8)),
         "multi: every required entry")
     bad("multi part without a point", lambda g: cat_q(g, "multi")["required"].pop(), "multi: every required entry")
+    bad("multi with its parts swapped",
+        lambda g: cat_q(g, "multi").update(required=["Part A: %s points" % val(8), "Part B: %s points" % val(22)]),
+        "quoted only for another part")
+    for caption in ("Figure 3: Loss.", "Fig. 3. Loss.", "Fig 2: Loss.", "FIGURE 2: LOSS.", "Figure A.1: Loss.",
+                    "Figure S3: Loss.", "Figure 3 | Loss.", "(a) (b) Figure 3: Loss."):
+        check("long: caption accepted %r" % caption, bool(V._CAPTION.match(caption)))
+    for prose in ("As Figure 3 shows, the loss falls quickly.", "Figure 3 shows the loss.",
+                  "The loss is in Figure 3."):
+        check("long: not a caption %r" % prose, not V._CAPTION.match(prose))
     bad("cross_section in one section",
         lambda g: cat_q(g, "cross_section")["gold_locations"].__setitem__(
             1, loc(paper, 3, "Implementation notes follow.", "part", part=2)), "different top-level sections")
