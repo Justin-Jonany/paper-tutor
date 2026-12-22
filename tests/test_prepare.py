@@ -62,6 +62,14 @@ def test_a_number_must_be_in_the_cited_blocks_for_notes_and_answers_and_in_the_p
     assert dropped == {"notes": 2, "questions": 3, "sections": 2, "summary": 1, "terms": 1}
 
 
+def test_an_id_written_in_its_brackets_is_that_block():
+    out, dropped = check(blocks_of("The first measurement took a long while."),
+                         notes=[{"block": "[b1]", "quote": "first measurement took", "text": "It took long."}],
+                         questions=[{"q": "How long?", "a": "A while.", "blocks": ["[b1]"]}], sections=[{"sid": "[s1]", "text": "One part."}])
+    assert out["notes"][0]["block"] == "b1" and out["questions"][0]["blocks"] == ["b1"] and out["sections"][0]["sid"] == "s1"
+    assert dropped == {}
+
+
 def test_lines_that_are_not_objects_or_lack_fields_are_dropped_and_counted():
     out, dropped = check(blocks_of("Some words in a block here."), notes=["b1", {"block": ["b1"]}], figures=[{"block": "b1", "text": "x"}])
     assert out["notes"] == [] and out["figures"] == [] and dropped == {"notes": 2, "figures": 1}

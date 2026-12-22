@@ -181,6 +181,18 @@ def sentences(text):
     return out
 
 
+def bare(v):
+    """An id as a writer gave it: "[b22]", the way the text marks a block, means b22 (the local model writes it so)."""
+    if isinstance(v, str):
+        m = re.fullmatch(r"\s*\[?\s*(\w+)\s*\]?\s*", v)
+        return m.group(1) if m else v
+    return [bare(x) for x in v] if isinstance(v, list) else v
+
+
+def _bare_ids(item):
+    return {k: bare(v) if k in ("block", "blocks", "sid") else v for k, v in item.items()} if isinstance(item, dict) else item
+
+
 def _str(v, limit):
     return " ".join(v.split())[:limit] if isinstance(v, str) else ""
 
@@ -256,6 +268,7 @@ class Checker:
 
     def check(self, raw):
         """The parts of a pack from the writers' raw lists."""
+        raw = {k: v if k == "summary" or not isinstance(v, list) else [_bare_ids(x) for x in v] for k, v in raw.items()}
         sections, figures = [], []
         by_sid = {}
         for s in raw.get("sections") or []:
@@ -1001,11 +1014,11 @@ class Preparer:
                 raw["figures"].append({"block": what["id"], "text": answer["text"]})
             else:
                 asked = {j["block"] for j in what[0]}
-                for t in answer["tables"]:
+                for t in map(_bare_ids, answer["tables"]):
                     if isinstance(t, dict) and t.get("block") in asked and isinstance(t.get("markdown"), str):
                         readings[t["block"]] = t["markdown"][:100_000]
                 eq_ids = {b["id"] for b in what[1]}
-                equations += [{"block": q["block"], "latex": q["latex"][:4000]} for q in answer["equations"]
+                equations += [{"block": q["block"], "latex": q["latex"][:4000]} for q in map(_bare_ids, answer["equations"])
                               if isinstance(q, dict) and q.get("block") in eq_ids and isinstance(q.get("latex"), str)]
         if job["writer"] == "local" and not any(u.get("answer") for n, u in done.items() if n.startswith("sec-")):
             job.pop("plan", None)
