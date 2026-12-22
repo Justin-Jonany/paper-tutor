@@ -856,3 +856,12 @@ def test_nothing_typed_onto_the_pdf_reaches_claude(tmp_path, monkeypatch):
     assert seen and "sorted into sets" in seen[0][1]
     for pdf, text in seen:
         assert "CANARY" not in pdf and "CANARY" not in text
+
+
+def test_a_pack_with_no_corrected_table_is_still_announced(tmp_path, monkeypatch):
+    # the lean prompt is made from the pack, so the model has to read it again even when no table changed
+    fake_claude(monkeypatch)
+    applied = []
+    p = in_process(tmp_path, blocks_of("Some words here to read."), applied=applied.append)
+    p.request(PID, "claude")
+    assert drive(p)["state"] == "ready" and applied == [PID]
