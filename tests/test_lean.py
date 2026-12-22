@@ -231,3 +231,12 @@ def test_the_warm_up_reads_the_lean_prompt_and_the_first_question_finds_it(api, 
 def test_auto_is_the_default():
     import tutor
     assert tutor.CFG["context"] == "auto"
+
+
+def test_an_id_and_a_title_that_look_alike():
+    paper = {"sections": [{"title": "Preamble", "text": "p", "sid": None}, {"title": "1 Start", "text": "a", "sid": "s2"},
+                          {"title": "S2 Extra results", "text": "b", "sid": "s3"}]}
+    assert lean.section_named(paper, {}, "") == (None, None)   # not the preamble, which has no id
+    assert lean.section_named(paper, {}, "S2") == (None, None)   # left to the title
+    assert lean.section_named(paper, {}, "[s2]") == ("1 Start", None)
+    assert lean.section_named(paper, {}, "s3") == ("S2 Extra results", None)

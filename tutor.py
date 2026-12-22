@@ -925,6 +925,11 @@ def match_sections(paper, q):
     exact = [s for s in secs if s["title"].lower() == q]
     if exact:
         return exact
+    letter = re.fullmatch(r"(?:appendix\s+)?([a-z])\.?", q)
+    if letter:   # an appendix's label, or nothing: as a piece of text one letter is in almost every title
+        rx = re.compile(r"(appendix\s+)?" + letter.group(1) + r"(?![\w'])")
+        return [s for s in secs if (m := rx.match(s["title"].lower())) and
+                (s["appendix"] or m.group(1) or s["title"][m.end():m.end() + 1] == ".")]
     num = [s for s in secs if re.match(re.escape(q) + r"(?![\w.]*\d)\b", s["title"].lower()) and
            re.match(r"^[\dA-Z][\w.]*\s", s["title"], re.I)]
     if num and re.fullmatch(r"[\w.]+", q) and re.search(r"\d", q):
@@ -984,7 +989,8 @@ def tool_read_section(args, default_pid):
             f"- {s['title']}{' (appendix)' if s['appendix'] else ''}" for s in paper["sections"])
     found = match_sections(paper, q)
     if not found:
-        return f"No section matching {q!r} in {pid}. Call read_section with an empty section to list titles."
+        titles = "\n".join(f"- {s['title']}{' (appendix)' if s['appendix'] else ''}" for s in paper["sections"])
+        return f"No section matching {q!r} in {pid}. The sections are:\n{titles}"
     s = found[0]
     head = f"[{pid} | {s['title']}{' | appendix' if s['appendix'] else ''}]"
     text = paginate(head, s["text"].split("\n"), "", to_int(args.get("part")),

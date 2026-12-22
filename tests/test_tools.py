@@ -63,8 +63,6 @@ def test_read_section_errors_are_text(app):
     assert "unknown paper" in app.tool_read_section({"section": "3", "paper": "9999.99999"}, PAPER_ID)
 
 
-@pytest.mark.xfail(strict=True, reason="An appendix letter alone ('B') is not a number the matcher knows, so it falls "
-                   "back to a substring match and returns the Abstract.")
 def test_read_section_resolves_a_bare_appendix_letter(app):
     assert app.tool_read_section({"section": "B"}, PAPER_ID).splitlines()[0].startswith(
         "[2608.26762 | Appendix B Extra results")
@@ -447,3 +445,24 @@ def test_cap_hit_only_when_a_call_was_refused(app, engine):
     four = calls(*[("search", {"query": f"mussel {i}"}) for i in range(4)])
     engine.script(four, say("done"))
     assert ev(run_turn(app, ask("search exactly the limit")), "done")[0]["cap_hit"] is False
+
+
+@pytest.fixture
+def lettered(app, monkeypatch):
+    paper = {"id": PAPER_ID, "title": "T", "sections": [
+        {"title": t, "text": f"text of {t}", "appendix": a, "sid": sid} for t, a, sid in
+        [("Preamble", False, None), ("1 Frost on the fields", False, "s1"), ("A Study of Kilns", False, "s2"),
+         ("A Extra proofs", True, "s3"), ("A.1 One more proof", True, "s4"), ("S2 Extra results", True, "s5")]]}
+    monkeypatch.setattr(app, "load_paper", lambda pid: paper)
+    monkeypatch.setattr(app, "resolve_paper", lambda asked, default: default)
+    return paper
+
+
+@pytest.mark.parametrize("asked", ["A", "a.", "Appendix A"])
+def test_a_bare_appendix_letter_is_that_appendix(app, lettered, asked):
+    assert app.tool_read_section({"section": asked}, PAPER_ID).startswith(f"[{PAPER_ID} | A Extra proofs | appendix]")
+
+
+def test_a_letter_that_no_appendix_has_gives_the_list_not_the_first_title_containing_it(app, lettered):
+    out = app.tool_read_section({"section": "F"}, PAPER_ID)
+    assert out.startswith("No section matching 'F'") and "- 1 Frost on the fields" in out and "text of" not in out

@@ -213,6 +213,11 @@ def section_named(paper, data, query):
     """(title, None) for a section id of the outline, (None, text) when that section has nothing of its own to read,
     and (None, None) when `query` is not an id."""
     sid = query.strip().strip("[]").lower()
+    # "S2" without brackets may be a title's own label ("S2 Extra results"): the title then wins over the id
+    label = not query.strip().startswith("[") and any(
+        re.match(re.escape(sid) + r"(?![\w.])", s["title"].lower()) for s in paper["sections"])
+    if not sid or label:
+        return None, None
     sec = next((s for s in paper["sections"] if str(s.get("sid") or "").lower() == sid), None)
     if sec is None:
         return None, None
