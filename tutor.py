@@ -1630,8 +1630,10 @@ def chat_turn(payload, emit, attachments=None, pictures=None):
     if pc and use.key:
         pc.after(use, first_cache_n, finish is not None, images=any(isinstance(m["content"], list) for m in messages))
     bad = unverified_numbers(answer, sources)
-    # What the reader typed and selected: a number of theirs repeated back needs no support in the paper.
-    quoted = [t for (t, _), m in zip(shown, msgs) if m["role"] == "user"]
+    # The reader's own words and selections, without the wrapper the model is shown them in (its page and block
+    # numbers are not theirs).
+    quoted = [m["content"] for m, _ in pairs if m["role"] == "user"]
+    quoted += [a["text"] for _, atts in pairs for a in atts if isinstance(a.get("text"), str)]
     emit({"type": "done", "finish": finish, "paper_cache": use.info, "unverified": bad,
           "citations": check_citations(key, answer, quoted),
           "prompt_tokens": usage.get("prompt_tokens"), "completion_tokens": usage.get("completion_tokens"),

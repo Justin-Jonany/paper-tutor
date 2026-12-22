@@ -135,16 +135,20 @@ def carry_tags(parts):
 
 # ---- parsing --------------------------------------------------------------------
 _QUOTE = r'(?:"(?P<q1>(?:[^"\n]|"(?!\s*\]))*)"|“(?P<q2>[^”\n]*(?:”(?!\s*\])[^”\n]*)*)”)'
+# Ids in one bracket may be joined by a comma, "and" or "&", and each may name its page: `[b12, p. 7]`, `[b12 and b3]`.
+_PAGE_WORDS = r"(?:\s*[,;]?\s*(?:pp?\.|pg\.|pages?\b)\s*\d+(?:\s*[-–]\s*\d+)?)?"
+_JOIN = r"\s*(?:[,;]\s*(?:and\b|&)?|&|and\b)\s*"
+_IDS = r"b\d+" + _PAGE_WORDS + "(?:" + _JOIN + r"b\d+" + _PAGE_WORDS + ")*"
 # Code and math are matched first, left to right, so nothing inside them is taken for a citation; a citation's quote is
 # consumed with it, so a `$` or a backtick inside a quote starts nothing.
 _SCAN = re.compile(
     r"(?P<skip>```[\s\S]*?(?:```|\Z)|~~~[\s\S]*?(?:~~~|\Z)|`[^`\n]*`|\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|\\\([\s\S]+?\\\)"
     r"|(?<![\\$\w])\$(?!\s)[^$\n]+?(?<!\s)\$(?![\d$]))"
-    r"|(?P<cite>\[(?P<ids>b\d+(?:\s*[,;]\s*b\d+)*)(?![\w])(?:\s*[:,]?\s*" + _QUOTE + r"\s*\]|(?P<rest>[^\[\]\n]*)\]))")
+    r"|(?P<cite>\[(?P<ids>" + _IDS + r")(?![\w])(?:\s*[:,]?\s*" + _QUOTE + r"\s*\]|(?P<rest>[^\[\]\n]*)\]))")
 
 
-_PIECES = re.compile(r'(?<=["”])\s*[,;]\s*(?=b\d+\b)')   # [b1 "…", b2 "…"]: two quotes in one bracket
-_PIECE = re.compile(r"\s*(?P<ids>b\d+(?:\s*[,;]\s*b\d+)*)(?!\w)(?:\s*[:,]?\s*" + _QUOTE + r"\s*|(?P<rest>[\s\S]*))\Z")
+_PIECES = re.compile(r'(?<=["”])(?:\s*[,;&]\s*|\s+and\s+)(?=b\d+\b)')   # [b1 "…", b2 "…"]: two quotes in one bracket
+_PIECE = re.compile(r"\s*(?P<ids>" + _IDS + r")(?!\w)(?:\s*[:,]?\s*" + _QUOTE + r"\s*|(?P<rest>[\s\S]*))\Z")
 _QUOTE_MARKS = " \t:,;\"'“”‘’"
 
 
@@ -233,6 +237,7 @@ def quote_in(quote, text):
     """Whether `quote` is in `text`. An ellipsis stands for left-out words. In a table (lines that start "- "), a quote
     of cells that are not next to each other also counts when every one of its words is in one line; a quote of
     `key = value` must give whole cells of one row, or a value would pass under another column's name."""
+    quote = re.sub(r"^\s*-\s+", "", quote)   # a row copied with its dash
     parts = [re.sub(r"^(?:[ ,;:]|\.(?!\d))+|[ .,;:]+$", "", p) for p in re.split(r"\.{3}|\u2026", fold(quote))]
     parts = [p for p in parts if p]
     if not parts:
@@ -250,7 +255,8 @@ def quote_in(quote, text):
     if not rows:
         return False
     if cellwise:
-        pieces = [c.strip(" .,:") for p in parts for c in p.split(";")]
+        # Cells are joined with ";" in the block; a comma before the next `key =` is read the same way.
+        pieces = [c.strip(" .,:") for p in parts for c in re.split(r";|,(?=[^,;=]*=)", p)]
         for row in rows:
             cells, words = _cells(row), set(_words(fold(row)))
             if all(c in cells if "=" in c else set(_words(c)) <= words for c in pieces if c):
@@ -315,6 +321,8 @@ _REFERENCE = re.compile(
     r"|(?:table|tab\.|figure|fig\.?|section|sec\.?|§|eq\.?|equation|appendix|step|algorithm|line|page|p\.)" + _NUMBERED +
     r"(?:\s*[-–]\s*\d+(?:\.\d+)*[a-z]?(?![\w%.]))?)", re.I)
 _GENERAL = re.compile(r"^\W*general knowledge\b", re.I)
+# A blank line between a Markdown table and the citation under it does not part them.
+_TABLE_CITE = re.compile(r"(?m)^([ \t]*\|.*)\n(?:[ \t]*\n)+(?=[ \t]*(?:\x00\d+\x00[ \t.,;]*)+$)")
 _DISPLAY = re.compile(r"```[\s\S]*?(?:```|\Z)|~~~[\s\S]*?(?:~~~|\Z)|\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]")   # code and set formulas
 _MATH = re.compile(r"```[\s\S]*?(?:```|\Z)|`[^`\n]*`|\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|\\\([\s\S]+?\\\)"
                    r"|(?<![\\$\w])\$(?!\s)[^$\n]+?(?<!\s)\$(?![\d$])")
@@ -418,8 +426,12 @@ def _computed(m, inputs):
 
 
 # ---- the check ------------------------------------------------------------------
+_FOOTNOTE = re.compile(r"(?<=[^\W\d_]{3})\d{1,2}(?!\w)")   # "baseline1": a footnote's digit glued to a word
+
+
 def _holds(block, quote):
-    return quote_in(quote, block["text"]) or bool(block.get("raw")) and quote_in(quote, block["raw"])
+    texts = [block["text"]] + ([block["raw"]] if block.get("raw") else [])
+    return any(quote_in(quote, t) or quote_in(quote, _FOOTNOTE.sub("", t)) for t in texts)
 
 
 def _body(block):
@@ -430,8 +442,10 @@ def _body(block):
 
 
 def check(answer, blocks, quotes=()):
-    """`blocks` maps every id of the paper to {text, page, type, raw?}; `quotes` are the texts the reader sent. Returns
-    {items: [{id, quote, status, page, numbers?, computed?}], uncited: [{numbers, text}]}: one item per citation in
+    """`blocks` maps every id of the paper to {text, page, type, raw?}; `quotes` are the texts the reader wrote and
+    selected. A number only they have never makes a citation ok; in a sentence without one it is listed apart, as
+    `asked`: "in_paper" or "not_in_paper". Returns
+    {items: [{id, quote, status, page, numbers?, computed?}], uncited: [{numbers, text, asked?}]}: one item per citation in
     the order of the answer, status ok | unknown | quote_not_found | number_not_found (`computed`: a number of its
     sentence is worked out from the block's numbers, not printed there), and one `uncited` entry per sentence that
     states a number and cites nothing."""
@@ -463,8 +477,10 @@ def check(answer, blocks, quotes=()):
     marked.append(answer[last:])
     pos_q, neg_q = amount_keys(strip_ids("\n".join(quotes)))
     paper = strip_ids("\n".join(str(b.get("text") or "") for b in blocks.values()))
+    pos_p, neg_p = amount_keys(paper)
     uncited = []
-    for para in re.split(r"\n[ \t]*\n", _DISPLAY.sub(" ", "".join(marked))):
+    marked = _TABLE_CITE.sub(r"\1\n", "".join(marked))
+    for para in re.split(r"\n[ \t]*\n", _DISPLAY.sub(" ", marked)):
         general = bool(_GENERAL.match(para))   # background the answer says is not from the paper cites nothing
         for text, ids in _sentences(para):
             if not ids and (general or _GENERAL.match(text)):
@@ -474,17 +490,24 @@ def check(answer, blocks, quotes=()):
                 continue
             body = strip_ids("\n".join(_body(blocks[items[i]["id"]]) for i in ids if items[i]["id"] in blocks))
             p, n = amount_keys(body)
-            pos, neg = p | pos_q, n | neg_q
-            ok = [m for m in nums if amount_supported(m, pos, neg)]
+            ok = [m for m in nums if amount_supported(m, p, n)]
             printed = [v for v in map(_value, NUM_RX.finditer(body)) if v is not None]
             ok += [m for m in nums if m not in ok and _rounded(m, printed)]
             inputs = [v for v in map(_value, ok) if v is not None]
             made = [m for m in nums if m not in ok and ids and _computed(m, inputs)]
-            missing = list(dict.fromkeys(m.group(0) for m in nums
-                                         if m not in ok and m not in made and not _in_name(m, paper)))
+            lacking = [m for m in nums if m not in ok and m not in made and not _in_name(m, paper)]
+            missing = list(dict.fromkeys(m.group(0) for m in lacking))
             if missing and not ids:
                 if not refuses(text):   # "the paper does not give the cost for all 540": there is nothing to cite
-                    uncited.append({"numbers": missing, "text": _MATH.sub(" ", text)})
+                    kinds = {}
+                    for m in lacking:
+                        asked = None
+                        if amount_supported(m, pos_q, neg_q):
+                            asked = "in_paper" if amount_supported(m, pos_p, neg_p) else "not_in_paper"
+                        kinds.setdefault(asked, {})[m.group(0)] = None
+                    plain = _MATH.sub(" ", text)
+                    uncited += [{"numbers": list(found_), "text": plain, **({"asked": k} if k else {})}
+                                for k, found_ in kinds.items()]
                 continue
             for i in ids:
                 if made and items[i]["status"] != "unknown":
@@ -507,7 +530,12 @@ def refuses(answer):
     return bool(REFUSAL.search(answer))
 
 
+_YES_NO = re.compile(r"\W*(?:yes|no|not quite|correct|incorrect)\W*", re.I)
+
+
 def opens_with_refusal(answer):
-    """Whether an answer cites nothing and its first sentence says the paper does not have it."""
-    first = _SPLIT.split(answer.strip().split("\n")[0])[0]
+    """Whether an answer cites nothing and its first sentence, a bare yes or no aside, says the paper does not have
+    it."""
+    sentences = (s for line in answer.split("\n") for s in _SPLIT.split(line.strip()))
+    first = next((s for s in sentences if s and not _YES_NO.fullmatch(s)), "")
     return not parse(answer) and refuses(first)

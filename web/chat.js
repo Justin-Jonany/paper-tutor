@@ -266,10 +266,11 @@ function paintBot(m) {
       if (w.items?.length) r.bubble.append(h("div", { class: "cut", text: `Underlined numbers were not found in the notes or paper: ${w.items.join(", ")}` }));
     } else if (w.kind === "truncated") r.bubble.append(h("div", { class: "cut", text: "Answer cut: the reply hit the length limit." }));
   }
-  if (meta.citations?.uncited.length) {
-    const nums = [...new Set(meta.citations.uncited.flatMap((u) => u.numbers))];
-    r.bubble.append(h("div", { class: "cut", text: `Underlined numbers have no citation: ${nums.join(", ")}` }));
-  }
+  const uncited = meta.citations?.uncited || [];
+  const numbers = (list) => [...new Set(list.flatMap((u) => u.numbers))].join(", ");
+  const own = uncited.filter((u) => !u.asked), theirs = uncited.filter((u) => u.asked === "not_in_paper");
+  if (own.length) r.bubble.append(h("div", { class: "cut", text: `Underlined numbers have no citation: ${numbers(own)}` }));
+  if (theirs.length) r.bubble.append(h("div", { class: "mut", text: `From your question, not found in the paper: ${numbers(theirs)}` }));
   r.bubble.hidden = !m.content && m.status !== "generating" && m.status !== "complete";
   if (!m.content && m.status === "complete") r.bubble.append(h("div", { class: "mut", text: "[no answer]" }));
   drawState(m);

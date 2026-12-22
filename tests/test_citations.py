@@ -85,9 +85,17 @@ def test_a_citation_after_the_full_stop_or_on_its_own_line_belongs_to_the_senten
         assert r["uncited"] == [] and r["items"][0]["status"] == "ok", answer
 
 
-def test_a_number_in_a_quote_the_reader_sent_counts():
-    assert statuses("You wrote 512 [b2].", ["[b9] we use 512 of them"]) == [("b2", "ok")]
-    assert one("You wrote 512.", ["512 of them"])["uncited"] == []
+def test_a_number_only_the_reader_wrote_never_makes_a_citation_ok():
+    assert statuses("Yes, it is 99% [b2].", ["Is it 99%?"]) == [("b2", "number_not_found")]
+    assert statuses("You selected 512 [b2].", ["[b9] we use 512 of them"]) == [("b2", "number_not_found")]
+
+
+def test_an_uncited_number_of_the_readers_is_marked_as_theirs():
+    (u,) = one("For 512 of them it walks.", ["What about 512?"])["uncited"]
+    assert (u["numbers"], u["asked"]) == (["512"], "not_in_paper")
+    a, b = one("The 48 plots and the 512 of you.", ["48 or 512?"])["uncited"]
+    assert [(a["numbers"], a["asked"]), (b["numbers"], b["asked"])] == [(["48"], "in_paper"), (["512"], "not_in_paper")]
+    assert "asked" not in one("It takes 41 days.", ["48?"])["uncited"][0]
 
 
 def test_block_ids_are_never_read_as_numbers():
@@ -209,12 +217,12 @@ def test_no_second_try_without_a_tool_call_left(app, engine):
     assert len(engine.chat_requests()) == 1
 
 
-def test_quotes_are_tagged_and_their_numbers_count(app, engine):
+def test_quotes_are_tagged_and_their_numbers_are_the_readers(app, engine):
     events = []
     engine.script(say("You selected 77 [b2]."))
     app.chat_turn(ask("And this?"), events.append, [[{"type": "quote", "text": "77 [b5] mussels", "page": 1, "block_id": "b2"}]])
     assert "[b2] 77 (b5] mussels" in engine.chat_requests()[0]["body"]["messages"][-1]["content"]
-    assert done(events)["citations"]["items"][0]["status"] == "ok"
+    assert done(events)["citations"]["items"][0]["status"] == "number_not_found"
 
 
 def test_stored_with_the_answer_and_exported_as_pages(tutor_server, engine):
@@ -361,9 +369,12 @@ def test_only_an_uncited_opening_refusal_is_searched_again(answer, yes):
     assert citations.opens_with_refusal(answer) is yes
 
 
-def test_a_number_from_the_readers_question_counts(app, engine):
-    engine.script(say("For 500 plots the error is 2.7% [b20]."))
-    assert done(run_turn(app, ask("What for 500 plots?")))["citations"]["items"][0]["status"] == "ok"
+def test_the_check_gets_the_readers_words_without_the_prompts_wrapper(app, engine):
+    events = []
+    engine.script(say("For 500 plots it walks. There are 41 of them."))
+    app.chat_turn(ask("What for 500 plots?"), events.append, [[{"type": "quote", "text": "mussels", "page": 41, "block_id": "b2"}]])
+    got = {tuple(u["numbers"]): u.get("asked") for u in done(events)["citations"]["uncited"]}
+    assert got[("500",)] == "not_in_paper" and got[("41",)] is None   # 41 is only the wrapper's page number
 
 
 def test_a_cited_answer_with_a_caveat_is_kept(app, engine):
@@ -404,3 +415,47 @@ def test_an_amount_written_out_is_the_same_amount(printed, said):
 def test_a_wrong_amount_is_still_wrong(printed, said):
     r = citations.check(f"It was {said} [b1].", {"b1": block(f"It cost {printed} then.")})
     assert r["items"][0]["status"] == "number_not_found"
+
+
+# ---- the re-check's findings ------------------------------------------------------
+@pytest.mark.parametrize("quote", ["- Method = Quadrat; Error (%) = 2.7", "Method = Quadrat, Error (%) = 2.7",
+                                   "- Method = Walk, Error (%) = 9.5, Days = 1"])
+def test_a_row_copied_verbatim_or_with_commas_is_found(quote):
+    assert statuses(f'x [b1 "{quote}"].') == [("b1", "ok")]
+
+
+def test_commas_do_not_mix_rows():
+    assert statuses('x [b1 "Method = Quadrat, Error (%) = 9.5"].') == [("b1", "quote_not_found")]
+
+
+@pytest.mark.parametrize("cite,ids", [("[b2, p. 7]", ["b2"]), ("[b2 and b1]", ["b2", "b1"]), ("[b2 & b1]", ["b2", "b1"]),
+                                      ("[b2, p. 7, and b1, pages 3-4]", ["b2", "b1"])])
+def test_page_words_and_and_between_ids(cite, ids):
+    got = citations.parse("x " + cite)
+    assert [c["id"] for c in got] == ids and not any(c["malformed"] or c["quote"] for c in got)
+
+
+@pytest.mark.parametrize("cite", ["[b1, Table 1]", "[b1 andes]"])
+def test_other_leftover_text_stays_malformed(cite):
+    assert citations.parse("x " + cite)[0]["malformed"]
+
+
+def test_two_quotes_joined_by_and():
+    assert [c["quote"] for c in citations.parse('[b1 "Walk" and b2 "field days"]')] == ["Walk", "field days"]
+
+
+def test_a_footnote_digit_glued_to_a_word_of_the_block():
+    b = {"b1": block("It beat the baseline1 by far. It is unbiased2.")}
+    for quote, status in [("beat the baseline", "ok"), ("the baseline by far", "ok"), ("biased", "quote_not_found")]:
+        assert citations.check(f'x [b1 "{quote}"].', b)["items"][0]["status"] == status, quote
+
+
+@pytest.mark.parametrize("gap", ["\n", "\n\n", "\n\n\n"])
+def test_the_citation_under_a_table_belongs_to_it(gap):
+    r = one("| Method | Error |\n|---|---|\n| Quadrat | 2.7 |\n| Walk | 9.5 |" + gap + "[b1]")
+    assert r["uncited"] == [] and r["items"][0]["status"] == "ok"
+
+
+@pytest.mark.parametrize("answer", ["No. The paper does not report a variance.", "Yes.\nThe paper does not report it."])
+def test_a_refusal_after_a_bare_yes_or_no(answer):
+    assert citations.opens_with_refusal(answer)

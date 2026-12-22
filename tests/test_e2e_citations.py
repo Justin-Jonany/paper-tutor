@@ -144,3 +144,47 @@ def test_unchecked_computed_reread_and_linked_chips(page, start_tutor, tmp_path,
     bots.nth(4).locator("a button.cite").click()
     expect(page.locator('.page[data-page-number="3"] .cite-mark').first).to_be_visible()
     assert len(page.context.pages) == tabs
+
+
+def test_joined_ids_and_the_readers_numbers(page, start_tutor, tmp_path, watched):
+    make_package(tmp_path / "library", PID, blocks(), title="Glaze log", pages=3, pdf=make_doc_pdf(3))
+    store = chats.ChatStore(tmp_path)
+    chat = store.create_chat(PID, None, None)
+    _, answer = store.begin_turn(chat["id"], None, "Is it 99 or 3?", [], False)
+    store.finish(answer["id"], "complete", "Both [b1 and b2, p. 2]. It is 99 pots and 3 kilns, or 41.", {"citations": {
+        "items": [{"id": "b1", "page": 1, "status": "ok", "quote": None}, {"id": "b2", "page": 2, "status": "ok", "quote": None}],
+        "uncited": [{"numbers": ["41"], "text": "It is 99 pots and 3 kilns, or 41."},
+                    {"numbers": ["99"], "text": "It is 99 pots and 3 kilns, or 41.", "asked": "not_in_paper"},
+                    {"numbers": ["3"], "text": "It is 99 pots and 3 kilns, or 41.", "asked": "in_paper"}]}})
+    store.close()
+    srv = start_tutor(data=tmp_path)
+    page.goto(srv.base)
+    bot = page.locator(".msg.bot")
+    expect(bot.locator("button.cite")).to_have_count(2)
+    expect(bot).not_to_contain_text("and b2")
+    expect(bot.locator("u.unv")).to_have_text(["99", "3", "41"])
+    expect(bot.locator("u.unv.asked")).to_have_text(["99", "3"])
+    expect(bot.locator("u.unv.asked").nth(0)).to_have_attribute("title", "From your question, not found in the paper")
+    expect(bot).to_contain_text("Underlined numbers have no citation: 41")
+    expect(bot).to_contain_text("From your question, not found in the paper: 99")
+
+
+def test_a_chip_clicked_while_the_pdf_loads_still_jumps(page, start_tutor, tmp_path, watched):
+    make_package(tmp_path / "library", PID, blocks(), title="Glaze log", pages=3, pdf=make_doc_pdf(3))
+    store = chats.ChatStore(tmp_path)
+    chat = store.create_chat(PID, None, None)
+    _, answer = store.begin_turn(chat["id"], None, "Where?", [], False)
+    store.finish(answer["id"], "complete", "Read again [b1].",
+                 {"citations": {"items": [{"id": "b1", "page": 3, "status": "ok", "quote": None}], "uncited": [], "blocks": "0" * 16}})
+    store.close()
+    srv = start_tutor(data=tmp_path)
+    held, released = [], []
+    page.route("**/pdf", lambda route: route.continue_() if released else held.append(route))
+    page.goto(srv.base)
+    chip = page.locator(".msg.bot button.cite")
+    chip.click()
+    expect(page.locator("#v-next")).to_be_disabled()
+    released.append(True)
+    for route in held:
+        route.continue_()
+    expect(page.locator("#v-page")).to_have_value("3")

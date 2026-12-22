@@ -109,6 +109,7 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 .msg img{max-width:100%}
 .chip{display:inline-block;font-size:12px;color:var(--mut);border:1px solid var(--line);border-radius:10px;padding:1px 8px;margin:0 4px 6px 0}
 u.unv{text-decoration:underline wavy var(--bad);text-underline-offset:3px}
+u.unv.asked{text-decoration:underline dotted var(--mut)}
 .cite{display:inline;font:inherit;font-size:11px;line-height:1.4;vertical-align:baseline;color:var(--acc);background:var(--card);border:1px solid var(--line);border-radius:8px;padding:0 6px;margin:0 1px;white-space:nowrap}
 button.cite{cursor:pointer}
 button.cite:hover{background:var(--hover)}

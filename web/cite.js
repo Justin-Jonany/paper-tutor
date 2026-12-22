@@ -3,20 +3,24 @@
 // Quotes are model output and block labels come from the paper: both only ever go in as text.
 import { h } from "./util.js";
 import { blocksFor, mergeRects } from "./selection.js";
-import { currentPaper, goToPage, onPageRendered, pageView } from "./viewer.js";
+import { currentPaper, goToPage, onPageRendered, pageView, whenLaidOut } from "./viewer.js";
 
 const QUOTE = String.raw`(?:"((?:[^"\n]|"(?!\s*\]))*)"|“([^”\n]*(?:”(?!\s*\])[^”\n]*)*)”)`;
+// Ids in one bracket may be joined by a comma, "and" or "&", and each may name its page.
+const PAGE_WORDS = String.raw`(?:\s*[,;]?\s*(?:pp?\.|pg\.|pages?\b)\s*\d+(?:\s*[-–]\s*\d+)?)?`;
+const JOIN = String.raw`\s*(?:[,;]\s*(?:and\b|&)?|&|and\b)\s*`;
+const IDS = String.raw`b\d+` + PAGE_WORDS + "(?:" + JOIN + String.raw`b\d+` + PAGE_WORDS + ")*";
 // Code and math first, left to right, so nothing inside them is taken for a citation.
 const SCAN = new RegExp(
   String.raw`(\x60\x60\x60[\s\S]*?(?:\x60\x60\x60|$)|~~~[\s\S]*?(?:~~~|$)|\x60[^\x60\n]*\x60|\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|\\\([\s\S]+?\\\)` +
   String.raw`|(?<![\\$\w])\$(?!\s)[^$\n]+?(?<!\s)\$(?![\d$]))` +
-  String.raw`|\[(b\d+(?:\s*[,;]\s*b\d+)*)(?![\w])(?:\s*[:,]?\s*` + QUOTE + String.raw`\s*\]|[^\[\]\n]*\])`, "g");
+  String.raw`|\[(` + IDS + String.raw`)(?![\w])(?:\s*[:,]?\s*` + QUOTE + String.raw`\s*\]|[^\[\]\n]*\])`, "g");
 const OPEN = "\uE000", CLOSE = "\uE001";
 const PLACE = new RegExp(OPEN + "(\\d+)" + CLOSE, "g");
 const WHY = { unknown: "unknown passage", quote_not_found: "not found in the cited passage", number_not_found: "this number is not in the cited passage" };
 
-const PIECES = /(?<=["”])\s*[,;]\s*(?=b\d+\b)/;   // [b1 "…", b2 "…"]: two quotes in one bracket
-const PIECE = new RegExp(String.raw`^\s*(b\d+(?:\s*[,;]\s*b\d+)*)(?![\w])(?:\s*[:,]?\s*` + QUOTE + String.raw`\s*|([\s\S]*))$`);
+const PIECES = /(?<=["”])(?:\s*[,;&]\s*|\s+and\s+)(?=b\d+\b)/;   // [b1 "…", b2 "…"]: two quotes in one bracket
+const PIECE = new RegExp(String.raw`^\s*(` + IDS + String.raw`)(?![\w])(?:\s*[:,]?\s*` + QUOTE + String.raw`\s*|([\s\S]*))$`);
 const MARKS = /^[\s:,;"'“”‘’]+|[\s:,;"'“”‘’]+$/g;
 
 // The answer with a placeholder where each citation stood, so markdown never sees the quote, and the citations.
@@ -91,7 +95,7 @@ function chip(paperId, blocks, c, item, stale) {
 function rereadChip(item) {
   if (!item?.page) return h("span", { class: "cite stale", title: "The paper was read again" }, "source", h("span", { class: "vh", text: ": the paper was read again" }));
   return button({ class: "cite stale", "aria-label": `Show page ${item.page}. The paper was read again, so the passage is not marked`, title: "The paper was read again" },
-    () => goToPage(item.page), `p. ${item.page}`);
+    async () => { const id = currentPaper(); await whenLaidOut(); if (currentPaper() === id) goToPage(item.page); }, `p. ${item.page}`);
 }
 // preventDefault: a chip inside a link in the answer must not open the link.
 function button(attrs, act, ...kids) {
@@ -125,6 +129,7 @@ export function decorate(root, { cites, checked, paperId, repaint }) {
 
 const squash = (s) => s.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
 const NUM = /(?:(?<![\w.])[+\-−])?(?<![\d.])(?:\d+(?:,\d{3})*(?:\.\d+)?|\.\d+)(?:%|[kKmM](?![A-Za-z]))?/g;
+const ASKED = { in_paper: "From your question; no citation", not_in_paper: "From your question, not found in the paper" };
 // Each uncited sentence is found in the shown text by its letters and digits (markdown and chips are not part of
 // either), and only its own numbers are underlined.
 function underlineUncited(root, uncited) {
@@ -142,11 +147,12 @@ function underlineUncited(root, uncited) {
     }
   }
   const marks = new Map();   // node index -> [[start, end]]
-  let from = 0;
+  let from = 0, last_ = null;   // one sentence can have two entries: its own numbers and the reader's
   for (const u of uncited) {
     const want = squash(u.text);
-    let s = want ? all.indexOf(want, from) : -1;
+    let s = !want ? -1 : last_?.want === want ? last_.s : all.indexOf(want, from);
     if (s < 0) continue;
+    last_ = { want, s };
     from = s + want.length;
     const [first, a] = at[s], [last, b] = at[from - 1];
     for (let i = first; i <= last; i++) {
@@ -154,7 +160,7 @@ function underlineUncited(root, uncited) {
         const end = m.index + m[0].length;
         if ((i === first && end <= a) || (i === last && m.index > b) || !u.numbers.includes(m[0])) continue;
         if (!marks.has(i)) marks.set(i, []);
-        marks.get(i).push([m.index, end]);
+        marks.get(i).push([m.index, end, u.asked]);
       }
     }
   }
@@ -162,8 +168,8 @@ function underlineUncited(root, uncited) {
     const n = nodes[i], t = n.nodeValue;
     const frag = document.createDocumentFragment();
     let done = 0;
-    for (const [s, e] of found) {
-      frag.append(t.slice(done, s), h("u", { class: "unv", title: "No citation for this number", text: t.slice(s, e) }));
+    for (const [s, e, asked] of found.sort((x, y) => x[0] - y[0])) {
+      frag.append(t.slice(done, s), h("u", { class: asked ? "unv asked" : "unv", title: ASKED[asked] || "No citation for this number", text: t.slice(s, e) }));
       done = e;
     }
     frag.append(t.slice(done));
@@ -175,7 +181,7 @@ function underlineUncited(root, uncited) {
 export function citationsLine(c) {
   const bad = c.items.filter((x) => x.status !== "ok").length;
   return `Citations in the last answer: ${c.items.length}, ${c.items.length - bad} found, ${bad} with a warning; `
-    + `${c.uncited.length} sentence(s) with a number and no citation.`;
+    + `${c.uncited.filter((u) => !u.asked).length} sentence(s) with a number and no citation.`;
 }
 
 // ---- the mark on the page ------------------------------------------------------------
@@ -251,6 +257,7 @@ function say(text) {
 export async function showPassage(paperId, blockId, quote) {
   const seq = ++jumpSeq;
   const block = (await blocksFor(paperId)).find((b) => b.id === blockId);
+  if (currentPaper() === paperId) await whenLaidOut();   // a jump before the PDF is laid out would be lost
   if (seq !== jumpSeq || !block || currentPaper() !== paperId) return;
   clearMark();
   goToPage(block.page);
