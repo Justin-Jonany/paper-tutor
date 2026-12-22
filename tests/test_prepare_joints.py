@@ -6,6 +6,7 @@ import time
 
 import pytest
 
+import library
 import prepare
 import tableread as T
 from conftest import PAPER_ID, make_package
@@ -44,7 +45,8 @@ def table_block(rig, pid):
 def test_a_pack_that_arrives_while_tables_are_read_cuts_the_reads_and_nothing_is_stored(queued, engine):
     queued.paper("p", 2)
     held = threading.Event()
-    engine.tables = [TableReply(text=markdown(rows_of(k)), gate=held) for k in (0, 1)]
+    # held after its first piece: the second table is sent only once the first has begun to answer
+    engine.tables = [TableReply(text=markdown(rows_of(k)), hold=held) for k in (0, 1)]
     done = set()
     queued.start(skip=lambda pid: pid in done, slots=lambda: 4)
     assert wait_for(lambda: engine.table_log == ["start", "start"], LONG)
@@ -102,8 +104,7 @@ def test_a_local_reading_never_replaces_a_pack_table(queued):
 
 
 def in_sha(rig, pid):
-    import hashlib
-    return hashlib.sha256(rig.lib.blocks_path(pid).read_bytes()).hexdigest()
+    return library.blocks_hash(json.loads(rig.lib.blocks_path(pid).read_text()))
 
 
 # ---- the offline writer beside table reads ------------------------------------------------------
@@ -166,9 +167,11 @@ def test_no_table_is_started_while_the_writer_has_a_request_under_way(app, engin
     q = app.make_table_queue("on", 0.0)
     try:
         assert wait_for(lambda: local._holding, LONG)
+        monkeypatch.setattr(app, "PREP", local)
         q.start()
         time.sleep(1.5)
         assert engine.table_log == []
+        assert q.paper_state("tables")["why"] == "waiting while a paper is being prepared"
         gate.set()
         assert wait_for(lambda: engine.table_log[:1] == ["start"], LONG)
     finally:
@@ -212,21 +215,24 @@ def test_after_the_writer_used_the_chats_slot_the_paper_is_restored_before_the_n
 
 
 # ---- a paper parsed again ----------------------------------------------------------------------
-def test_after_a_new_parse_the_pack_is_out_of_date_and_its_tables_are_not_used(tmp_path):
-    import library
+@pytest.mark.parametrize("changed", [False, True])
+def test_a_new_parse_makes_the_pack_out_of_date_only_when_it_changed_the_blocks(tmp_path, changed):
     lib, pid = library.Library(tmp_path / "library", parallel=1), "tp"
     make_table_paper(lib.root, pid, 1, tmp_path / "work")
     p = prepare.Preparer(library=lambda: lib, gate=threading.Lock(), engine_url=lambda: "",
                          engine_state=lambda: (False, "", "", False))
     block = next(b["id"] for b in json.loads(lib.blocks_path(pid).read_text())["blocks"] if b["type"] == "table")
+    # the pack is made from what an older parser left: the same blocks as this one's, or others
+    age(lib, pid, **({"flags": ["older"]} if changed else {}))
     settle(lib.root, pid, p.blocks_sha(pid), [(block, "Rows from the old pack")])
     lib.mark_pack(pid, "v1")
     assert "Rows from the old pack" in json.dumps(lib.load_paper(pid)) and p.skips_tables(pid)
     assert p.state(pid)["state"] == "ready"
-    age(lib, pid)
-    assert lib.reparse_next() == pid
-    assert p.state(pid)["state"] == "stale" and not p.skips_tables(pid)
-    assert "Rows from the old pack" not in json.dumps(lib.load_paper(pid))
+    before = lib.blocks_path(pid).read_bytes()
+    assert lib.reparse_next() == pid and lib.blocks_path(pid).read_bytes() != before
+    assert p.state(pid)["state"] == ("stale" if changed else "ready")
+    assert p.skips_tables(pid) is not changed
+    assert ("Rows from the old pack" in json.dumps(lib.load_paper(pid))) is not changed
 
 
 def parse_again(p, pid):
@@ -235,6 +241,25 @@ def parse_again(p, pid):
     data = json.loads(path.read_text())
     data["blocks"][0]["text"] += " Parsed again."
     path.write_text(json.dumps(data))
+
+
+@pytest.mark.parametrize("during", ["text", "summary"])
+def test_a_job_goes_on_when_only_the_parsers_version_changed(tmp_path, monkeypatch, during):
+    p = in_process(tmp_path, blocks_of("The first measurement took a long while.", "And a second."))
+    monkeypatch.setattr(prepare, "PART_CHARS", 30)
+    calls, done = [], []
+
+    def answer(seen):
+        if seen[-1] == during and not done:
+            path = p.lib().blocks_path(PID)
+            data = json.loads(path.read_text())
+            path.write_text(json.dumps({**data, "parser": {"name": "fast", "version": "a later one"}}))
+            done.append(True)
+        return {"summary": "x"} if seen[-1] == "summary" else TEXT_OK
+    fake_claude(monkeypatch, calls, text=answer, summary=answer)
+    p.request(PID, "claude")
+    assert drive(p)["state"] == "ready" and done == [True]
+    assert p.pack(PID)[1] is False
 
 
 @pytest.mark.parametrize("during", ["text", "summary"])
