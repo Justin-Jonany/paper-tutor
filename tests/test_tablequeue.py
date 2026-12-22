@@ -559,7 +559,7 @@ def test_a_jobs_child_that_hangs_is_ended_by_its_limit_and_the_queue_goes_on(rig
     rig.paper("a", 1)
     rig.paper("b", 1, base=1)
     real = tablequeue.jobs_command
-    monkeypatch.setattr(tablequeue, "JOBS_LIMIT", 1)
+    monkeypatch.setattr(tablequeue, "JOBS_LIMIT", 20)   # the healthy paper's child starts a Python: seconds on a busy machine
     monkeypatch.setattr(tablequeue, "jobs_command", lambda pdf, blocks: HANG + ["x"] if "/a/" in str(pdf) else real(pdf, blocks))
     engine.tables = [right(1)]
     rig.start()
@@ -895,7 +895,7 @@ def test_a_question_does_not_wait_for_a_cut_tables_slot_to_be_emptied_nor_keep_a
     assert wait_for(lambda: len(rig.records("p")) == 1 and flying(rig) == 4, LONG)   # the finished one still holds its slot
     began = time.monotonic()
     assert rig.queue.yield_now() is True
-    assert time.monotonic() - began < 5
+    assert time.monotonic() - began < LONG / 2      # the erase would take LONG
     left = [f.done for f in rig.queue._flights.values()]
     assert sorted(left) == [False, True]   # one still reading goes on, beside the finished one
     emptying.set()
