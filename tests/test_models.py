@@ -121,13 +121,18 @@ def test_the_flags_are_the_ones_start_sh_used_and_the_files_each_model_has(rig, 
     a = rig.args(F9)
     assert a[:2] == ["-m", str(rig.cache / F9)] and a[a.index("--port") + 1] == str(m.port)
     assert a[a.index("--host") + 1] == "127.0.0.1"   # never reachable from other machines
-    assert a[a.index("-c") + 1] == "30000" and a[a.index("-np") + 1] == "1" and "--jinja" in a
+    # five slots on one shared window: each may use the chat's 30000, the tables have 24576 beside a full chat
+    assert a[a.index("-c") + 1] == "54576" and a[a.index("-np") + 1] == "5" and "--jinja" in a
+    assert a[a.index("--kv-unified-per-slot") + 1] == "30000" and "--kv-unified" in a and "--no-cache-idle-slots" in a
+    assert m.table_slots() == 4 and m.table_room() == 24576
     assert a[a.index("--reasoning") + 1] == "off" and a[a.index("--mmproj") + 1] == str(rig.cache / V9)
     assert "-md" not in a and m.loaded_has_vision()
     m.select("27b")
     wait_loaded(m, "27b")
     a = rig.args(F27)
     assert a[a.index("--spec-type") + 1] == "draft-mtp" and a[a.index("-md") + 1] == str(rig.models / D27)
+    assert a[a.index("-np") + 1] == "1" and a[a.index("-c") + 1] == "30000" and "--kv-unified" not in a
+    assert m.table_slots() == 0 and m.table_room() is None
     assert "--mmproj" not in a, "the 27B's vision file is not loaded by default"
     assert not m.loaded_has_vision() and entry(m, "27b")["features"] == {"draft": {"on": True, "note": ""}, "vision": {"on": False, "note": ""}}
 
@@ -423,14 +428,14 @@ def test_a_llama_server_this_app_did_not_start_survives_a_switch_and_the_end_of_
 
 # ---- memory ---------------------------------------------------------------------------
 def test_a_model_that_does_not_fit_is_refused_with_the_numbers(rig, make):
-    m = make(memory=lambda: 6 * engine.GB)   # 4 GB kept free: 2 GB usable, the 9B needs about 2.3
+    m = make(memory=lambda: 6 * engine.GB)   # 4 GB kept free: 2 GB usable, the 9B needs about 4.2
     e = entry(m, "9b")
     assert e["memory"]["status"] == "too_big"
     with pytest.raises(engine.Refused) as r:
         m.select("9b")
     msg = str(r.value)
     assert r.value.status == 409 and r.value.code == "memory"
-    assert "2.3 GB" in msg and "6.0 GB" in msg and "4.0 GB" in msg and "2.0 GB can be used" in msg and "would not fit" in msg
+    assert "4.2 GB" in msg and "6.0 GB" in msg and "4.0 GB" in msg and "2.0 GB can be used" in msg and "would not fit" in msg
     assert rig.pid(F9) is None and m.describe()["loaded"] is None
     assert m.describe()["message"] == msg   # with nothing loaded, this is why
 
@@ -454,8 +459,8 @@ def test_memory_figures_are_in_the_gb_macos_shows(rig, make):
 
 
 def test_a_model_that_fits_with_little_to_spare_loads_and_warns(rig, make):
-    m = make(memory=lambda: 7 * engine.GB)   # 3 GB usable, the 9B needs about 2.3: 0.7 GB to spare
-    assert entry(m, "9b")["memory"]["status"] == "tight" and entry(m, "27b")["memory"]["status"] == "too_big"
+    m = make(memory=lambda: 9 * engine.GB)   # 5 GB usable, the 9B needs about 4.2: 0.8 GB to spare
+    assert entry(m, "9b")["memory"]["status"] == "tight"
     m.select("9b")
     wait_loaded(m, "9b")
     assert "fits, but only just" in entry(m, "9b")["warning"]
@@ -472,7 +477,7 @@ def test_the_estimate_adds_the_files_and_the_context_allowance(rig, make):
     m = make(memory=lambda: 20 * engine.GB, reserve=2 * engine.GB)
     files = sum(p.stat().st_size for p in (rig.cache / F9, rig.cache / V9))
     mem = entry(m, "9b")["memory"]
-    assert mem["need"] == files + 2_500_000_000 and mem["available"] == 18 * engine.GB
+    assert mem["need"] == files + 4_500_000_000 and mem["available"] == 18 * engine.GB
     d = entry(m, "27b")["memory"]
     assert d["need"] == sum(p.stat().st_size for p in (rig.models / F27, rig.models / D27)) + 4_000_000_000
 
@@ -629,7 +634,7 @@ def test_with_no_model_loaded_a_question_gets_a_clear_message_and_leaves_nothing
     assert ok(api, "GET", f"/api/chats/{chat['id']}")["messages"] == []   # no question or answer row was made
     s, d, _ = req(api, "POST", "/api/chat", {"paper": PAPER_ID, "messages": [{"role": "user", "content": "hello"}]})
     assert s == 503 and "No model is loaded" in d["error"]
-    assert api.app.busy.acquire(blocking=False), "the question lock was kept"
+    assert api.app.busy.acquire(timeout=5), "the question lock was kept"   # it is let go just after the reply is sent
     api.app.busy.release()
     api.models.select("27b")   # and a model can still be chosen
     wait_loaded(api.models, "27b")

@@ -362,7 +362,7 @@ def test_absent_sampling_fields_leave_the_engine_request_as_before(app, engine):
     run_turn(app, ask("x"))
     body = engine.chat_requests()[0]["body"]
     assert body["temperature"] == 0.2 and "seed" not in body
-    assert set(body) == {"messages", "stream", "temperature", "max_tokens", "stream_options", "tools"}
+    assert set(body) == {"messages", "stream", "temperature", "max_tokens", "stream_options", "tools", "id_slot"}
     engine.reset()
     engine.script(say("ok"))
     run_turn(app, {**ask("x"), "temperature": None, "seed": None})   # null counts as absent

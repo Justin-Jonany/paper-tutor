@@ -2,7 +2,7 @@
 import { $, fmt, store } from "./util.js";
 import { initLayout } from "./layout.js";
 import { createLibrary } from "./library.js";
-import { closePdf, openPdf } from "./viewer.js";
+import { closePdf, goToPage, openPdf, pageView } from "./viewer.js";
 import { initSelection } from "./selection.js";
 import { initRegion } from "./region.js";
 import { highlights } from "./highlights.js";
@@ -57,9 +57,21 @@ function closeOpen() {
   chat.setPaper(null);
 }
 
+// From a prepared pack to the page it is about; a paper that is only now being opened needs a moment.
+function jump(entry, page) {
+  open(entry);   // once: a retry that opened again would pull the reader back to a paper they have left
+  const seek = (tries) => {
+    if (openId !== entry.id) return;
+    if (pageView(page)) goToPage(page);
+    else if (tries > 0) setTimeout(() => seek(tries - 1), 100);
+  };
+  seek(100);
+}
+
 const library = createLibrary({
   onOpen: open,
   onPapers,
+  onJump: jump,
   onDrop: () => showSideTab("lib"),
   onRemoved(id) { chat.drop(id); if (id === openId) closeOpen(); },
 });

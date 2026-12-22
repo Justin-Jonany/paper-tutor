@@ -33,6 +33,7 @@ import citations
 import engine
 import library
 import papercache
+import prepare
 import regionpic
 import tableread
 import tablequeue
@@ -232,8 +233,29 @@ def table_store(create=False):
         return _tables
 
 
+SWITCH_ASKED = []    # one entry for each model switch that was asked for and has not yet begun or been refused
+
+
+def switch_model(mid):
+    """MODELS.select with the tables and the warm-up out of its way. Returns whether a switch began; raises Refused."""
+    SWITCH_ASKED.append(mid)
+    try:
+        for tries in range(YIELD_TRIES):   # as take_busy: the queue's worker may hold the lock for an instant
+            yield_tables(all=True)   # a table being read must not make the switch look like an answer in progress
+            try:
+                return MODELS.select(mid)
+            except engine.Refused as e:
+                if e.code != "busy" or not background_runs() or tries == YIELD_TRIES - 1:
+                    raise
+            time.sleep(0.05)
+    finally:
+        SWITCH_ASKED.pop()
+
+
 def table_engine_state():
     """(ok, why): whether the reading model is loaded with pictures on and no switch is under way, else why, in plain words."""
+    if SWITCH_ASKED:   # the tables have been cut for it: none may start in the moment before the switch begins
+        return False, "waiting while a model is loading"
     if not MODELS.managed:
         return True, ""   # only reached when the owner asked for the queue against an engine the app does not manage
     d = MODELS.describe()
@@ -268,9 +290,10 @@ def make_table_queue(mode="auto", idle=tablequeue.IDLE):
     return tablequeue.TableQueue(
         library=lib(), store=store, gate=busy, engine_url=lambda: CFG["engine"], engine_state=table_engine_state,
         identity=lambda: MODELS.files_identity(READER) if MODELS.managed else "external",
-        forget=lambda: (c := paper_cache()) and c.forget(), idle=idle,
+        forget=lambda: (c := paper_cache()) and c.forget(), idle=idle, slots=lambda: MODELS.table_slots(),
+        room=lambda: MODELS.table_room(),
         hold_off=lambda: WARM is not None and WARM.blocking(), applied=lambda pid: WARM is not None and WARM.reread(pid),
-        open_paper=lambda: OPEN_PAPER)
+        open_paper=lambda: OPEN_PAPER, skip=lambda pid: PREP is not None and PREP.skips_tables(pid))
 
 
 def discard_tables(pid):
@@ -289,25 +312,34 @@ def discard_tables(pid):
 YIELD_TRIES = 21     # a refused lock is tried again this many times, 50 ms apart (about 1 s), while a table queue runs
 
 
-def yield_tables():
-    """Before a question, a switch or a delete takes the question lock: the table queue and the warm-up let go of it
-    (at once, the table or the paper being read is cut off and done again later)."""
+def yield_tables(all=False, paper=None):
+    """Before a question, a switch or a delete takes the question lock: the warm-up lets go of it and the table queue
+    cuts what it must (at once; what is cut off is done again later). A question leaves one table running beside it, a
+    switch (`all`) none, a delete none of that `paper`."""
     if TABLEQ is not None:
-        TABLEQ.yield_now()
+        if all:
+            TABLEQ.yield_all()
+        elif paper is not None:
+            TABLEQ.yield_all(paper)
+        else:
+            TABLEQ.yield_now()
     if WARM is not None:
         WARM.yield_now()
+    if PREP is not None:
+        PREP.yield_now()
 
 
 def background_runs():
-    return TABLEQ is not None or WARM is not None
+    return (TABLEQ is not None or WARM is not None or PREP is not None
+            or (_lib is not None and _lib.swapping))
 
 
-def take_busy():
+def take_busy(paper):
     """Make the table queue and the warm-up let go, then take the question lock without waiting. Their workers may
     take the lock again in the instant after they let go (they check, take, and only then see the activity and let
     go), so with one running a refusal is tried again for about a second before it is believed."""
     for _ in range(YIELD_TRIES):
-        yield_tables()
+        yield_tables(paper=paper)
         if busy.acquire(blocking=False):
             return True
         if not background_runs():
@@ -340,6 +372,8 @@ def tables_done():
         TABLEQ.note_activity()
     if WARM is not None:
         WARM.note_activity()
+    if PREP is not None:
+        PREP.note_activity()
 
 
 def tables_info(pid):
@@ -394,6 +428,7 @@ def paper_cache_status():
 
 
 # ---- warm-up (warmup.py) ------------------------------------------------------
+CHAT_SLOT = 0        # the engine's slot that holds the paper: questions and warm-up (and papercache's save and restore)
 WARM = None          # the running warmup.WarmUp, or None with --warm-up off
 WARM_USER = "Ready?"   # the user turn of the warm-up request; its one-token answer is thrown away
 
@@ -414,7 +449,7 @@ def warm_paper(pid, stop, reading):
     fixed_text, _, _, fixed_tokens = build_fixed(pid)
     if stop():
         raise tablequeue.Aborted()
-    use = pc.before(fixed_text, fixed_tokens)
+    use = pc.before(fixed_text, fixed_tokens, paper=pid)
     if use.key is None:
         return False
     if use.held or use.info["restored"]:
@@ -423,7 +458,7 @@ def warm_paper(pid, stop, reading):
     # The tools go in too: the engine renders them before the system text, so without them its prompt would not begin
     # with the same tokens as a question's and nothing would be reused.
     body = {"messages": [{"role": "system", "content": fixed_text}, {"role": "user", "content": WARM_USER}],
-            "tools": TOOLS, "stream": True, "max_tokens": 1, "temperature": CFG["temperature"]}
+            "tools": TOOLS, "stream": True, "max_tokens": 1, "temperature": CFG["temperature"], "id_slot": CHAT_SLOT}
     try:
         tablequeue.post_chat(CFG["engine"], body, stop)
     except BaseException:
@@ -434,13 +469,64 @@ def warm_paper(pid, stop, reading):
 
 
 def make_warmup(idle=warmup.IDLE):
-    return warmup.WarmUp(gate=busy, run=warm_paper, cut_tables=lambda: TABLEQ is not None and TABLEQ.yield_if_reading(), idle=idle,
-                         token=lambda: MODELS.state_identity())
+    def cut():
+        if TABLEQ is not None:
+            TABLEQ.yield_if_reading()
+        if PREP is not None:
+            PREP.yield_if_working()
+    return warmup.WarmUp(gate=busy, run=warm_paper, cut_tables=cut, idle=idle, token=lambda: MODELS.state_identity())
 
 
 def warm_info():
     """What GET and POST /api/warm say: fixed words only."""
     return {"enabled": WARM is not None, **(WARM.state() if WARM is not None else {"paper": None, "state": "none"})}
+
+
+# ---- prepared packs (prepare.py) ----------------------------------------------
+PREP = None          # the running prepare.Preparer
+
+
+def prepare_engine_state():
+    """(ok, why, label, sees pictures) for the offline writer: it uses whatever model is loaded and never loads one."""
+    try:
+        MODELS.check_ready()
+    except engine.NoModel:
+        return False, "waiting for a model to be loaded", "", False
+    if SWITCH_ASKED:   # the writer was cut for it, as the tables were
+        return False, "waiting while a model is loading", "", False
+    model = MODELS.current() or {}
+    return True, "", model.get("label", "local model"), MODELS.loaded_has_vision()
+
+
+def make_preparer(idle=prepare.IDLE):
+    return prepare.Preparer(
+        library=lib, gate=busy, engine_url=lambda: CFG["engine"], engine_state=prepare_engine_state, idle=idle,
+        forget=lambda: (c := paper_cache()) and c.forget(), hold_off=lambda: WARM is not None and WARM.blocking(),
+        applied=lambda pid: WARM is not None and WARM.reread(pid), slot=CHAT_SLOT,
+        slot_busy=lambda: TABLEQ is not None and TABLEQ.holds_chat_slot())
+
+
+def paper_reparsed(pid):
+    """library.py swapped in a new parse: the open paper's text is read into the model again, and what points at block
+    ids follows. A failure here is the library's cue to try again at the next start."""
+    if WARM is not None:
+        WARM.reread(pid)
+    blocks = paper_blocks(pid)
+    if not blocks:
+        raise library.LibraryError("its blocks.json could not be read")
+    chat_store().remap_blocks(pid, lambda page, text, old, rects: library.place_block(page, text, old, blocks, rects),
+                              blocks_hash(pid))
+
+
+def checked_quotes(pid, attachments):
+    """A page left open while the paper was parsed again still has the old block ids: a quote keeps one only if the
+    block of that id holds its text."""
+    quotes = [a for a in attachments if a["type"] == "quote" and a.get("block_id")]
+    if quotes:
+        blocks = paper_blocks(pid)
+        for a in quotes:
+            a["block_id"] = library.place_block(a["page"], a["text"], a["block_id"], blocks)
+    return attachments
 
 
 # ---- fixed prompt -----------------------------------------------------------
@@ -1056,7 +1142,12 @@ def blocks_hash(pid):
 
 def cite_answer(pid, answer, sources, quoted, had_ids):
     """What is stored and shown about an answer's citations: chosen by code, off the engine (citations.cite)."""
-    return {**citations.cite(answer, cite_blocks(pid), sources, quoted, had_ids), "blocks": blocks_hash(pid)}
+    out = citations.cite(answer, cite_blocks(pid), sources, quoted, had_ids)
+    # The start of the parser's own text of each cited block: how the citation finds its block after a new parse.
+    text = {b.get("id"): str(b.get("text") or "") for b in paper_blocks(pid) if isinstance(b, dict)}
+    for item in out["items"]:
+        item["find"] = text.get(item["id"], "")[:300]
+    return {**out, "blocks": blocks_hash(pid)}
 
 
 def mark_reread(view):
@@ -1186,6 +1277,7 @@ def prepare_saved(payload):
     text, check = region_tools(chat["paper_id"])
     attachments = chats.normalize_attachments(payload.get("attachments"), text,
                                               lambda name: store.image_path(chat["id"], name) is not None, check)
+    attachments = checked_quotes(chat["paper_id"], attachments)
     # The pictures are made here, before the question lock: a slow or hostile page then holds up only this request.
     # The history's regions are the ones on the path to `parent` (a regenerated answer's parent is its question).
     pictures = regionpic.Pictures(lib().pdf_path(chat["paper_id"]))
@@ -1215,7 +1307,7 @@ def prepare_stateless(payload):
         raw = m.get("attachments") if isinstance(m, dict) else None
         if raw and m.get("role") != "user":
             raise chats.ChatsError("only a question can carry attachments")
-        out.append(chats.normalize_attachments(raw, text, lambda name: False, check))
+        out.append(checked_quotes(key, chats.normalize_attachments(raw, text, lambda name: False, check)))
     pictures = regionpic.Pictures(lib().pdf_path(key))
     if MODELS.loaded_has_vision():
         picture_plan(out, pictures, True)
@@ -1378,7 +1470,7 @@ def sampling_overrides(payload):
 def stream_completion(messages, tools, emit, overrides=None):
     """Run one engine call; stream text to the page. Returns (text, tool_calls, finish, usage)."""
     body = {"messages": messages, "stream": True, "temperature": CFG["temperature"],
-            "max_tokens": CFG["max_gen"], "stream_options": {"include_usage": True}}
+            "max_tokens": CFG["max_gen"], "stream_options": {"include_usage": True}, "id_slot": CHAT_SLOT}
     body.update(overrides or {})
     if tools:
         body["tools"] = TOOLS
@@ -1510,7 +1602,7 @@ def chat_turn(payload, emit, attachments=None, pictures=None, sources=None):
     # Restore the saved state of this paper for this model, if the engine does not hold it. Under the question lock
     # (every caller holds it), so it never overlaps a generation.
     pc = paper_cache()
-    use = pc.before(fixed_text, fixed_tokens) if pc else papercache.off(paper_cache_status()["reason"])
+    use = pc.before(fixed_text, fixed_tokens, paper=key) if pc else papercache.off(paper_cache_status()["reason"])
     shown_now = list(range(start, len(msgs)))   # the messages the model is shown, the question last
     pics = picture_report(vision, [(pairs[i][1], plans[i]) for i in shown_now])
     emit({"type": "context", "paper": key, "items": items, "dropped": dropped, "paper_cache": dict(use.info),
@@ -1660,6 +1752,7 @@ MAX_CHAT = 1 << 22     # a chat request carries the whole conversation
 MAX_CHATS_JSON = 1 << 18   # the saved-chat and highlight requests: quotes and rectangles, not a conversation
 MAX_ARXIV_IDS = 20
 CHAT_ROUTE = re.compile(r"^/api/chats(?:/([^/]+)(?:/(export\.md|tree|images)(?:/([^/]+))?)?)?$")
+PREPARE_ROUTE = re.compile(r"^/api/papers/([^/]+)/(prepare|pack)$")
 HL_ROUTE = re.compile(r"^/api/papers/([^/]+)/highlights(?:/([^/]+))?$")
 IMAGE_TYPES = {"png": "image/png", "jpg": "image/jpeg"}
 PAPER_ROUTE = re.compile(r"^/api/papers/([^/]+)(?:/(pdf|blocks)|/figures/([^/]+))?$")
@@ -1786,6 +1879,10 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/papers":
             return self._send(200, papers_info())
+        m = PREPARE_ROUTE.match(path)
+        if m and m[2] == "pack":
+            pack, stale = PREP.pack(urllib.parse.unquote(m[1])) if PREP is not None else (None, False)
+            return self._send(200, {"pack": pack, "stale": stale}) if pack else self._send(404, {"error": "not found"})
         m = PAPER_ROUTE.match(path)
         if m:
             pid, kind, fig = urllib.parse.unquote(m[1]), m[2], m[3]
@@ -1828,13 +1925,20 @@ class Handler(BaseHTTPRequestHandler):
         parsed = urllib.parse.urlparse(self.path)
         if self._chats_api("DELETE", parsed):
             return
+        m = PREPARE_ROUTE.match(parsed.path)
+        if m and m[2] == "prepare":
+            pid = urllib.parse.unquote(m[1])
+            if PREP is None or lib().get(pid) is None:
+                return self._send(404, {"error": "unknown paper"})
+            PREP.cancel(pid)
+            return self._send(200, PREP.state(pid))
         m = PAPER_ROUTE.match(parsed.path)
         if not m or m[2] or m[3]:
             return self._send(404, {"error": "not found"})
         pid = urllib.parse.unquote(m[1])
         # The question lock is held from the check to the delete: an answer that began in between would otherwise be
         # refused inside delete_paper after the paper had already left the library, leaving its chats behind.
-        if not take_busy():
+        if not take_busy(pid):
             return self._send(409, {"error": "an answer is being written; wait for it to end or stop it first"})
         try:
             # A paper's chats and highlights go with it. Refused first if chats are down or one is being written,
@@ -1843,6 +1947,8 @@ class Handler(BaseHTTPRequestHandler):
             summary = chat_store().paper_summary(pid)
             if summary["generating"]:
                 return self._send(409, {"error": "an answer is being written in one of this paper's chats; stop it first"})
+            if PREP is not None:
+                PREP.discard(pid)   # nothing more is written into the folder that is about to go
             try:
                 lib().remove(pid)
             except library.LibraryError as e:
@@ -1850,6 +1956,8 @@ class Handler(BaseHTTPRequestHandler):
                     raise
             n, h = chat_store().delete_paper(pid)
             discard_tables(pid)
+            if MODELS.managed:
+                papercache.delete_paper(MODELS.slot_dir, pid)
         except library.LibraryError as e:
             return self._send(e.status, {"error": str(e)})
         except (chats.ChatsError, sqlite3.Error) as e:
@@ -1902,15 +2010,10 @@ class Handler(BaseHTTPRequestHandler):
             mid = None
         if not isinstance(mid, str) or not mid:
             return self._send(400, {"error": 'expected {"id": "<model id>"}'})
-        for tries in range(YIELD_TRIES):   # as take_busy: the queue's worker may hold the lock for an instant
-            yield_tables()   # a table being read must not make the switch look like an answer in progress
-            try:
-                started = MODELS.select(mid)
-                break
-            except engine.Refused as e:
-                if e.code != "busy" or not background_runs() or tries == YIELD_TRIES - 1:
-                    return self._send(e.status, {"error": str(e), "code": e.code})
-            time.sleep(0.05)
+        try:
+            started = switch_model(mid)
+        except engine.Refused as e:
+            return self._send(e.status, {"error": str(e), "code": e.code})
         self._send(202 if started else 200, {"id": mid, "started": started, **MODELS.describe()})
 
     def _post_warm(self):
@@ -1934,6 +2037,21 @@ class Handler(BaseHTTPRequestHandler):
             if WARM is not None:
                 WARM.request(pid)
         self._send(200, warm_info())
+
+    def _post_prepare(self, pid):
+        """The reader pressed Prepare. With {"by": "claude"} that press is the consent to send this paper."""
+        data = self._read_body(MAX_JSON)
+        if data is None:
+            return
+        try:
+            by = json.loads(data).get("by")
+        except (ValueError, AttributeError):
+            by = None
+        if by not in ("claude", "local"):
+            return self._send(400, {"error": 'expected {"by": "claude"} or {"by": "local"}'})
+        if PREP is None or not PREP.request(pid, by):
+            return self._send(404, {"error": "unknown paper, or it is not ready yet"})
+        self._send(202, PREP.state(pid))
 
     def _post_arxiv(self):
         data = self._read_body(MAX_JSON)
@@ -2094,7 +2212,11 @@ class Handler(BaseHTTPRequestHandler):
                 body = self._json_body()
                 if body is None:
                     return
-                return self._send(201, store.add_highlight(pid, **chats.check_highlight(body)))
+                fields = chats.check_highlight(body)
+                if fields["block_id"]:   # the page may have been open since before the paper was parsed again
+                    fields["block_id"] = library.place_block(fields["page"], fields["text"], fields["block_id"],
+                                                             paper_blocks(pid), fields["rects"])
+                return self._send(201, store.add_highlight(pid, **fields))
             return self._send(405, {"error": "method not allowed"})
         if method == "PATCH":
             body = self._json_body()
@@ -2176,7 +2298,9 @@ class Handler(BaseHTTPRequestHandler):
         parsed = urllib.parse.urlparse(self.path)
         if self._chats_api("POST", parsed):
             return
-        if not self._host_ok() or parsed.path not in ("/api/chat", "/api/papers", "/api/papers/arxiv", "/api/models/select", "/api/warm"):
+        pm = PREPARE_ROUTE.match(parsed.path)
+        pm = pm if pm and pm[2] == "prepare" else None
+        if not self._host_ok() or not (pm or parsed.path in ("/api/chat", "/api/papers", "/api/papers/arxiv", "/api/models/select", "/api/warm")):
             return self._send(404, {"error": "not found"})
         if not self._origin_ok():
             return self._send(403, {"error": "bad origin"})
@@ -2188,6 +2312,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._post_select()
         if parsed.path == "/api/warm":
             return self._post_warm()
+        if pm:
+            return self._post_prepare(urllib.parse.unquote(pm[1]))
         data = self._read_body(MAX_CHAT)
         if data is None:
             return
@@ -2253,6 +2379,7 @@ def paper_entry(meta, counts=None):
         entry["duplicate"] = True
     entry["tables"] = tables_info(meta["id"]) if meta.get("state") == "ready" else None
     if meta.get("state") == "ready":
+        entry["prepare"] = PREP.state(meta["id"]) if PREP is not None else None
         spec = NOTES.get(meta["id"], {})
         files = [{"name": f, "status": note_state(f)[0]} for f in ALWAYS]
         files += [{"name": f"{spec['dir']}/{f}", "status": note_state(f"{spec['dir']}/{f}")[0]}
@@ -2325,7 +2452,7 @@ def main():
                temperature=a.temperature, paper_cache_bytes=int(a.paper_cache_gb * 1000 ** 3))
     if a.ctx:
         CFG["ctx"] = a.ctx
-    global MODELS, TABLEQ, WARM
+    global MODELS, TABLEQ, WARM, PREP
     if a.engine:
         CFG["engine"] = a.engine.rstrip("/")
     else:
@@ -2340,6 +2467,8 @@ def main():
     signal.signal(signal.SIGTERM, signal.default_int_handler)
     srv = None
     try:
+        lib().reparsed = paper_reparsed
+        lib().gate = busy
         lib().start()
         try:
             chat_store()   # opened now so a file left by a crash is repaired before the first request
@@ -2348,9 +2477,13 @@ def main():
         TABLEQ = make_table_queue(a.table_reader, a.table_idle)
         if TABLEQ is not None:
             TABLEQ.start()
+            if MODELS.managed:
+                MODELS.before_stop = TABLEQ.yield_all
         if a.warm_up == "on":
             WARM = make_warmup(a.table_idle)
             WARM.start()
+        PREP = make_preparer(a.table_idle)
+        PREP.start()
         srv = ThreadingHTTPServer(("127.0.0.1", a.port), Handler)
         srv.daemon_threads = True
         print(f"tutor on http://127.0.0.1:{a.port}  engine {CFG['engine']}{'' if a.engine else ' (started by the app)'}  "
@@ -2368,6 +2501,8 @@ def main():
             srv.server_close()
         if WARM is not None:
             WARM.stop()
+        if PREP is not None:
+            PREP.stop()   # a claude process or a local request in flight is ended; the queue stays on disk
         if TABLEQ is not None:
             TABLEQ.stop()   # before the engine goes: a table in flight is cut off, not left to fail
         MODELS.shutdown()   # the llama-server this app started, and only that one

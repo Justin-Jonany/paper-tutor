@@ -1,11 +1,12 @@
 """citations.py (the passage chosen for a sentence, the sentence or row to mark, the numbers no passage holds) and the
 turn: what `done` says, the forced search, what is stored and exported."""
+import hashlib
 import json
 
 import pytest
 
 import citations
-from conftest import PAPER_ID, run_turn
+from conftest import PAPER_ID, make_package, run_turn
 from fake_engine import call, say
 
 
@@ -218,3 +219,36 @@ def test_stored_with_the_answer_and_exported_as_pages(tutor_server, engine):
     text = t.get(f"/api/chats/{cid}/export.md")[1]
     text = text.decode() if isinstance(text, bytes) else text
     assert f"field days. (p. {item['page']})" in text
+
+
+# ---- what the model is sent -------------------------------------------------------
+# Citations are added after the answer: everything the model is sent stays as it was before them. This is the digest of
+# every request of one turn (fixed prompt, searched passages, tool definitions and results, a quoted passage), taken
+# from the code without citations. A deliberate change of the prompt or of a tool's output updates it.
+SENT = "e6df251f0908624a"
+
+
+def test_the_model_is_sent_nothing_for_citations(app, engine):
+    app.CFG["fixed_limit"] = 4000   # sections are left out, so the automatic search has something to add
+    engine.script(call("get_table", number="1"), call("read_section", section="Introduction"),
+                  call("search", query="results accuracy"), say("Done."))
+    app.chat_turn(ask("What are the main results?"), lambda e: None,
+                  [[{"type": "quote", "text": "some [b5] words", "page": 1, "block_id": "b2"}]])
+    sent = [[r["body"]["messages"], r["body"].get("tools")] for r in engine.chat_requests()]
+    assert len(sent) == 4
+    assert hashlib.sha256(json.dumps(sent).encode()).hexdigest()[:16] == SENT
+
+
+def test_the_tables_of_a_pack_count_as_the_blocks_text(app, tmp_path, monkeypatch):
+    doc = {"title": "Kilns", "pages": [[0, 612, 792]] * 2, "blocks": [
+        {"id": "b1", "page": 1, "type": "paragraph", "text": "We fired pots in two kilns."},
+        {"id": "b2", "page": 2, "type": "table", "label": "Table 1", "text": "kiln cracked pots 1? "}]}
+    make_package(tmp_path / "library", PAPER_ID, doc)
+    monkeypatch.setitem(app.CFG, "data_dir", tmp_path)
+    path = app.lib().blocks_path(PAPER_ID)
+    (path.parent / "pack.json").write_text(json.dumps({
+        "by": "claude", "blocks_sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+        "tables": [{"block": "b2", "text": "- kiln = updraught; cracked pots = 17"}]}))
+    app.lib().mark_pack(PAPER_ID, "v1")
+    got = app.cite_answer(PAPER_ID, "The updraught kiln had 17 cracked pots.", [app.build_fixed(PAPER_ID)[0]], [], ())
+    assert [i["id"] for i in got["items"]] == ["b2"] and got["uncited"] == []
