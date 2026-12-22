@@ -1,22 +1,26 @@
 """The table-reading queue: every table of every ready paper is read from a picture by the small model, in the
 background, and only while nobody is using the model.
 
-One worker thread. Each table is one request to the engine, made while holding the app's question lock (`gate`):
-the engine has one slot, and a table request replaces what it holds, so a table and an answer can never overlap.
-The lock is taken without waiting, and only when no question has come for `idle` seconds, the model loaded is the
-reading model with pictures on, and no switch is under way. A question or a model switch calls `yield_now()` before
-it takes the lock: the queue then closes its connection to the engine (llama-server stops computing for a client
-that went away), stores nothing for that table, lets go of the lock and puts the table back in line. Chat always wins,
-and a table of 15 to 150 s on the real model is never waited for.
+One worker thread chooses the tables and makes their pictures; each request to the engine then runs in its own thread.
+The engine has several slots on one shared context window: slot 0 is the chat's and keeps its paper, the tables pin the
+others (`id_slot`), so up to as many tables as there are such slots are read at once. No table takes the app's question
+lock. One is started only while that lock is free (no answer, warm-up or switch), no question has come for `idle`
+seconds, and the model loaded is the reading model with pictures on. A question or a warm-up calls `yield_now()`: all
+tables in flight but the one furthest along are cut off (the connection is closed and llama-server stops computing for
+a client that went away), nothing is stored for them and they are back in line; the one left goes on beside the answer.
+A switch, a delete and the app stopping cut all of theirs and wait until the requests have ended. With an engine whose
+slots the app does not know (`slots()` is 0) there is one table at a time, and a question cuts it too.
 
 Readings are cached by `tableread.Store`. The paper's text changes once, when its last table has a record: the queue
 then tells the library (`mark_tables`), which applies the readings from then on. Until that, the model sees the
 parser's text for every table, because each change of the text costs the model a full re-read of the paper.
 
-Nothing here loads, switches or stops a model. Standard library only (tableread brings PyMuPDF).
+Nothing here loads, switches or stops a model. Standard library only (tableread brings PyMuPDF; regionpic the size of
+a picture in tokens).
 """
 import http.client
 import json
+import math
 import os
 import socket
 import subprocess
@@ -27,6 +31,7 @@ import time
 from pathlib import Path
 from urllib.parse import urlparse
 
+import regionpic
 import tableread
 
 IDLE = 10.0           # seconds without a question before a table may be read
@@ -42,6 +47,27 @@ MAX_OUT = 64 * 1024 * 1024   # bytes of a child's answer (the jobs) that are rea
 MAX_PNG = 16 * 1024 * 1024   # bytes of a picture that are read
 TABLEREAD = Path(__file__).with_name("tableread.py")
 HTTP_TIMEOUT = 600    # seconds the engine may stay silent: a table took up to 150 s on the 9B
+ERASE_LIMIT = 5       # seconds to empty a table's slot afterwards
+PROMPT_TOKENS = 600   # a table request's text beside its picture: the prompt and the chat template, rounded up
+
+
+def table_tokens(job):
+    """The most one table can occupy of the shared window: its picture at the size tableread.render gives this box
+    (counted as regionpic.image_tokens does, the finest tiling), the prompt, and the answer's own cap."""
+    x0, y0, x1, y1 = job["box"]
+    w, h = max(x1 - x0, 1), max(y1 - y0, 1)
+    scale = min(tableread.DPI / 72, math.sqrt(tableread.MAX_PIXELS / (w * h)), tableread.MAX_SIDE / max(w, h))
+    picture = math.ceil(w * scale / regionpic.TOKEN_SIDE) * math.ceil(h * scale / regionpic.TOKEN_SIDE) + regionpic.TOKEN_EXTRA
+    return picture + PROMPT_TOKENS + tableread.request_body(b"", job["words"])["max_tokens"]
+
+
+def memory_pressure():
+    """macOS's own level: 1 normal, 2 warning, 4 critical. Anything that cannot be asked counts as normal."""
+    try:
+        return int(subprocess.run(["/usr/sbin/sysctl", "-n", "kern.memorystatus_vm_pressure_level"],
+                                  capture_output=True, text=True, timeout=5).stdout)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return 1
 
 # What a kept table's reason says, in words a reader of the context panel understands.
 KEPT_WHY = {"unverified_numbers": "a number did not match the PDF", "lost_numbers": "numbers were missing from the reading",
@@ -73,7 +99,7 @@ class ReadError(Exception):
     """The engine answered, but not with a reading."""
 
 
-def _read_stream(r):
+def _read_stream(r, progress=None):
     """The streamed answer as the reply a non-streamed one would be: {"choices": [{"finish_reason", "message"}]}.
     A reading that runs away (tableread.degenerate) is cut here: the reply carries finish_reason "degenerate", and
     the caller closing the socket is what tells the engine to stop computing."""
@@ -93,6 +119,8 @@ def _read_stream(r):
             piece = (ch.get("delta") or {}).get("content")
             if piece:
                 text.append(piece)
+                if progress:
+                    progress()
                 if "\n" in piece and tableread.degenerate("".join(text)):
                     return {"choices": [{"finish_reason": "degenerate", "message": {"content": "".join(text)}}]}
             finish = ch.get("finish_reason") or finish
@@ -101,10 +129,11 @@ def _read_stream(r):
     return {"choices": [{"finish_reason": finish, "message": {"content": "".join(text)}}]}
 
 
-def post_chat(url, body, stop, timeout=HTTP_TIMEOUT):
+def post_chat(url, body, stop, timeout=HTTP_TIMEOUT, progress=None):
     """POST the (streamed) request to the engine's chat endpoint and return the reply. The call runs in a helper
     thread while this one looks at `stop()` every 0.1 s: when it turns true the socket is shut down, which ends the
-    request at once (the engine sees the client go away) and raises Aborted."""
+    request at once (the engine sees the client go away) and raises Aborted. `progress()` is called for every piece
+    of the answer."""
     u = urlparse(url)
     conn = http.client.HTTPConnection(u.hostname, u.port or 80, timeout=timeout)
     conn.connect()   # first, and the socket kept: an answer that says "Connection: close" makes conn drop its own reference
@@ -116,7 +145,7 @@ def post_chat(url, body, stop, timeout=HTTP_TIMEOUT):
             conn.request("POST", "/v1/chat/completions", json.dumps(body), {"Content-Type": "application/json"})
             r = conn.getresponse()
             if r.status == 200:
-                box["reply"] = _read_stream(r)
+                box["reply"] = _read_stream(r, progress)
             else:
                 box["status"], box["data"] = r.status, r.read()
         except BaseException as e:   # reported to the caller below, whatever it is
@@ -150,16 +179,52 @@ def one_line(e):
     return " ".join(f"{type(e).__name__}: {e}".split())[:200]
 
 
+def erase_slot(url, slot):
+    """Empty a slot, so a finished table does not go on occupying the shared window. A failure costs nothing but
+    room, so it is ignored."""
+    u = urlparse(url)
+    conn = http.client.HTTPConnection(u.hostname, u.port or 80, timeout=ERASE_LIMIT)
+    try:
+        conn.request("POST", f"/slots/{int(slot)}?action=erase", "{}", {"Content-Type": "application/json"})
+        conn.getresponse().read()
+    except (OSError, http.client.HTTPException):
+        pass
+    finally:
+        conn.close()
+
+
+class Flight:
+    """One table request under way."""
+    def __init__(self, pid, job, slot):
+        self.pid, self.job, self.slot = pid, job, slot
+        self.tokens = table_tokens(job)
+        self.expect = tableread.estimate_tokens(job["words"]) if job["words"] else tableread.MAX_TOKENS
+        self.got = 0                 # pieces of the answer so far, about one token each
+        self.started = time.monotonic()
+        self.cut = threading.Event()
+
+    def piece(self):
+        self.got += 1
+
+    def along(self):
+        """How far along it is, for choosing the one that goes on: share of the expected answer, then age."""
+        return self.got / self.expect, -self.started
+
+
 class TableQueue:
     def __init__(self, *, library, store, gate, engine_url, engine_state, identity, forget=None, idle=IDLE,
-                 retry_pause=RETRY_PAUSE, post=None, hold_off=None, applied=None, open_paper=None):
+                 retry_pause=RETRY_PAUSE, post=None, hold_off=None, applied=None, open_paper=None, slots=None,
+                 room=None, pressure=memory_pressure):
         """`library`: library.Library (ready papers, their files, mark_tables). `store`: tableread.Store. `gate`:
         the question lock. `engine_url()`: where the engine is. `engine_state()` -> (ok, why): whether the reading
         model is loaded with pictures on and no switch is under way, and if not, why in plain words. `identity()`:
         what the READING model's files are (see tableread.reader_version), None when they cannot be read; it
-        names no launch, so it is known while another model is loaded. `forget()`: called under the lock before a
-        table is sent, to say the slot no longer holds the paper (papercache.PaperCache.forget). `post(body, stop)`
-        replaces the engine call (tests). `hold_off()`: true while something that outranks table reading (a warm-up)
+        names no launch, so it is known while another model is loaded. `slots()`: how many slots beside the chat's
+        the loaded model has for tables (engine.ModelManager.table_slots); 0: one table at a time, on whatever slot
+        the engine picks. `room()`: the tokens of the shared window free beside a full chat (None: no limit known).
+        `pressure()`: memory_pressure; above 1, one table at a time. `forget()`: called before a table is sent to an
+        engine with `slots()` 0, to say the slot no longer holds the paper (papercache.PaperCache.forget).
+        `post(body, stop, progress)` replaces the engine call (tests). `hold_off()`: true while something that outranks table reading (a warm-up)
         is pending or running; no table is started then. `applied(pid)`: called, without waiting, when the paper's
         readings were just applied, so its text is no longer the one the model has read. `open_paper()`: the id of the
         paper the reader has open (None when unknown); its unread tables are chosen before the others, table by table."""
@@ -167,10 +232,11 @@ class TableQueue:
         self._url, self._engine_state, self._identity, self._forget = engine_url, engine_state, identity, forget
         self._hold_off, self._applied, self._open_paper = hold_off, applied, open_paper
         self.idle, self.retry_pause = idle, retry_pause
-        self._post = post or (lambda body, stop: post_chat(self._url(), body, stop))
+        self._slots, self._room, self._pressure = slots or (lambda: 0), room or (lambda: None), pressure
+        self._post = post or (lambda body, stop, progress: post_chat(self._url(), body, stop, progress=progress))
         self._cond = threading.Condition()
         self._last_activity = float("-inf")   # when a question or a switch last asked the queue to give way
-        self._holding = False                 # the worker holds the question lock for a table
+        self._flights = {}                    # (paper, block) -> Flight
         self._stop = threading.Event()
         self._wake = threading.Event()
         self._thread = None
@@ -192,7 +258,7 @@ class TableQueue:
         self._thread.start()
 
     def stop(self):
-        """End the worker: a request in flight is cut off (it comes back as an abort), so this returns quickly."""
+        """End the worker: requests in flight are cut off (they come back as aborts), so this returns quickly."""
         self._stop.set()
         self._wake.set()
         with self._child_lock:
@@ -201,6 +267,7 @@ class TableQueue:
         t, self._thread = self._thread, None
         if t is not None:
             t.join(30)
+        self.yield_all()
 
     # ---- giving way ----------------------------------------------------------------
     def note_activity(self):
@@ -209,21 +276,38 @@ class TableQueue:
             self._last_activity = time.monotonic()
 
     def yield_now(self, timeout=YIELD_WAIT):
-        """Called before taking the question lock (a question, a switch, a delete): the queue cuts off a table in
-        flight and holds nothing back for `idle` seconds. Returns once the queue no longer holds the lock (False
-        if it still does after `timeout`)."""
-        end = time.monotonic() + timeout
+        """Called before a question or a warm-up takes the question lock: every table in flight but the one furthest
+        along is cut off and none is started for `idle` seconds. Returns once the cut requests have ended (False if
+        they have not after `timeout`). With `slots()` 0 the one table is cut as well: it has the chat's slot."""
+        keep = 1 if self._slots() else 0
         with self._cond:
             self._last_activity = time.monotonic()
-            while self._holding and time.monotonic() < end:
-                self._cond.wait(max(0.01, end - time.monotonic()))
-            return not self._holding
+            going = sorted((f for f in self._flights.values() if not f.cut.is_set()), key=Flight.along, reverse=True)
+            return self._cut(going[keep:], timeout)
+
+    def yield_all(self, paper=None, timeout=YIELD_WAIT):
+        """Cut off every table in flight (of one paper only, when given) and wait until the requests have ended: a
+        model switch, a paper delete and the app stopping."""
+        with self._cond:
+            self._last_activity = time.monotonic()
+            return self._cut([f for f in self._flights.values() if paper is None or f.pid == paper], timeout)
+
+    def _cut(self, flights, timeout):
+        """The caller holds `_cond`."""
+        for f in flights:
+            f.cut.set()
+        end = time.monotonic() + timeout
+        while True:
+            left = [f for f in self._flights.values() if f.cut.is_set()]
+            if not left or time.monotonic() >= end:
+                return not left
+            self._cond.wait(max(0.01, end - time.monotonic()))
 
     def yield_if_reading(self, timeout=YIELD_WAIT):
-        """`yield_now` for a caller that is not a question (the warm-up): cuts a table in flight, but when none is,
-        starts no quiet time, so the tables are not held back for nothing."""
+        """`yield_now` for a caller that is not a question (the warm-up): cuts tables in flight, but when there is
+        none, starts no quiet time, so the tables are not held back for nothing."""
         with self._cond:
-            if not self._holding:
+            if not self._flights:
                 return True
         return self.yield_now(timeout)
 
@@ -258,7 +342,7 @@ class TableQueue:
                "kept_why": sorted({KEPT_WHY.get(r, KEPT_WHY["unknown"]) for r in reasons})}
         if not pending:
             return {**out, "state": "done", "why": ""}
-        if self._working == pid and not self._why:
+        if any(f.pid == pid for f in list(self._flights.values())) or self._working == pid and not self._why:
             return {**out, "state": "reading", "why": ""}
         why = self._why or (f"waiting for the tables of an earlier paper" if self._working else "waiting to start")
         return {**out, "state": "waiting", "why": why}
@@ -273,7 +357,8 @@ class TableQueue:
                 self._why = "the table reader hit an error; trying again"
                 print(f"[tables] {one_line(e)}", file=sys.stderr, flush=True)
             if not worked:
-                self._working = None
+                if not self._flights:
+                    self._working = None
                 self._wake.wait(POLL)
                 self._wake.clear()
 
@@ -397,7 +482,7 @@ class TableQueue:
                 pass
 
     def _step(self):
-        """One look at the whole library; reads at most one table. True when it did something (look again at once)."""
+        """One look at the whole library; starts at most one table. True when it did something (look again at once)."""
         ident = self._identity()
         version = tableread.reader_version(ident) if ident is not None else None
         self._version = version
@@ -406,6 +491,10 @@ class TableQueue:
             self._plans.pop(gone, None)
         todo, open_todo = None, None
         open_id = self._open_paper() if self._open_paper is not None else None
+        # Taken before the pending tables are looked up: a flight stores its record and only then leaves, so a table
+        # is either still listed here or no longer pending.
+        with self._cond:
+            flying = set(self._flights)
         for m in papers:
             jobs = self._jobs(m)
             if not jobs or version is None:
@@ -415,12 +504,15 @@ class TableQueue:
             pending = set(self.store.pending(m["id"], [j["block"] for j in jobs], version, {j["block"]: j["hash"] for j in jobs}))
             if pending and m.get("tables_version") == version:
                 # a reading went stale (the paper was parsed again): readings apply all together or not at all
-                self._mark(m["id"], None)
+                with self._mutex:
+                    self._mark(m["id"], None)
             if not pending:
                 if m.get("tables_version") != version:   # a stop between the last record and the mark, or a new reader
-                    self._mark(m["id"], version)
+                    with self._mutex:
+                        self._mark(m["id"], version)
                 continue
-            first = next((j for j in jobs if j["block"] in pending and not j.get("shares")), None)   # a shared table waits for its first
+            first = next((j for j in jobs if j["block"] in pending and not j.get("shares")   # a shared table waits for its first
+                          and (m["id"], j["block"]) not in flying), None)
             if todo is None and first:
                 todo = (m, first)
             if first and m["id"] == open_id:
@@ -428,7 +520,8 @@ class TableQueue:
         # chosen per table, so a paper opened mid-way gets the next table; a deleted or unknown id is never in `papers`
         todo = open_todo or todo
         if todo is None:
-            self._why = ""
+            if not flying:
+                self._why = ""
             return False
         if self._hold_off is not None and self._hold_off():
             self._why = "waiting while the open paper is read into the model"
@@ -444,15 +537,32 @@ class TableQueue:
         if now - self._last_activity < self.idle:
             self._why = "waiting until questions have paused"
             return False
-        return self._read(*todo, version, now)
+        return self._start(*todo, version, now)
 
-    def _read(self, m, job, version, decided):
+    def _may_add(self, job):
+        """Whether one more table may go beside those in flight. The first always may."""
+        with self._cond:
+            flights = list(self._flights.values())
+        if not flights:
+            return True
+        if len(flights) >= self._slots() or self._pressure() > 1:
+            return False
+        # The window arithmetic. The chat's slot may fill up to its own limit (40,960 of 65,536 tokens for the 9B),
+        # so the tables together, each at its worst (table_tokens: at most about 5,100 for a 4 Mpx picture, 600 of
+        # text and a 4,096 answer), must fit the rest (24,576): two of the largest, or the usual four of about 2,700.
+        room = self._room()
+        return room is None or sum(f.tokens for f in flights) + table_tokens(job) <= room
+
+    def _start(self, m, job, version, decided):
         pid = m["id"]
-        self._working = pid
         if not tableread.fits(job["words"]):   # it would run into the token ceiling after minutes of the engine's time
+            self._working = pid
             self._keep(m, job, version, "too_large")
             self._why = ""
             return True
+        if not self._may_add(job):
+            return False
+        self._working = pid
         try:
             png = self._render(self.lib.pdf_path(pid), job)
         except Aborted:
@@ -462,35 +572,59 @@ class TableQueue:
             self._keep(m, job, version, "render_failed")
             self._why = ""
             return True
+        # The question lock is only looked at, never kept: holding it for an instant means no answer, warm-up or
+        # switch is under way at the moment the table joins the ones a later yield cuts.
         if not self.gate.acquire(blocking=False):
             self._why = "an answer is being written"
             return False
-        with self._cond:
-            if self._last_activity >= decided:   # a question came while the picture was made
-                self.gate.release()
-                self._why = "waiting until questions have paused"
-                return False
-            self._holding = True
         try:
-            self._why = ""
-            if self._forget:
-                self._forget()   # the slot is about to hold a picture, not the paper
-            stop = lambda: self._stop.is_set() or self._last_activity >= decided   # noqa: E731
+            ok, why = self._engine_state()   # again: a switch may have begun while the picture was made
+            with self._cond:
+                if self._stop.is_set() or self._last_activity >= decided:   # a question came meanwhile
+                    self._why = "waiting until questions have paused"
+                    return False
+                if not ok:
+                    self._why = why
+                    return False
+                n = self._slots()
+                used = {f.slot for f in self._flights.values()}
+                slot = next((i for i in range(1, n + 1) if i not in used), None)
+                if n and slot is None:
+                    return False
+                if slot is None and self._forget:
+                    self._forget()   # the chat's own slot is about to hold a picture, not the paper
+                flight = self._flights[pid, job["block"]] = Flight(pid, job, slot)
+                self._why = ""
+            threading.Thread(target=self._fly, args=(flight, m, version, png), daemon=True, name="table-read").start()
+        finally:
+            self.gate.release()
+        return True
+
+    def _fly(self, flight, m, version, png):
+        job = flight.job
+        stop = lambda: self._stop.is_set() or flight.cut.is_set()   # noqa: E731
+        post = lambda body: self._post(body if flight.slot is None else {**body, "id_slot": flight.slot}, stop, flight.piece)   # noqa: E731
+        try:
             try:
-                rec = tableread.read_one(job, png, lambda body: self._post(body, stop))
+                rec = tableread.read_one(job, png, post)
             except Aborted:
-                return True   # not a failure and not counted: the table stays first in line
+                return   # not a failure and not counted: the table stays in line
             except Exception as e:
-                self._failed(m, job, version, e)
-                return True
+                if not flight.cut.is_set():
+                    self._failed(m, job, version, e)
+                return
             self._store(m, job, version, rec)
             self._problem = ""
-            return True
+        except Exception as e:   # storing it failed: it is read again after a pause
+            self._pause_until = time.monotonic() + self.retry_pause
+            print(f"[tables] {flight.pid}/{job['block']}: {one_line(e)}", file=sys.stderr, flush=True)
         finally:
-            self.gate.release()   # before the waiter is told, or its non-blocking take would still find it held
+            if flight.slot is not None and not self._stop.is_set():
+                erase_slot(self._url(), flight.slot)
             with self._cond:
-                self._holding = False
+                del self._flights[flight.pid, job["block"]]
                 self._cond.notify_all()
+            self._wake.set()
 
     def _failed(self, m, job, version, error):
         key = (m["id"], job["block"])
@@ -527,6 +661,9 @@ class TableQueue:
                 self._mark(pid, version)
 
     def _mark(self, pid, version):
+        cur = self.lib.get(pid)
+        if cur is not None and cur.get("tables_version") == version:
+            return   # already said: two tables of a paper can finish at once, and it is applied once
         if self.lib.mark_tables(pid, version) and self._applied is not None:
             self._applied(pid)
 

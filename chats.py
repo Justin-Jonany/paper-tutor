@@ -492,6 +492,31 @@ class ChatStore:
             msgs = self._with_siblings(cid, rows)
         return (msgs[0] if q_id else None), msgs[-1]
 
+    def remap_blocks(self, paper_id, moved):
+        """A paper was parsed again and block ids changed (`moved`: {old id: new id, or None when the block cannot
+        be told}): highlights and the attachments of questions follow their blocks, or lose the id rather than name
+        another block. Their page, rects, box and quoted text are their own and stay."""
+        def lead(m):
+            new = moved.get(m.group(1), m.group(1))
+            return f"[{new}] " if new else ""
+        with self._tx() as db:
+            for row in db.execute("SELECT id, block_id FROM highlights WHERE paper_id = ?", (paper_id,)).fetchall():
+                if row["block_id"] in moved:
+                    db.execute("UPDATE highlights SET block_id = ? WHERE id = ?", (moved[row["block_id"]], row["id"]))
+            rows = db.execute("SELECT m.id, m.meta FROM messages m JOIN chats c ON c.id = m.chat_id "
+                              "WHERE c.paper_id = ? AND m.role = 'user'", (paper_id,)).fetchall()
+            for row in rows:
+                meta = json.loads(row["meta"])
+                atts = meta.get("attachments") or []
+                before = json.dumps(atts)
+                for a in atts:
+                    if a.get("type") == "quote" and a.get("block_id") in moved:
+                        a["block_id"] = moved[a["block_id"]]
+                    elif a.get("type") == "region" and a.get("text"):   # each line of its text is led by the block's id
+                        a["text"] = re.sub(r"(?m)^\[(b[0-9]+)\] ", lead, a["text"])
+                if json.dumps(atts) != before:
+                    db.execute("UPDATE messages SET meta = ? WHERE id = ?", (json.dumps(meta), row["id"]))
+
     def set_attachments(self, mid, attachments):
         """Replace the attachments stored on a question (what a regenerated answer's model showed of its regions)."""
         with self._tx() as db:

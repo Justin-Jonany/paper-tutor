@@ -757,3 +757,130 @@ def test_a_cache_that_cannot_be_read_shows_a_fixed_phrase_and_logs_the_detail(ri
     s = rig.state("p")
     assert s["why"] == "the table cache could not be read" and "/Users" not in json.dumps(s)
     assert "/Users/someone/data/tables.db" in capsys.readouterr().err
+
+
+# ---- several slots: tables side by side (see the module's docstring) ------------------------------
+def by_picture(monkeypatch, rig, engine, **replies):
+    """Answer each table request with the reading of the table in its picture, whatever order they arrive in.
+    `replies`: {"t<k>": TableReply} for a first try of table k that is answered differently."""
+    import base64
+    pictures = {}
+    real = T.read_one
+
+    def spy(job, png, post):
+        k = int(next(w for w in job["words"] if w.endswith(".5")).split(".")[0]) // 10 - 1
+        pictures[png] = k
+        return real(job, png, post)
+    monkeypatch.setattr(T, "read_one", spy)
+    first = {int(name[1:]): r for name, r in replies.items()}
+
+    def answer(body):
+        url = body["messages"][0]["content"][0]["image_url"]["url"]
+        k = pictures[base64.b64decode(url.split(",", 1)[1])]
+        return first.pop(k, None) or right(k)
+    engine.table_default = answer
+
+
+def held(k):
+    return TableReply(text=markdown(rows_of(k)), gate=threading.Event())
+
+
+def several(rig, **kw):
+    return rig.make(slots=lambda: 4, pressure=lambda: 1, **kw)
+
+
+def flying(rig):
+    return len(rig.queue._flights)
+
+
+def test_four_tables_are_read_at_once_each_on_its_own_slot_and_the_paper_is_applied_once(rig, engine, monkeypatch):
+    rig.paper("p", 6)
+    replies = {f"t{k}": held(k) for k in range(4)}
+    by_picture(monkeypatch, rig, engine, **replies)
+    applied = []
+    several(rig, applied=applied.append).start()
+    assert wait_for(lambda: engine.table_log.count("start") == 4, LONG), engine.table_log
+    time.sleep(0.6)   # a few turns of the worker: no fifth one
+    assert flying(rig) == 4 and engine.table_log.count("start") == 4
+    assert sorted(engine.table_slots) == [1, 2, 3, 4] and rig.forgets == 0
+    assert not rig.gate.locked()   # no table takes the question lock
+    s = rig.state("p")
+    assert s["state"] == "reading" and (s["done"], s["total"]) == (0, 6)
+    for r in replies.values():
+        r.gate.set()
+    assert wait_for(lambda: rig.marked("p"), LONG)
+    assert len(rig.records("p")) == 6 and engine.table_log.count("start") == 6 and applied == ["p"]
+    assert {r["status"] for r in rig.records("p").values()} == {"same"}
+    assert wait_for(lambda: flying(rig) == 0, LONG)
+    erased = [r["path"] for r in engine.requests if "action=erase" in r["path"]]
+    assert len(erased) == 6 and set(erased) <= {f"/slots/{i}?action=erase" for i in (1, 2, 3, 4)}   # never the chat's slot 0
+
+
+def test_a_question_cuts_all_but_the_one_furthest_along_and_every_table_ends_with_one_record(rig, engine, monkeypatch):
+    rig.paper("p", 4)
+    ahead = TableReply(text=markdown(rows_of(2)), hold=threading.Event())   # has written its whole answer, not finished
+    by_picture(monkeypatch, rig, engine, t0=held(0), t1=held(1), t2=ahead, t3=held(3))
+    several(rig, idle=1.0).start()
+    assert wait_for(lambda: engine.table_log.count("start") == 4 and any(f.got for f in list(rig.queue._flights.values())), LONG)
+    with rig.gate:   # the question
+        assert rig.queue.yield_now() is True
+        assert flying(rig) == 1 and [f.got > 0 for f in rig.queue._flights.values()] == [True]
+        assert rig.queue.yield_now() is True and flying(rig) == 1   # asked again each turn of the wait: the same one stays
+        assert wait_for(lambda: engine.table_log.count("cut") == 3, LONG)
+        time.sleep(1.5)   # longer than the quiet time, but the answer is still being written
+        assert engine.table_log.count("start") == 4 and rig.records("p") == {}
+        ahead.hold.set()   # the one left finishes beside the answer
+        assert wait_for(lambda: len(rig.records("p")) == 1, LONG)
+        time.sleep(0.6)
+        assert engine.table_log.count("start") == 4   # and no other takes its place
+    assert rig.queue._failures == {} and rig.queue._pause_until == 0.0
+    assert wait_for(lambda: rig.marked("p"), LONG)
+    assert len(rig.records("p")) == 4 and engine.table_log.count("start") == 7 and engine.table_log.count("done") == 4
+
+
+def test_a_switch_cuts_every_table_and_a_delete_only_its_papers(rig, engine, monkeypatch):
+    rig.paper("a", 2, base=0, added="2026-01-01T00:00:00+00:00")
+    rig.paper("b", 2, base=2, added="2026-02-01T00:00:00+00:00")
+    by_picture(monkeypatch, rig, engine, **{f"t{k}": held(k) for k in range(4)})
+    several(rig, idle=3600).start()
+    rig.queue._last_activity = float("-inf")
+    assert wait_for(lambda: flying(rig) == 4, LONG)
+    assert rig.queue.yield_all("a") is True
+    assert sorted(pid for pid, _ in rig.queue._flights) == ["b", "b"]
+    assert rig.queue.yield_all() is True and flying(rig) == 0
+    assert wait_for(lambda: engine.table_log.count("cut") == 4, LONG) and rig.records("a") == rig.records("b") == {}
+
+
+def test_when_memory_is_short_tables_are_read_one_at_a_time(rig, engine, monkeypatch):
+    rig.paper("p", 3)
+    first = held(0)
+    by_picture(monkeypatch, rig, engine, t0=first)
+    rig.make(slots=lambda: 4, pressure=lambda: 2).start()
+    assert wait_for(lambda: engine.table_log == ["start"], LONG)
+    time.sleep(0.6)
+    assert engine.table_log == ["start"]
+    first.gate.set()
+    assert wait_for(lambda: rig.marked("p"), LONG)
+    assert engine.table_log == ["start", "done"] * 3
+
+
+def test_only_as_many_tables_as_fit_the_free_part_of_the_window_are_read_at_once(rig, engine, monkeypatch):
+    rig.paper("p", 4)
+    replies = {f"t{k}": held(k) for k in range(4)}
+    by_picture(monkeypatch, rig, engine, **replies)
+    monkeypatch.setattr(tablequeue, "table_tokens", lambda job: 1000)
+    several(rig, room=lambda: 2500).start()
+    assert wait_for(lambda: engine.table_log.count("start") == 2, LONG)
+    time.sleep(0.6)
+    assert engine.table_log.count("start") == 2
+    for r in replies.values():
+        r.gate.set()
+    assert wait_for(lambda: rig.marked("p"), LONG)
+
+
+def test_a_tables_share_of_the_window_counts_its_picture_its_prompt_and_its_answer_cap():
+    small = tablequeue.table_tokens({"box": [0, 0, 72, 72], "words": ["1"]})   # 300 x 300 px: 11 x 11 tiles of 28
+    assert small == 121 + 8 + tablequeue.PROMPT_TOKENS + T.request_body(b"", ["1"])["max_tokens"]
+    # the largest picture and the longest answer: two such tables still fit beside a full 40960 chat in 65536
+    largest = tablequeue.table_tokens({"box": [0, 0, 600, 800], "words": []})
+    assert 9000 < largest and 2 * largest <= 65536 - 40960

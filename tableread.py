@@ -245,7 +245,7 @@ def table_jobs(pdf_path, blocks):
         link = {}
         for k in set(shares.values()):
             members = [k] + [i for i, r in shares.items() if r == k]
-            tag = hashlib.sha256(json.dumps(sorted((planned[m][0]["id"], block_hash(planned[m][0])) for m in members)).encode()).hexdigest()[:8]
+            tag = hashlib.sha256(json.dumps(sorted(block_hash(planned[m][0]) for m in members)).encode()).hexdigest()[:8]
             link.update({m: tag for m in members})
         for i, (b, fallback, box) in enumerate(planned):
             page, words = doc[b["page"] - 1], cache[b["page"]]
@@ -1285,6 +1285,32 @@ class Store:
                                    (pid, version)).fetchall()
         out = Counter(r[0] or "unknown" for r in rows if hashes is None or (r[2] and r[2] == hashes.get(r[1])))
         return dict(out)
+
+    def rekey(self, pid, hashes):
+        """After a paper was parsed again its blocks may have new ids: move each reading to the block ({block id:
+        block_hash} of the new parse) whose text, page and box it was made for, so an unchanged table is not read
+        again. A reading that matches no block keeps its id unless a moved one needs it."""
+        _ids(pid, hashes)
+        now_at = {h: b for b, h in hashes.items()}
+        with self._lock:
+            rows = [dict(r) for r in self.db.execute("SELECT * FROM readings WHERE paper = ?", (pid,)).fetchall()]
+            moves = [(r, now_at.get(r["jobhash"].split(":")[0])) for r in rows]
+            if all(b is None or b == r["block"] or hashes.get(r["block"]) == r["jobhash"].split(":")[0] for r, b in moves):
+                return
+            out = {(r["block"], r["version"]): r for r, b in moves if b is None}
+            for r, b in moves:
+                if b is not None:
+                    keep = r["block"] if hashes.get(r["block"]) == r["jobhash"].split(":")[0] else b
+                    out[keep, r["version"]] = {**r, "block": keep}
+            self.db.execute("BEGIN IMMEDIATE")
+            try:
+                self.db.execute("DELETE FROM readings WHERE paper = ?", (pid,))
+                for r in out.values():
+                    self.db.execute(f"INSERT INTO readings ({', '.join(r)}) VALUES ({', '.join('?' * len(r))})", list(r.values()))
+            except BaseException:
+                self.db.execute("ROLLBACK")
+                raise
+            self.db.execute("COMMIT")
 
     def delete_paper(self, pid):
         _ids(pid)
