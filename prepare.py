@@ -752,16 +752,17 @@ def well_formed(pack):
 
 class Preparer:
     def __init__(self, *, library, gate, engine_url, engine_state, forget=None, hold_off=None, applied=None, idle=IDLE,
-                 retry_pause=RETRY_PAUSE, claude_timeout=CLAUDE_TIMEOUT, slot=None, slot_busy=None):
+                 retry_pause=RETRY_PAUSE, claude_timeout=CLAUDE_TIMEOUT, slot=None, slot_busy=None, tables_first=None):
         """`library()`: the library.Library. `gate`: the question lock. `engine_url()`: where the engine is.
         `engine_state()` -> (ok, why, model label, can see pictures): whether a model is loaded and ready. `forget()`:
         the engine's slot is about to hold something else than the paper. `hold_off()`: true while a warm-up is pending.
         `applied(pid)`: corrected tables changed the paper's text. `slot`: the engine slot the offline writer's requests name
-        (the chat's). `slot_busy()`: true while a table is being read on that slot."""
+        (the chat's). `slot_busy()`: true while a table is being read on that slot. `tables_first(picture)`: true while the table
+        reader is to go before the next request (tablequeue.TableQueue.turn); `picture`: that request carries one."""
         self.lib, self.gate, self._url, self._engine_state = library, gate, engine_url, engine_state
         self._forget, self._hold_off, self._applied = forget, hold_off, applied
         self.idle, self.retry_pause, self.claude_timeout = idle, retry_pause, claude_timeout
-        self._slot, self._slot_busy = slot, slot_busy
+        self._slot, self._slot_busy, self._tables_first = slot, slot_busy, tables_first
         self._mutex = threading.RLock()     # the jobs, and every file written into a package
         self._jobs = None                   # paper id -> job (the record on disk plus what only this run knows)
         self._hashes = {}                   # paper id -> ((mtime, size), sha-256 of blocks.json)
@@ -975,6 +976,11 @@ class Preparer:
     def writing(self):
         """Whether a request of the offline writer is under way, with the question lock."""
         return self._holding
+
+    def local_at_work(self):
+        """Whether a paper is queued for the offline writer: the table reader then reads one table at a time."""
+        with self._mutex:
+            return any(j["writer"] == "local" and j["state"] == "waiting" for j in self._load().values())
 
     def yield_if_working(self, timeout=YIELD_WAIT):
         """`yield_now` for the warm-up: cuts a request in flight, but starts no quiet time when there is none."""
@@ -1371,6 +1377,11 @@ class Preparer:
         if now - self._last_activity < self.idle:
             job["why"] = "waiting until questions have paused"
             return None
+        picture = isinstance(body["messages"][-1]["content"], list)
+        tables_first = lambda: self._tables_first is not None and self._tables_first(picture)   # noqa: E731
+        if tables_first():   # a pause of a second or so between two requests: the card goes on saying what is being done
+            job["why"] = ""
+            return None
         if not self.gate.acquire(blocking=False):
             job["why"] = "waiting for an answer to finish"
             return None
@@ -1385,6 +1396,8 @@ class Preparer:
                 job["why"] = "waiting for a table to be read"
                 return None
             job["why"] = ""
+            if tables_first():
+                return None
             if self._slot is not None:
                 body = {**body, "id_slot": self._slot}
             if self._forget:

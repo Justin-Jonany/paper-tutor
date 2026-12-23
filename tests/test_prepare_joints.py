@@ -218,6 +218,77 @@ def test_no_table_is_started_while_the_writer_has_a_request_under_way(app, engin
         app._tables.close()
 
 
+def test_a_table_gets_started_between_two_of_the_writers_requests(app, engine, local, tmp_path, monkeypatch):
+    monkeypatch.setattr(app, "_tables", None)
+    make_table_paper(tmp_path / "library", "tables", 2, tmp_path / "work")
+    monkeypatch.setattr(app.MODELS, "table_slots", lambda: 4)
+    path = local.lib().blocks_path(PID)
+    data = json.loads(path.read_text())
+    for i in range(3, 7):   # enough requests that the writer is nowhere near done when the table starts
+        data["sections"].append({"id": f"s{i}", "title": f"{i} Part"})
+        data["blocks"].append(dict(data["blocks"][0], id=f"b{i}", section=f"s{i}", text=f"Part {i} says something."))
+    path.write_text(json.dumps(data))
+    gate, held = threading.Event(), threading.Event()
+    engine.script(say(REPLY, pause_after=1, gate=gate))
+    engine.tables = [TableReply(text=markdown(rows_of(k)), hold=held) for k in (0, 1)]
+    local.request(PID, "local")
+    local.start()
+    monkeypatch.setattr(app, "PREP", local)
+    q = app.make_table_queue("on", 0.0)
+    monkeypatch.setattr(app, "TABLEQ", q)
+    try:
+        assert wait_for(lambda: local._holding, LONG)
+        q.start()
+        assert wait_for(lambda: q.paper_state("tables")["why"] == "waiting while a paper is being prepared", LONG)
+        gate.set()
+        assert wait_for(lambda: local.state(PID)["state"] == "ready", LONG), local.state(PID)
+        kinds = ["aid" if "response_format" in r["body"] else "table" for r in engine.chat_requests()]
+        assert kinds.index("table") == 1, kinds   # right after the request that was under way
+        assert engine.table_log == ["start"]      # one beside the writer, and it goes on
+        held.set()
+        assert wait_for(lambda: engine.table_log == ["start", "done", "start", "done"], LONG), engine.table_log
+    finally:
+        gate.set()
+        held.set()
+        q.stop()
+        app._tables.close()
+
+
+def test_beside_the_writer_one_table_is_read_at_a_time(queued, engine):
+    queued.paper("p", 2)
+    held = threading.Event()
+    engine.tables = [TableReply(text=markdown(rows_of(k)), hold=held) for k in (0, 1)]
+    at_work = [True]
+    queued.start(slots=lambda: 4, at_work=lambda: bool(at_work))
+    assert wait_for(lambda: engine.table_log == ["start"], LONG)
+    time.sleep(1.0)
+    assert engine.table_log == ["start"]
+    at_work.clear()
+    assert wait_for(lambda: engine.table_log == ["start", "start"], LONG), engine.table_log
+    held.set()
+
+
+def test_the_writer_is_told_to_wait_only_while_a_table_is_to_start_or_its_picture_is_going_in(queued, engine):
+    queued.paper("p", 1)
+    held = threading.Event()
+    engine.tables = [TableReply(text=markdown(rows_of(0)), gate=held)]
+    n = [4]
+    q = queued.make(slots=lambda: n[0])
+    assert not q.turn(False)   # nothing looked at yet
+    queued.gate.acquire()      # the writer has the lock
+    q.start()
+    assert wait_for(lambda: q.turn(False), LONG)
+    n[0] = 0
+    assert not q.turn(False)   # slots unknown: the writer goes first, as before
+    n[0] = 4
+    queued.gate.release()
+    assert wait_for(lambda: engine.table_log == ["start"], LONG)
+    assert q.turn(True) and not q.turn(False)   # a figure would be a second picture; text goes beside the table
+    held.set()
+    assert wait_for(lambda: queued.records("p"), LONG)
+    assert wait_for(lambda: not q.turn(False) and not q.turn(True), LONG)
+
+
 def test_the_writers_largest_request_fits_the_chats_share_of_the_window(app, engine, tmp_path, monkeypatch):
     """The 9B's window is the chat slot's limit plus room for the tables: the writer is on the chat slot, so it must
     stay under that limit, and then the tables' room is what it was."""

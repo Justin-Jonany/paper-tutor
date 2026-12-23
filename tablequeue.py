@@ -221,7 +221,7 @@ class Flight:
 class TableQueue:
     def __init__(self, *, library, store, gate, engine_url, engine_state, identity, forget=None, idle=IDLE,
                  retry_pause=RETRY_PAUSE, post=None, hold_off=None, applied=None, open_paper=None, slots=None,
-                 room=None, pressure=memory_pressure, skip=None, preparing=None, hold=None):
+                 room=None, pressure=memory_pressure, skip=None, preparing=None, hold=None, at_work=None):
         """`library`: library.Library (ready papers, their files, mark_tables). `store`: tableread.Store. `gate`:
         the question lock. `engine_url()`: where the engine is. `engine_state()` -> (ok, why): whether the reading
         model is loaded with pictures on and no switch is under way, and if not, why in plain words. `identity()`:
@@ -237,11 +237,14 @@ class TableQueue:
         paper the reader has open (None when unknown); its unread tables are chosen before the others, table by table.
         `skip(pid)`: true for a paper whose tables need no reading (prepare.py: a Claude pack settled them all).
         `hold(pid)`: true for a paper to leave alone for now (prepare.py: Claude is preparing it, tables included).
-        `preparing()`: true while the offline writer holds the question lock."""
+        `preparing()`: true while the offline writer holds the question lock. `at_work()`: true while it has a paper to
+        write; then no second table is started, and it lets one start between two of its requests (`turn`)."""
         self.lib, self.store, self.gate = library, store, gate
         self._url, self._engine_state, self._identity, self._forget = engine_url, engine_state, identity, forget
         self._hold_off, self._applied, self._open_paper = hold_off, applied, open_paper
         self._skip, self._preparing, self._hold = skip, preparing, hold
+        self._at_work = at_work
+        self._next = self._reached = False    # whether the last look found a table it would start, the lock being free
         self.idle, self.retry_pause = idle, retry_pause
         self._slots, self._room, self._pressure = slots or (lambda: 0), room or (lambda: None), pressure
         self._post = post or (lambda body, stop, progress: post_chat(self._url(), body, stop, progress=progress))
@@ -280,6 +283,7 @@ class TableQueue:
         t, self._thread = self._thread, None
         if t is not None:
             t.join(30)
+        self._next = False
         self.yield_all()
 
     # ---- giving way ----------------------------------------------------------------
@@ -333,6 +337,19 @@ class TableQueue:
         with self._cond:
             return bool(self._flights) and not self._slots()
 
+    def turn(self, picture):
+        """Asked by the offline writer before it takes the question lock for its next request: true while it should
+        wait. With no table in flight, while there is one to start; with one, only for a request with a picture while
+        the table's own is not yet taken in; with more (started before the writer was), until one is left. Never with
+        an engine whose slots are not known: there a table takes the chat's slot, and the writer goes first."""
+        if not self._slots():
+            return False
+        with self._cond:
+            going = [f for f in self._flights.values() if not f.done]
+            if not going:
+                return self._next
+            return len(going) > 1 or picture and not going[0].got
+
     def yield_if_reading(self, timeout=YIELD_WAIT):
         """`yield_now` for a caller that is not a question (the warm-up): cuts tables in flight, but when there is
         none, starts no quiet time, so the tables are not held back for nothing."""
@@ -384,10 +401,12 @@ class TableQueue:
     # ---- the worker ---------------------------------------------------------------------
     def _run(self):
         while not self._stop.is_set():
-            worked = False
+            worked, self._reached = False, False
             try:
                 worked = self._step()
+                self._next = self._reached
             except Exception as e:   # whatever happens, the queue keeps going and no question is ever failed by it
+                self._next = False
                 self._why = "the table reader hit an error; trying again"
                 print(f"[tables] {one_line(e)}", file=sys.stderr, flush=True)
             if not worked:
@@ -578,6 +597,7 @@ class TableQueue:
         if now - self._last_activity < self.idle:
             self._why = "waiting until questions have paused"
             return False
+        self._reached = True
         return self._start(*todo, version, now)
 
     def _mark_between_answers(self, pid, version):
@@ -597,6 +617,8 @@ class TableQueue:
             flights = list(self._flights.values())
         if not flights:
             return True
+        if self._at_work is not None and self._at_work() and any(not f.done for f in flights):
+            return False   # beside the offline writer, as beside a chat: one
         # One picture at a time is taken in: while the engine encodes one it serves nothing else, not even a question,
         # and cutting the request does not stop it, so pictures sent together make a question wait for all of them.
         if any(not f.got and not f.done for f in flights):

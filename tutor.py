@@ -299,7 +299,8 @@ def make_table_queue(mode="auto", idle=tablequeue.IDLE):
         room=lambda: MODELS.table_room(),
         hold_off=lambda: WARM is not None and WARM.blocking(), applied=lambda pid: WARM is not None and WARM.reread(pid),
         open_paper=lambda: OPEN_PAPER, skip=lambda pid: PREP is not None and PREP.skips_tables(pid),
-        preparing=lambda: PREP is not None and PREP.writing(), hold=lambda pid: PREP is not None and PREP.with_claude(pid))
+        preparing=lambda: PREP is not None and PREP.writing(), hold=lambda pid: PREP is not None and PREP.with_claude(pid),
+        at_work=lambda: PREP is not None and PREP.local_at_work())
 
 
 def discard_tables(pid):
@@ -516,7 +517,8 @@ def make_preparer(idle=prepare.IDLE):
         library=lib, gate=busy, engine_url=lambda: CFG["engine"], engine_state=prepare_engine_state, idle=idle,
         forget=lambda: (c := paper_cache()) and c.forget(), hold_off=lambda: WARM is not None and WARM.blocking(),
         applied=lambda pid: WARM is not None and WARM.reread(pid), slot=CHAT_SLOT,
-        slot_busy=lambda: TABLEQ is not None and TABLEQ.holds_chat_slot())
+        slot_busy=lambda: TABLEQ is not None and TABLEQ.holds_chat_slot(),
+        tables_first=lambda picture: TABLEQ is not None and TABLEQ.turn(picture))
 
 
 def paper_reparsed(pid):
