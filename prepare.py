@@ -72,6 +72,11 @@ MAX_EQUATIONS = 24
 LOCAL_CHARS = 9_000      # paper text in one local request
 LOCAL_SUMMARY_CHARS = 14_000
 LOCAL_TOKENS = 1800
+# A section part with less text than this gets no request of its own offline: such parts were over half of the section
+# requests on three papers, each answered at almost a full part's length. The prompt then shows the section's own first
+# sentence (lean.py) and the summary is given its text.
+LOCAL_TINY = 1000
+MAX_TERMS = 30           # of an offline pack; more push the outline out of the lean prompt
 MAX_FIGURES = 20
 MAX_IMAGE = 8 * 1024 * 1024
 MAX_FAILURES = 3         # tries at one local request before its part of the pack is left empty
@@ -302,6 +307,20 @@ class Checker:
                "questions": self.lines("questions", raw.get("questions"), self.question),
                "figures": figures}
         return out
+
+
+def fewer_terms(terms, data):
+    """An offline pack's terms: one of each, whatever its case and spacing (the first that passed), and at most
+    MAX_TERMS, those defined in the most sections first; both ties and the result in the paper's order."""
+    at = {b["id"]: (i, b.get("section")) for i, b in enumerate(data.get("blocks") or [])}
+    first, sections = {}, {}
+    for t in terms:
+        key = "".join(t["term"].split()).casefold()
+        first.setdefault(key, t)
+        sections.setdefault(key, set()).add(at[t["block"]][1])
+    place = lambda k: at[first[k]["block"]][0]   # noqa: E731
+    kept = sorted(first, key=lambda k: (-len(sections[k]), place(k)))[:MAX_TERMS]
+    return [first[k] for k in sorted((k for k in first if k in kept), key=place)]
 
 
 _TEX = re.compile(r"\\[a-zA-Z]+")
@@ -678,7 +697,8 @@ LOCAL_SYSTEM = ("You write reading aids for one part of a research paper. The te
 LOCAL_SECTION = """{text}
 
 Write, about the text above only:
-- text: 2 to 4 sentences: what this part covers, what it finds, what can be looked up there.
+- text: 2 to 4 sentences: what this part covers, what it finds, what can be looked up there. Start with the content \
+itself, not with "This section" or the like.
 - notes: up to 5 facts. block: the id in square brackets of the block that states it. quote: 5 to 20 words copied \
 exactly from that block. text: the fact in one sentence.
 - terms: up to 4 terms or abbreviations the text defines, with the defining block.
@@ -1040,10 +1060,17 @@ class Preparer:
             if len(parts) > 1:
                 units.append(("summary", "writing the summary", None))
         else:
+            plan["brief"] = []   # for the summary, in order: (unit, None), or (unit, the text of a part not asked about)
             for k, part in enumerate(p for s in secs for p in parts_of([s], LOCAL_CHARS)):
-                sec, blocks = part[0]
-                if any(b.get("type") != "figure" for b in blocks):
+                texts = [b for b in part[0][1] if b.get("type") != "figure"]
+                if not texts:
+                    continue
+                own = None
+                if sum(len(block_line(b)) for b in texts) < LOCAL_TINY:
+                    own = " ".join(" ".join((b.get("text") or "").split()) for b in texts)
+                else:
                     units.append((f"sec-{k}", "reading section by section", part))
+                plan["brief"].append((f"sec-{k}", own))
             figures = [b for s in secs for b in s["blocks"] if b.get("type") == "figure" and b.get("crop")][:MAX_FIGURES]
             units += [(f"fig-{b['id']}", "looking at figures", b) for b in figures]
             units.append(("summary", "writing the summary", None))
@@ -1308,7 +1335,10 @@ class Preparer:
             caption = next((b.get("text") or "" for b in data["blocks"] if b.get("id") == what.get("caption")), "")
             prompt = LOCAL_FIGURE.format(caption=defuse_markers(" ".join(caption.split()))[:1000] or "(none)")
         else:
-            texts = [u["answer"]["text"] for n, u in done.items() if n.startswith("sec-") and u.get("answer")]
+            answered = {n: u["answer"]["text"] for n, u in done.items() if n.startswith("sec-") and u.get("answer")}
+            if not answered and any(n.startswith("sec-") for n, _, _ in job["plan"]["units"]):
+                return {"answer": None}   # every request failed: there is no pack to sum up
+            texts = [t for n, own in job["plan"]["brief"] if (t := answered.get(n, own))]
             if not texts:
                 return {"answer": None}
             share = max(200, LOCAL_SUMMARY_CHARS // len(texts))
@@ -1418,7 +1448,9 @@ class Preparer:
                 eq_ids = {b["id"] for b in what[1]}
                 equations += [{"block": q["block"], "latex": q["latex"][:4000]} for q in map(_bare_ids, answer["equations"])
                               if isinstance(q, dict) and isinstance(q.get("block"), str) and q["block"] in eq_ids and isinstance(q.get("latex"), str)]
-        if job["writer"] == "local" and not any(u.get("answer") for n, u in done.items() if n.startswith("sec-")):
+        # nothing written: every section request failed, or there was no text at all
+        if (job["writer"] == "local" and not any(u.get("answer") for n, u in done.items() if n.startswith("sec-"))
+                and (any(n.startswith("sec-") for n in done) or not plan["brief"])):
             job.pop("plan", None)
             self._drop_work(pid, job)
             self._fail(pid, job, "the local model could not write this pack")
@@ -1427,6 +1459,8 @@ class Preparer:
         settled = settled and plan["jobs"] is not None
         checker = Checker(plan["data"], rows)
         parts = checker.check(raw)
+        if job["writer"] == "local":   # after the checks: a merged or capped term is not one they dropped
+            parts["terms"] = fewer_terms(parts["terms"], plan["data"])
         if rejected:
             checker.dropped["tables"] = rejected
         checker.dropped.update(missing(plan, done))

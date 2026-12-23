@@ -183,6 +183,7 @@ def paper_prompt(paper, data, pack, count, room):
                                      + clip(pack["summary"], SUMMARY_WORDS)))
         lines = [f"## Outline (ids for read_section; the descriptions are "
                  + (f"notes written by {by}" if described else "each section's first sentence") + ")"]
+        own = False   # whether a section shows its own first sentence
         for s in secs:
             if s is abstract:
                 continue
@@ -198,9 +199,12 @@ def paper_prompt(paper, data, pack, count, room):
                 text = clip(text, main)
             if s.get("sid") not in described:
                 shown.append(text)
+                own = own or bool(text)
             where = f" (page {m['page']}{', appendix' if s['appendix'] else ''})" if m.get("page") else ""
             mark = f"[{s['sid']}] " if s.get("sid") else ""
             lines.append(f"{'  ' * (min(level, 3) - 1)}- {mark}{s['title']}{where}" + (f": {text}" if text else ""))
+        if own and described and pack.get("by") == "local":   # an offline pack writes none for a very short section
+            lines[0] = f"## Outline (ids for read_section; the descriptions are notes written by {by}, or else the section's first sentence)"
         parts.append(("outline", "\n".join(_first(lines, None if lines_kept is None else lines_kept + 1))))
         rows = [f"- {f['label']} [{f['block']}], page {f['page']}: {clip(f['caption'], caption)}" for f in floats(data)]
         shown.extend(f["full"] for f in floats(data)[:rows_kept] if clip(f["caption"], caption) == clip(f["caption"], None))

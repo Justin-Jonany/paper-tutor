@@ -184,6 +184,16 @@ def long_paper(sections=60):
     return {"id": "long", "title": "Long", "sections": secs}, {"sections": metas, "blocks": []}, pack
 
 
+@pytest.mark.parametrize("by", ["local", "claude"])
+def test_the_outline_says_that_an_offline_packs_short_sections_show_their_own_sentence(by):
+    paper, data, pack = long_paper(8)
+    heading = lambda described: lean.paper_prompt(   # noqa: E731
+        paper, data, {**pack, "by": by, "sections": [{"sid": f"s{i}", "text": "Described."} for i in described]},
+        lambda t: len(t.split()), 10 ** 6)[0].split("## Outline ")[1].split("\n")[0]
+    assert "first sentence" not in heading(range(8))
+    assert ("or else the section's first sentence" in heading([0])) is (by == "local")
+
+
 def test_a_very_long_paper_shortens_subsections_before_terms():
     paper, data, pack = long_paper()
     words = lambda text: len(text.split())   # noqa: E731

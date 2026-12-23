@@ -395,6 +395,7 @@ REPLY = json.dumps({"text": "What this part covers.", "notes": [], "terms": [], 
 @pytest.fixture
 def local(app, engine, tmp_path, monkeypatch):
     monkeypatch.setitem(app.CFG, "data_dir", tmp_path)
+    monkeypatch.setattr(prepare, "LOCAL_TINY", 0)   # these sections are a sentence each, and each is to be asked about
     data = blocks_of("The first section says a few things about the matter.")
     data["sections"].append({"id": "s2", "title": "2 More"})
     data["blocks"].append(dict(data["blocks"][0], id="b2", section="s2", text="The second section says other things about it."))
@@ -598,6 +599,7 @@ def test_tables_that_could_not_be_listed_are_not_settled_and_the_card_says_so(tm
 
 
 def test_sections_the_offline_writer_could_not_write_are_counted_on_the_card(tmp_path, monkeypatch):
+    monkeypatch.setattr(prepare, "LOCAL_TINY", 0)
     data = blocks_of("First part words.")
     data["sections"].append({"id": "s2", "title": "2 More"})
     data["blocks"].append(dict(data["blocks"][0], id="b2", section="s2", text="Second part words."))
@@ -883,3 +885,56 @@ def test_a_pack_with_no_corrected_table_is_still_announced(tmp_path, monkeypatch
     p = in_process(tmp_path, blocks_of("Some words here to read."), applied=applied.append)
     p.request(PID, "claude")
     assert drive(p)["state"] == "ready" and applied == [PID]
+
+
+# ---- what the offline writer is spared and what is left out of its pack ----------------------------
+def two_sections(first, second):
+    data = blocks_of(first)
+    data["sections"].append({"id": "s2", "title": "2 More"})
+    data["blocks"].append(dict(data["blocks"][0], id="b2", section="s2", text=second))
+    return data
+
+
+def test_an_offline_packs_terms_are_one_each_and_capped_and_claudes_are_left_as_they_are(tmp_path, monkeypatch):
+    monkeypatch.setattr(prepare, "LOCAL_TINY", 0)
+    monkeypatch.setattr(prepare, "MAX_TERMS", 3)
+    term = lambda name, block, meaning="a thing": {"term": name, "meaning": meaning, "block": block}   # noqa: E731
+    first = [term("Alpha rule", "b1"), term("beta", "b1"), term("gamma", "b1"), term("delta", "b1")]
+    second = [term("AlphaRule", "b2", "another wording"), term("delta", "b2", "another wording")]
+    data = two_sections("First part words.", "Second part words.")
+    p = in_process(tmp_path / "local", data)
+    monkeypatch.setattr(p, "_ask_model", lambda pid, job, body: json.dumps(
+        {"text": "A part.", "notes": [], "questions": [], "summary": "All.",
+         "terms": second if "Second part" in body["messages"][1]["content"] else first}))
+    p.request(PID, "local")
+    assert drive(p)["state"] == "ready"
+    pack = p.pack(PID)[0]
+    # two that both sections define, then the first of the rest: in the paper's order, and nothing counted as dropped
+    assert pack["terms"] == [first[0], first[1], first[3]] and pack["dropped"] == {}
+
+    fake_claude(monkeypatch, text={**TEXT_OK, "terms": first + second})
+    p = in_process(tmp_path / "claude", data)
+    monkeypatch.setattr(p, "_run_child", lambda cmd, pid, job: b"[]")
+    p.request(PID, "claude")
+    assert drive(p)["state"] == "ready" and p.pack(PID)[0]["terms"] == first + second
+
+
+@pytest.mark.parametrize("long", [True, False])
+def test_a_very_short_section_gets_no_request_but_the_summary_reads_it(tmp_path, monkeypatch, long):
+    """Also when every section is short: the pack then has its summary and no section text."""
+    data = two_sections("word " * 300 if long else "A first short remark.", "A short remark about the matter.")
+    p = in_process(tmp_path, data)
+    asked = []
+
+    def ask(pid, job, body):
+        asked.append(body["messages"][1]["content"])
+        return json.dumps({"text": "What the long part covers.", "notes": [], "terms": [], "questions": [], "summary": "All."})
+
+    monkeypatch.setattr(p, "_ask_model", ask)
+    p.request(PID, "local")
+    s = drive(p)
+    assert (s["state"], s["note"]) == ("ready", "")
+    pack = p.pack(PID)[0]
+    assert len(asked) == (2 if long else 1) and [x["sid"] for x in pack["sections"]] == (["s1"] if long else [])
+    assert pack["summary"] == "All." and "A short remark about the matter." in asked[-1]
+    assert ("What the long part covers." if long else "A first short remark.") in asked[-1]
