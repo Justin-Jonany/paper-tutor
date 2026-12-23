@@ -717,7 +717,8 @@ def app_proc(start_tutor, rig, tmp_path, data_dir):
     """Starts the app as a process that launches the stand-in itself; returns (tutor, llama port). Each is stopped at
     the end of the test, which also ends its stand-in."""
     import shutil
-    shutil.copytree(data_dir, tmp_path / "appdata")
+    # the library only: other tests' chats collect in the session's data folder, and these count the answers on the page
+    shutil.copytree(data_dir / "library", tmp_path / "appdata" / "library")
     port = free_port()
     started = []
 
