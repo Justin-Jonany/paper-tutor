@@ -66,7 +66,7 @@ CALL_ORDER = {"text": 0, "summary": 1, "tables": 2}   # which unit goes first wh
 CHILD_LIMIT = 120        # ... and for the children that list a paper's tables or cut its pages
 MAX_OUT = 32 * 1024 * 1024
 PART_CHARS = 90_000      # paper text in one Claude call; a longer paper is read in parts
-TABLE_BATCH = 3
+TABLE_BATCH = 6
 MAX_EQUATIONS = 24
 
 LOCAL_CHARS = 9_000      # paper text in one local request
@@ -1035,8 +1035,7 @@ class Preparer:
                     batches[0] = (batches[0][0], eqs)
                 else:
                     batches = [([], eqs)]
-            # the size is part of the name: a saved unit of another size holds other tables
-            units += [(f"tables-{k}x{TABLE_BATCH}", "checking tables and equations", b) for k, b in enumerate(batches)]
+            units += [(f"tables-{k}", "checking tables and equations", b) for k, b in enumerate(batches)]
             if len(parts) > 1:
                 units.append(("summary", "writing the summary", None))
         else:
