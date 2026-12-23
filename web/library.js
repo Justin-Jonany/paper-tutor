@@ -44,7 +44,9 @@ function prepareLine(s) {
   if (s.state === "waiting") return `Waiting to be prepared ${WRITER[s.by]}: ${s.why}${note}`;
   if (s.state === "failed") return `Could not be prepared: ${s.why}${note}`;
   const left = s.dropped ? `, ${s.dropped} left out: not supported by the paper` : "";
-  const made = `Prepared ${WRITER[s.by]}, ${plural(s.notes, "note", "notes")}${left}`;
+  // the offline writer writes no notes, so "0 notes" would read as a failure
+  const noted = s.by === "local" && !s.notes ? "" : `, ${plural(s.notes, "note", "notes")}`;
+  const made = `Prepared ${WRITER[s.by]}${noted}${left}`;
   return (s.state === "stale" ? `${made}. Out of date: the paper has been read again since` : made) + note;
 }
 

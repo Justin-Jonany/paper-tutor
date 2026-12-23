@@ -8,7 +8,8 @@ made once per paper, when the reader presses the button, and stored as <library>
 
 `blocks_sha256` is library.blocks_hash of the blocks the pack was made from; a pack whose hash differs is stale.
 
-Two writers. Claude: the `claude` program on the owner's subscription, in print mode, in a new empty folder that holds
+Two writers; the local one writes the summary, section texts and figure descriptions and leaves notes, terms and
+questions empty: the 9B's pushed the right passage down in search. Claude: the `claude` program on the owner's subscription, in print mode, in a new empty folder that holds
 only paper.pdf and blocks.txt, allowed to read that folder and nothing else (see claude_command and child_env).
 Local: the model that is loaded, one short request at a time under the app's question lock, cut off at once by a
 question the way a table read is (tablequeue.post_chat). Nothing here loads or switches a model. If Claude cannot be
@@ -71,12 +72,11 @@ MAX_EQUATIONS = 24
 
 LOCAL_CHARS = 9_000      # paper text in one local request
 LOCAL_SUMMARY_CHARS = 14_000
-LOCAL_TOKENS = 1800
+LOCAL_TOKENS = 800       # of one answer: a few sentences, or the summary's 200 words, with room to spare
 # A section part with less text than this gets no request of its own offline: such parts were over half of the section
-# requests on three papers, each answered at almost a full part's length. The prompt then shows the section's own first
-# sentence (lean.py) and the summary is given its text.
+# requests on three papers. The prompt then shows the section's own first sentence (lean.py) and the summary is given
+# its text.
 LOCAL_TINY = 1000
-MAX_TERMS = 30           # of an offline pack; more push the outline out of the lean prompt
 MAX_FIGURES = 20
 MAX_IMAGE = 8 * 1024 * 1024
 MAX_FAILURES = 3         # tries at one local request before its part of the pack is left empty
@@ -307,20 +307,6 @@ class Checker:
                "questions": self.lines("questions", raw.get("questions"), self.question),
                "figures": figures}
         return out
-
-
-def fewer_terms(terms, data):
-    """An offline pack's terms: one of each, whatever its case and spacing (the first that passed), and at most
-    MAX_TERMS, those defined in the most sections first; both ties and the result in the paper's order."""
-    at = {b["id"]: (i, b.get("section")) for i, b in enumerate(data.get("blocks") or [])}
-    first, sections = {}, {}
-    for t in terms:
-        key = "".join(t["term"].split()).casefold()
-        first.setdefault(key, t)
-        sections.setdefault(key, set()).add(at[t["block"]][1])
-    place = lambda k: at[first[k]["block"]][0]   # noqa: E731
-    kept = sorted(first, key=lambda k: (-len(sections[k]), place(k)))[:MAX_TERMS]
-    return [first[k] for k in sorted((k for k in first if k in kept), key=place)]
 
 
 _TEX = re.compile(r"\\[a-zA-Z]+")
@@ -699,16 +685,11 @@ LOCAL_SECTION = """{text}
 Write, about the text above only:
 - text: 2 to 4 sentences: what this part covers, what it finds, what can be looked up there. Start with the content \
 itself, not with "This section" or the like.
-- notes: up to 5 facts. block: the id in square brackets of the block that states it. quote: 5 to 20 words copied \
-exactly from that block. text: the fact in one sentence.
-- terms: up to 4 terms or abbreviations the text defines, with the defining block.
-- questions: up to 2 questions a reader might ask, each with a short answer and the block ids that answer it.
-Use only numbers that are printed in the blocks you cite. Do not add anything the blocks do not say."""
-LOCAL_SCHEMA = _obj(text=_S, notes=_arr(NOTE, 5), terms=_arr(TERM, 4), questions=_arr(QUESTION, 2))
+Use only numbers that are printed in it. Do not add anything it does not say."""
+LOCAL_SCHEMA = _obj(text=_S)   # also of a figure's answer
 LOCAL_FIGURE = """This picture is a figure of a research paper. Its caption: {caption}
 text: 2 or 3 sentences saying what the figure shows, its axes or parts, and the main reading. No number that the \
 caption does not print."""
-FIGURE_SCHEMA = _obj(text=_S)
 LOCAL_SUMMARY = """{text}
 
 Above are short descriptions of the sections of one paper, in order. summary: 120 to 200 words on the question the \
@@ -1336,7 +1317,7 @@ class Preparer:
             path = self.lib().figure_path(pid, what.get("crop", "").split("/")[-1]) if vision else None
             if path is None or path.stat().st_size > MAX_IMAGE:
                 return {"answer": None}   # no description without a model that sees pictures
-            image, schema = path.read_bytes(), FIGURE_SCHEMA
+            image = path.read_bytes()
             data = job["plan"]["data"]
             caption = next((b.get("text") or "" for b in data["blocks"] if b.get("id") == what.get("caption")), "")
             prompt = LOCAL_FIGURE.format(caption=defuse_markers(" ".join(caption.split()))[:1000] or "(none)")
@@ -1449,8 +1430,6 @@ class Preparer:
                 sec = what[0][0]
                 if sec["sid"]:
                     raw["sections"].append({"sid": sec["sid"], "text": answer["text"]})
-                for key in ("notes", "terms", "questions"):
-                    raw[key] += answer[key]
             elif kind == "fig":
                 raw["figures"].append({"block": what["id"], "text": answer["text"]})
             else:
@@ -1472,8 +1451,6 @@ class Preparer:
         settled = settled and plan["jobs"] is not None
         checker = Checker(plan["data"], rows)
         parts = checker.check(raw)
-        if job["writer"] == "local":   # after the checks: a merged or capped term is not one they dropped
-            parts["terms"] = fewer_terms(parts["terms"], plan["data"])
         if rejected:
             checker.dropped["tables"] = rejected
         checker.dropped.update(missing(plan, done))

@@ -5,7 +5,7 @@ import pytest
 from playwright.sync_api import expect
 
 from conftest import PAPER_ID, make_doc_pdf, make_package
-from test_prepare import App, BLOCKS
+from test_prepare import App, BLOCKS, blocks_of
 
 pytestmark = pytest.mark.e2e
 
@@ -74,3 +74,20 @@ def test_a_page_jump_that_is_still_waiting_does_not_pull_the_reader_back(page, s
     before = asked.count("other/pdf")
     page.wait_for_timeout(1500)
     assert asked[-1] == f"{PAPER_ID}/pdf" and asked.count("other/pdf") == before, asked
+
+
+def test_an_offline_pack_has_no_notes_and_nothing_says_that_as_a_failure(page, start_tutor, engine, tmp_path, watched):
+    data = blocks_of("The first part says much. " * 50)
+    data["sections"].append({"id": "s2", "title": "2 More"})
+    data["blocks"].append(dict(data["blocks"][0], id="b2", section="s2", text="The second part says more. " * 50))
+    engine.default_text = json.dumps({"text": "What this part covers.", "summary": "What the paper is about."})
+    a = App(start_tutor, tmp_path, data)
+    page.goto(a.t.base)
+    card = page.locator(".paper")
+    card.get_by_role("button", name="Prepare offline").click()
+    expect(card.locator(".pstatus")).to_have_text("Prepared offline")
+    card.get_by_role("button", name="Read", exact=True).click()
+    view = page.locator("#packview")
+    expect(view).to_contain_text("What the paper is about.")
+    expect(view.locator("summary")).to_have_text(["Summary", "Sections (2)"])
+    assert not watched, watched

@@ -895,28 +895,39 @@ def two_sections(first, second):
     return data
 
 
-def test_an_offline_packs_terms_are_one_each_and_capped_and_claudes_are_left_as_they_are(tmp_path, monkeypatch):
+def test_the_offline_writer_asks_for_section_texts_only_and_claudes_notes_are_kept(tmp_path, monkeypatch):
     monkeypatch.setattr(prepare, "LOCAL_TINY", 0)
-    monkeypatch.setattr(prepare, "MAX_TERMS", 3)
-    term = lambda name, block, meaning="a thing": {"term": name, "meaning": meaning, "block": block}   # noqa: E731
-    first = [term("Alpha rule", "b1"), term("beta", "b1"), term("gamma", "b1"), term("delta", "b1")]
-    second = [term("AlphaRule", "b2", "another wording"), term("delta", "b2", "another wording")]
+    quoted = {"block": "b1", "quote": "First part words.", "text": "A fact."}
+    term = {"term": "part", "meaning": "a piece", "block": "b1"}
+    question = {"q": "Which?", "a": "This one.", "blocks": ["b1"]}
+    extra = {"notes": [quoted], "terms": [term], "questions": [question]}
     data = two_sections("First part words.", "Second part words.")
     p = in_process(tmp_path / "local", data)
-    monkeypatch.setattr(p, "_ask_model", lambda pid, job, body: json.dumps(
-        {"text": "A part.", "notes": [], "questions": [], "summary": "All.",
-         "terms": second if "Second part" in body["messages"][1]["content"] else first}))
+    asked = []
+
+    def ask(pid, job, body):
+        asked.append(body)
+        return json.dumps({"text": "A part.", "summary": "All.", **extra})   # more than was asked for
+
+    monkeypatch.setattr(p, "_ask_model", ask)
+    # a part saved by the older writer, which asked for notes too: its text is used, the rest is not brought back
+    work = tmp_path / "local" / "library" / PID / "prepare-work.json"
+    work.write_text(json.dumps({"local": {"key": [p.blocks_sha(PID), prepare.PROMPT_VERSION, "local"],
+                                          "units": {"sec-0": {"answer": {"text": "Saved before.", **extra}, "model": "m"}}}}))
     p.request(PID, "local")
     assert drive(p)["state"] == "ready"
     pack = p.pack(PID)[0]
-    # two that both sections define, then the first of the rest: in the paper's order, and nothing counted as dropped
-    assert pack["terms"] == [first[0], first[1], first[3]] and pack["dropped"] == {}
+    assert len(asked) == 2 and list(asked[0]["response_format"]["json_schema"]["schema"]["properties"]) == ["text"]
+    assert [x["text"] for x in pack["sections"]] == ["Saved before.", "A part."]
+    assert (pack["notes"], pack["terms"], pack["questions"], pack["dropped"]) == ([], [], [], {})
 
-    fake_claude(monkeypatch, text={**TEXT_OK, "terms": first + second})
+    fake_claude(monkeypatch, text={**TEXT_OK, **extra})
     p = in_process(tmp_path / "claude", data)
     monkeypatch.setattr(p, "_run_child", lambda cmd, pid, job: b"[]")
     p.request(PID, "claude")
-    assert drive(p)["state"] == "ready" and p.pack(PID)[0]["terms"] == first + second
+    assert drive(p)["state"] == "ready"
+    pack = p.pack(PID)[0]
+    assert {k: pack[k] for k in extra} == extra
 
 
 @pytest.mark.parametrize("long", [True, False])
