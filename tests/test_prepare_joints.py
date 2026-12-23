@@ -289,6 +289,16 @@ def test_the_writer_is_told_to_wait_only_while_a_table_is_to_start_or_its_pictur
     assert wait_for(lambda: not q.turn(False) and not q.turn(True), LONG)
 
 
+def test_the_writer_does_not_wait_while_the_queue_lists_a_papers_tables(queued, monkeypatch):
+    queued.paper("p", 1)
+    q = queued.make(slots=lambda: 4)
+    seen = []
+    monkeypatch.setattr(q, "_list_jobs", lambda pdf, blocks: seen.append(q.turn(False)) or [])
+    q._next = True   # the last look found a table to start
+    q._jobs(queued.lib.get("p"))
+    assert seen == [False]
+
+
 def test_the_writers_largest_request_fits_the_chats_share_of_the_window(app, engine, tmp_path, monkeypatch):
     """The 9B's window is the chat slot's limit plus room for the tables: the writer is on the chat slot, so it must
     stay under that limit, and then the tables' room is what it was."""

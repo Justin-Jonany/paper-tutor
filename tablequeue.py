@@ -432,6 +432,7 @@ class TableQueue:
         if plan is None or plan["key"] != key:
             plan = self._plans[pid] = {"key": key, "jobs": None, "tries": 0, "retry_at": 0.0, "why": "counting the tables"}
         if plan["jobs"] is None and time.monotonic() >= plan["retry_at"]:
+            self._next = False   # listing takes a while: the offline writer does not wait on it
             try:
                 plan["jobs"] = self._list_jobs(pdf, bp)
             except Aborted:

@@ -258,6 +258,11 @@ A correction to what was first concluded: the skip of short sections was not why
 
 The section prompt's "not This section" did not work: 48 of 53 first-version texts still opened that way. Left as it is.
 
+Fixed after review, after the measurements above (neither changes what is written for these papers):
+
+- When every section part is short and the summary fails, the pack in place is kept (an empty one overwrote it); a short part saved as failed by an older Prepare no longer fails a pack whose summary was written.
+- Prepare does not wait for the table queue while it lists another paper's tables.
+
 Possible follow-up, not built: text requests side by side. 8 real section requests with 1, 2 and 4 at a time took 175, 135 and 86 s (measured with the first version's longer answers, the engine alone).
 
 ## Status log

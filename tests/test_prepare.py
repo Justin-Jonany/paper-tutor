@@ -930,6 +930,26 @@ def test_the_offline_writer_asks_for_section_texts_only_and_claudes_notes_are_ke
     assert {k: pack[k] for k in extra} == extra
 
 
+def test_short_sections_only_and_a_failed_summary_leave_the_stored_pack(tmp_path, monkeypatch):
+    p = in_process(tmp_path, two_sections("A first short remark.", "A second short remark."))
+    stored = empty_pack(p.blocks_sha(PID), summary="The summary there was.", sections=[{"sid": "s1", "text": "Good."}])
+    (tmp_path / "library" / PID / "pack.json").write_text(json.dumps(stored))
+    monkeypatch.setattr(p, "_ask_model", lambda pid, job, body: "not json")
+    p.request(PID, "local")
+    assert drive(p)["note"].startswith("the last try failed")
+    assert p.pack(PID)[0]["summary"] == "The summary there was."
+
+
+def test_a_short_part_that_failed_before_does_not_fail_a_pack_with_a_summary(tmp_path, monkeypatch):
+    p = in_process(tmp_path, two_sections("A first short remark.", "A second short remark."))
+    # saved by the older writer, which asked for short parts too
+    (tmp_path / "library" / PID / "prepare-work.json").write_text(json.dumps({"local": {
+        "key": [p.blocks_sha(PID), prepare.PROMPT_VERSION, "local"], "units": {"sec-0": {"answer": None}}}}))
+    monkeypatch.setattr(p, "_ask_model", lambda pid, job, body: json.dumps({"summary": "All."}))
+    p.request(PID, "local")
+    assert drive(p)["state"] == "ready"
+
+
 @pytest.mark.parametrize("long", [True, False])
 def test_a_very_short_section_gets_no_request_but_the_summary_reads_it(tmp_path, monkeypatch, long):
     """Also when every section is short: the pack then has its summary and no section text."""
