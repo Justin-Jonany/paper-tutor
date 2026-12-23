@@ -78,8 +78,11 @@ def test_the_apps_queue_and_preparer_are_wired_to_each_other(app, engine, tmp_pa
     q.start()
     try:
         assert wait_for(lambda: engine.table_log == ["start"], LONG)
-        settle(tmp_path / "library", PID, app.PREP.blocks_sha(PID))
+        app.PREP.request(PID, "claude")   # not started: only what the queue asks of it
         assert wait_for(lambda: engine.table_log == ["start", "cut"], LONG), engine.table_log
+        app.PREP.cancel(PID)
+        settle(tmp_path / "library", PID, app.PREP.blocks_sha(PID))
+        time.sleep(0.8)
         assert q.paper_state(PID)["state"] == "none"
     finally:
         held.set()
@@ -105,6 +108,41 @@ def test_a_local_reading_never_replaces_a_pack_table(queued):
 
 def in_sha(rig, pid):
     return library.blocks_hash(json.loads(rig.lib.blocks_path(pid).read_text()))
+
+
+def test_a_paper_claude_is_preparing_is_left_alone_and_others_are_read(queued, engine):
+    queued.paper("p", 1)
+    held = threading.Event()
+    engine.tables = [TableReply(text=markdown(rows_of(0)), hold=held)]
+    with_claude = set()
+    queued.start(hold=lambda pid: pid in with_claude)
+    assert wait_for(lambda: engine.table_log == ["start"], LONG)
+    with_claude.add("p")   # the button: the read in flight is cut
+    assert wait_for(lambda: engine.table_log == ["start", "cut"], LONG), engine.table_log
+    state = queued.queue.paper_state("p")
+    assert (state["state"], state["why"], state["total"]) == ("waiting", "waiting while Claude prepares this paper", 1)
+    held.set()
+    time.sleep(0.8)
+    assert engine.table_log == ["start", "cut"] and queued.records("p") == {}
+    engine.tables = [TableReply(text=markdown(rows_of(0)))]
+    queued.paper("q", 1)
+    assert wait_for(lambda: queued.records("q"), LONG) and queued.records("p") == {}
+    engine.tables = [TableReply(text=markdown(rows_of(0)))]
+    with_claude.clear()   # failed, cancelled or fallen back: read here after all
+    assert wait_for(lambda: queued.records("p"), LONG)
+
+
+@pytest.mark.parametrize("by", ["claude", "local"])
+def test_only_a_job_for_claude_holds_the_tables_back(tmp_path, by):
+    p = in_process(tmp_path, blocks_of("Some words here to read."))
+    p.request(PID, by)
+    assert p.with_claude(PID) is (by == "claude")
+    job = p._load()[PID]
+    p._fail(PID, job, "no")
+    assert p.with_claude(PID) is False
+    p.request(PID, by)
+    p.cancel(PID)
+    assert p.with_claude(PID) is False
 
 
 # ---- the offline writer beside table reads ------------------------------------------------------
@@ -247,9 +285,13 @@ def parse_again(p, pid):
 def test_a_job_goes_on_when_only_the_parsers_version_changed(tmp_path, monkeypatch, during):
     p = in_process(tmp_path, blocks_of("The first measurement took a long while.", "And a second."))
     monkeypatch.setattr(prepare, "PART_CHARS", 30)
-    calls, done = [], []
+    calls, done, one = [], [], threading.Lock()
 
     def answer(seen):
+        with one:   # the two text calls run at once
+            return change(seen)
+
+    def change(seen):
         if seen[-1] == during and not done:
             path = p.lib().blocks_path(PID)
             data = json.loads(path.read_text())
@@ -269,10 +311,13 @@ def test_a_claude_job_running_during_a_new_parse_ends_and_stores_no_pack(tmp_pat
     monkeypatch.setattr(prepare, "PART_CHARS", 30)   # two parts, so there is a summary call after them
     run = {}
 
+    one = threading.Lock()   # the two text calls run at once
+
     def answer(seen):
-        if seen[-1] == during and not cut:
-            parse_again(p, PID)
-            cut.append(run["stop"]())
+        with one:
+            if seen[-1] == during and not cut:
+                parse_again(p, PID)
+                cut.append(run["stop"]())
         return {"summary": "x"} if seen[-1] == "summary" else TEXT_OK
     fake_claude(monkeypatch, calls, text=answer, summary=answer)
     fake = prepare.run_claude

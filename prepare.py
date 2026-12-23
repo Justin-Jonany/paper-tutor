@@ -18,9 +18,11 @@ Both writers' output is untrusted and goes through `Checker`: a quote that is no
 (or, for a note or an answer, its blocks) does not print, or a block that does not exist loses the line; corrected
 tables pass tableread's own checks against the PDF's text layer. Only fixed phrases and counts reach the page.
 
-One worker thread and one queue. A job is a list of units (one engine or CLI call each); a finished unit is saved in
-prepare-work.json, so a restart, a cancel or a failure never redoes it. Standard library only, apart from tableread;
-all PDF work runs in child processes.
+One queue. A job is a list of units (one engine or CLI call each); a finished unit is saved in prepare-work.json, so a
+restart, a cancel or a failure never redoes it. Claude's units run beside each other, those of every paper at once, each
+in its own thread, at most CLAUDE_CALLS of them; only the summary waits, for its paper's text. The offline writer has a
+thread of its own and does one unit at a time, so neither writer holds back the other. Standard library only, apart from
+tableread; all PDF work runs in child processes.
 
     python prepare.py pages SRC.pdf OUT.pdf 1,2,5     (the child that cuts pages out of a PDF)
 """
@@ -57,10 +59,14 @@ PROMPT_VERSION = 2       # saved units of another version are made again
 CLAUDE_MODEL = "sonnet"
 CLAUDE_EFFORT = "medium"
 CLAUDE_TIMEOUT = 1200    # seconds for one call
+# `claude` programs at once, over every paper. A bound because each is a program of its own taking memory on a machine
+# that also holds a model, and all of them draw on one subscription's rate limit.
+CLAUDE_CALLS = 8
+CALL_ORDER = {"text": 0, "summary": 1, "tables": 2}   # which unit goes first when they cannot all go
 CHILD_LIMIT = 120        # ... and for the children that list a paper's tables or cut its pages
 MAX_OUT = 32 * 1024 * 1024
 PART_CHARS = 90_000      # paper text in one Claude call; a longer paper is read in parts
-TABLE_BATCH = 6
+TABLE_BATCH = 3
 MAX_EQUATIONS = 24
 
 LOCAL_CHARS = 9_000      # paper text in one local request
@@ -743,24 +749,32 @@ class Preparer:
         self._holding = False
         self._last_activity = float("-inf")
         self._stop = threading.Event()
-        self._wake = threading.Event()
-        self._thread = None
+        self._wake = threading.Event()         # the offline writer's thread
+        self._wake_claude = threading.Event()  # ... and the one that starts Claude's calls
+        self._threads = []
+        self._calls = {}                    # the thread of each Claude call under way -> (job, unit name, unit label)
         self._owner_file = None
 
     # ---- lifecycle --------------------------------------------------------------
     def start(self):
         self._load()
         self._stop.clear()
-        self._thread = threading.Thread(target=self._loop, name="prepare", daemon=True)
-        self._thread.start()
+        self._threads = [threading.Thread(target=self._loop, args=(writer, wake), name=f"prepare-{writer}", daemon=True)
+                         for writer, wake in (("local", self._wake), ("claude", self._wake_claude))]
+        for t in self._threads:
+            t.start()
 
     def stop(self):
-        """End the worker; a call in flight (either writer) is cut off. Queued jobs stay on disk and go on at the next
+        """End the workers; every call in flight (either writer) is cut off. Queued jobs stay on disk and go on at the next
         start."""
         self._stop.set()
-        self._wake.set()
-        t, self._thread = self._thread, None
-        if t is not None:
+        self._wake_both()
+        threads, self._threads = self._threads, []
+        for t in threads:
+            t.join(30)
+        with self._mutex:   # none is started once `_stop` is set
+            calls = list(self._calls)
+        for t in calls:   # waited for: each ends its program and removes its folder
             t.join(30)
         f, self._owner_file = self._owner_file, None
         if f:
@@ -768,21 +782,21 @@ class Preparer:
 
     def _own(self):
         """One process works on a library's queue, or two copies of the app would send the same paper twice."""
-        if self._owner_file is not None:
-            return True
-        try:
-            f = open(self.lib().root / ".prepare.lock", "a")
-        except OSError:
-            return False
-        try:
-            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            f.close()
-            return False
-        self._owner_file = f
-        with self._mutex:
+        with self._mutex:   # both workers ask, and a second lock of the file from this process would be refused too
+            if self._owner_file is not None:
+                return True
+            try:
+                f = open(self.lib().root / ".prepare.lock", "a")
+            except OSError:
+                return False
+            try:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                f.close()
+                return False
+            self._owner_file = f
             self._jobs = None   # what the other process finished meanwhile is on disk
-        return True
+            return True
 
     def _load(self):
         with self._mutex:
@@ -812,7 +826,8 @@ class Preparer:
             return True
 
     def _save(self, pid, job):
-        return self._write(pid, job, RECORD, {k: job.get(k) for k in ("by", "writer", "queued", "state", "reason", "fallback", "stats")})
+        keys = ("by", "writer", "queued", "state", "reason", "fallback", "stats", "failed_why")
+        return self._write(pid, job, RECORD, {k: job.get(k) for k in keys})
 
     # ---- what the reader asks -----------------------------------------------------
     def request(self, pid, by):
@@ -826,17 +841,21 @@ class Preparer:
             job = {"by": by, "writer": by, "queued": time.time(), "state": "waiting", "reason": "", "fallback": "", "why": ""}
             self._jobs[pid] = job
             self._save(pid, job)
-        self._wake.set()
+        self._wake_both()
         return True
 
+    def _wake_both(self):
+        self._wake.set()
+        self._wake_claude.set()
+
     def cancel(self, pid):
-        """Take the paper out of the queue; a call in flight is cut off. Finished units are kept for a later press."""
+        """Take the paper out of the queue; its calls in flight are cut off. Finished units are kept for a later press."""
         with self._mutex:
             job = self._load().pop(pid, None)
             pkg = self._pkg(pid)
             if pkg:
                 (pkg / RECORD).unlink(missing_ok=True)
-        self._wake.set()
+        self._wake_both()
         return job is not None
 
     def discard(self, pid):
@@ -874,10 +893,27 @@ class Preparer:
         pack, stale = self.pack(pid)   # its tables live in the pack: without it the local reader is needed after all
         return pack is not None and not stale and pack["by"] == "claude"
 
+    def with_claude(self, pid):
+        """Whether Claude is to prepare the paper, or is at it: it writes the tables too, so the local reader waits."""
+        with self._mutex:
+            job = self._load().get(pid)
+            return job is not None and job["state"] == "waiting" and job["writer"] == "claude"
+
+    def _step_words(self, job):
+        """What is being done on a job now, in fixed words; several Claude calls can be under way at once."""
+        if job["writer"] != "claude":
+            return job.get("step", "")
+        if job.get("failed_why"):
+            return "one part failed, letting the others finish"
+        going = {label for j, _, label in self._calls.values() if j is job}
+        labels = dict.fromkeys(label for _, label, _ in (job.get("plan") or {}).get("units", ()) if label in going)
+        return " and ".join(labels) or ("waiting for its turn" if going or self._calls else "starting")
+
     def state(self, pid):
         """What the card shows: fixed words and counts only."""
         with self._mutex:
             job = self._load().get(pid)
+            step = self._step_words(job) if job else ""
             job = dict(job) if job else None
         pack, stale = self.pack(pid)
         out = {"state": "none", "by": None, "why": "", "note": "", "done": None, "total": None, "notes": None,
@@ -885,7 +921,7 @@ class Preparer:
         if job and job["state"] == "waiting":
             out.update(by=job["writer"], note=job.get("fallback") or "")
             if job.get("running") and not job.get("why"):
-                out.update(state="preparing", done=job.get("done"), total=job.get("total"), why=job.get("step", ""))
+                out.update(state="preparing", done=job.get("done"), total=job.get("total"), why=step)
             else:
                 out.update(state="waiting", why=job.get("why") or "waiting to start")
             return out
@@ -927,36 +963,41 @@ class Preparer:
                 return True
         return self.yield_now(timeout)
 
-    # ---- the worker ---------------------------------------------------------------
-    def _loop(self):
+    # ---- the workers --------------------------------------------------------------
+    def _loop(self, writer, wake):
+        """One writer's jobs, in the order they were pressed. The offline writer does one unit of the first that can go
+        and looks again; Claude's thread looks at every job, then starts what can be started."""
         while not self._stop.is_set():
             if not self._own():
                 with self._mutex:
                     for job in self._load().values():
                         job["why"] = "another copy of the app is preparing papers"
-                self._wake.wait(POLL)
-                self._wake.clear()
+                wake.wait(POLL)
+                wake.clear()
                 continue
             with self._mutex:
-                queued = sorted(((j["queued"], p) for p, j in self._load().items() if j["state"] == "waiting"))
+                queued = sorted((j["queued"], p) for p, j in self._load().items()
+                                if j["state"] == "waiting" and j["writer"] == writer)
             worked = False
-            for _, pid in queued:   # the first that can go: a job waiting for a model must not hold back one that need not
+            for _, pid in queued:   # a job waiting for a model must not hold back one that need not
                 job = self._jobs.get(pid)
-                if job is None:
+                if job is None or job["writer"] != writer:
                     continue
                 try:
-                    worked = self._step(pid, job)
+                    worked = self._step(pid, job) or worked
                 except Aborted:
                     worked = True
                 except Exception as e:   # one paper's failure never stops the others
                     print(f"[prepare] {pid}: {one_line(e)}", file=sys.stderr, flush=True)
                     self._fail(pid, job, "preparing this paper hit an error")
                     worked = True
-                if worked or self._stop.is_set():
+                if self._stop.is_set() or (worked and writer == "local"):
                     break
+            if writer == "claude":
+                self._dispatch()
             if not worked:
-                self._wake.wait(POLL)
-                self._wake.clear()
+                wake.wait(POLL)
+                wake.clear()
 
     def _cancelled(self, pid, job):
         return self._stop.is_set() or self._jobs.get(pid) is not job
@@ -994,7 +1035,8 @@ class Preparer:
                     batches[0] = (batches[0][0], eqs)
                 else:
                     batches = [([], eqs)]
-            units += [(f"tables-{k}", "checking tables and equations", b) for k, b in enumerate(batches)]
+            # the size is part of the name: a saved unit of another size holds other tables
+            units += [(f"tables-{k}x{TABLE_BATCH}", "checking tables and equations", b) for k, b in enumerate(batches)]
             if len(parts) > 1:
                 units.append(("summary", "writing the summary", None))
         else:
@@ -1075,56 +1117,126 @@ class Preparer:
                 write_json(pkg / WORK, kept)
 
     def _step(self, pid, job):
-        """Do one unit of a job, or finish it. True when something happened (look at the queue again at once)."""
+        """Do one unit of an offline job, or finish a job; Claude's units are started by `_dispatch`. True when something
+        happened (look at the queue again at once)."""
         if self._pkg(pid) is None:
             self.discard(pid)
             return True
         if self._outdated(pid, job):   # ended, not begun again: the new text is only sent on a new press
             self._fail(pid, job, REPARSED)
             return True
-        if job["writer"] == "local":   # asked first, so a job with no model says why without planning anything
-            ok, why, label, vision = self._engine_state()
-            if not ok:
-                job.update(why=why, running=False)
-                return False
-        job.update(running=True)
         if job["writer"] == "claude":
-            job.update(why="", step="starting")
+            return self._claude_step(pid, job)
+        ok, why, label, vision = self._engine_state()   # asked first, so a job with no model says why without planning anything
+        if not ok:
+            job.update(why=why, running=False)
+            return False
+        job.update(running=True)
         plan = self._plan(pid, job)
         saved, done = self._work(pid, job["writer"], plan["sha"])
         todo = next((u for u in plan["units"] if u[0] not in done), None)
         job.update(total=len(plan["units"]), done=sum(u[0] in done for u in plan["units"]))
         if todo is None:
-            try:
-                self._finish(pid, job, plan, done)
-            except Exception:
-                self._drop_work(pid, job)   # something in them cannot be used: the next press must ask again
-                raise
+            self._finish_or_forget(pid, job, plan, done)
             return True
         name, label_, what = todo
         job.update(step=label_)
-        if job["writer"] == "claude":
-            try:
-                done[name] = self._claude_unit(pid, job, plan, name, what, done)
-            except ClaudeFailed as e:
-                self._fall_back(pid, job, str(e))
-                return True
-        else:
-            result = self._local_unit(pid, job, name, what, done, label, vision)
-            if result is None:
-                return False
-            done[name] = result
+        result = self._local_unit(pid, job, name, what, done, label, vision)
+        if result is None:
+            return False
+        done[name] = result
         self._write(pid, job, WORK, saved)
         return True
+
+    def _finish_or_forget(self, pid, job, plan, done):
+        try:
+            self._finish(pid, job, plan, done)
+        except Exception:
+            self._drop_work(pid, job)   # something in them cannot be used: the next press must ask again
+            raise
+
+    def _claude_step(self, pid, job):
+        """Plan the job; once none of its calls is under way, fail it, hand it to the offline writer or finish it."""
+        job.update(running=True, why="")
+        plan = self._plan(pid, job)
+        with self._mutex:
+            _, done = self._work(pid, "claude", plan["sha"])
+            job.update(total=len(plan["units"]), done=sum(u[0] in done for u in plan["units"]))
+            if any(j is job for j, _, _ in self._calls.values()):
+                return False
+        if job.get("error"):
+            self._fail(pid, job, "preparing this paper hit an error")
+        elif job.get("failed_why"):
+            self._fall_back(pid, job, job["failed_why"])
+        elif job["done"] == job["total"]:
+            self._finish_or_forget(pid, job, plan, done)
+        else:
+            return False
+        return True
+
+    def _dispatch(self):
+        """Start the Claude units that can go, of every paper, text first, while there are fewer than CLAUDE_CALLS. A job
+        with a failed unit starts no more."""
+        with self._mutex:
+            if self._stop.is_set():
+                return
+            ready = []
+            for pid, job in self._load().items():
+                plan = job.get("plan")
+                if (job["state"] != "waiting" or job["writer"] != "claude" or not plan or plan["writer"] != "claude"
+                        or job.get("failed_why") or job.get("error")):
+                    continue
+                _, done = self._work(pid, "claude", plan["sha"])
+                going = {name for j, name, _ in self._calls.values() if j is job}
+                read = all(n in done for n, _, _ in plan["units"] if n.startswith("text-"))
+                for i, (name, label, what) in enumerate(plan["units"]):
+                    kind = name.split("-")[0]
+                    if name in done or name in going or (kind == "summary" and not read):
+                        continue
+                    ready.append(((CALL_ORDER[kind], job["queued"], i), pid, job, plan, name, label, what))
+            for _, pid, job, plan, name, label, what in sorted(ready, key=lambda r: r[0])[:max(0, CLAUDE_CALLS - len(self._calls))]:
+                t = threading.Thread(target=self._call, args=(pid, job, plan, name, what), name="prepare-call", daemon=True)
+                self._calls[t] = (job, name, label)
+                t.start()
+
+    def _call(self, pid, job, plan, name, what):
+        """One Claude unit, in its own thread. Its result is saved before the call is taken off the list, both under the
+        mutex, so `_dispatch` never sees the unit as neither done nor under way."""
+        try:
+            try:
+                _, done = self._work(pid, "claude", plan["sha"])
+                result = self._claude_unit(pid, job, plan, name, what, done)
+                with self._mutex:
+                    if not self._outdated(pid, job):
+                        # read again: the other calls saved theirs meanwhile
+                        saved, done = self._work(pid, "claude", plan["sha"])
+                        done[name] = result
+                        if self._write(pid, job, WORK, saved):
+                            job["done"] = sum(u[0] in done for u in plan["units"])
+            except Aborted:
+                pass
+            except ClaudeFailed as e:
+                with self._mutex:   # the first failure says why; the calls already under way are paid for and finish
+                    job.setdefault("failed_why", str(e))
+                    self._save(pid, job)
+            except Exception as e:
+                print(f"[prepare] {pid} {name}: {one_line(e)}", file=sys.stderr, flush=True)
+                job["error"] = True
+        finally:
+            with self._mutex:
+                del self._calls[threading.current_thread()]
+            self._wake_claude.set()
 
     def _fall_back(self, pid, job, why):
         pack, stale = self.pack(pid)
         job.pop("plan", None)
+        job.pop("failed_why", None)
         if pack and pack.get("by") == "claude" and not stale:   # never trade a good Claude pack for an offline one
             self._fail(pid, job, f"{why}; the pack made before is kept")
             return
         job.update(writer="local", fallback=f"{why}, so it was prepared offline", running=False, why="")
         self._save(pid, job)
+        self._wake.set()
 
     # ---- Claude units ---------------------------------------------------------------
     def _claude_unit(self, pid, job, plan, name, what, done):
@@ -1133,8 +1245,9 @@ class Preparer:
         with tempfile.TemporaryDirectory(prefix="prepare-") as folder:
             folder = Path(folder)
             if kind == "summary":
-                texts = [f"[{s['sid']}] {s['text']}" for n, u in done.items() if n.startswith("text-")
-                         for s in u["answer"]["sections"] if isinstance(s, dict) and "sid" in s and "text" in s]
+                # in the units' order, not the order their calls ended in
+                texts = [f"[{s['sid']}] {s['text']}" for n, _, _ in plan["units"] if n.startswith("text-")
+                         for s in done[n]["answer"]["sections"] if isinstance(s, dict) and "sid" in s and "text" in s]
                 (folder / "sections.txt").write_text("\n\n".join(texts), encoding="utf-8")
                 prompt, schema = SUMMARY_PROMPT, SUMMARY_SCHEMA
             else:

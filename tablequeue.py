@@ -72,6 +72,8 @@ def memory_pressure():
     except (OSError, ValueError, subprocess.SubprocessError):
         return 1
 
+HELD_WHY = "waiting while Claude prepares this paper"
+
 # What a kept table's reason says, in words a reader of the context panel understands.
 KEPT_WHY = {"unverified_numbers": "a number did not match the PDF", "lost_numbers": "numbers were missing from the reading",
             "length": "the reading ran too long", "degenerate": "the reading ran on with empty or repeated rows", "empty": "the reading was empty", "not_a_table": "the reading was not a table",
@@ -219,7 +221,7 @@ class Flight:
 class TableQueue:
     def __init__(self, *, library, store, gate, engine_url, engine_state, identity, forget=None, idle=IDLE,
                  retry_pause=RETRY_PAUSE, post=None, hold_off=None, applied=None, open_paper=None, slots=None,
-                 room=None, pressure=memory_pressure, skip=None, preparing=None):
+                 room=None, pressure=memory_pressure, skip=None, preparing=None, hold=None):
         """`library`: library.Library (ready papers, their files, mark_tables). `store`: tableread.Store. `gate`:
         the question lock. `engine_url()`: where the engine is. `engine_state()` -> (ok, why): whether the reading
         model is loaded with pictures on and no switch is under way, and if not, why in plain words. `identity()`:
@@ -234,11 +236,12 @@ class TableQueue:
         readings were just applied, so its text is no longer the one the model has read. `open_paper()`: the id of the
         paper the reader has open (None when unknown); its unread tables are chosen before the others, table by table.
         `skip(pid)`: true for a paper whose tables need no reading (prepare.py: a Claude pack settled them all).
+        `hold(pid)`: true for a paper to leave alone for now (prepare.py: Claude is preparing it, tables included).
         `preparing()`: true while the offline writer holds the question lock."""
         self.lib, self.store, self.gate = library, store, gate
         self._url, self._engine_state, self._identity, self._forget = engine_url, engine_state, identity, forget
         self._hold_off, self._applied, self._open_paper = hold_off, applied, open_paper
-        self._skip, self._preparing = skip, preparing
+        self._skip, self._preparing, self._hold = skip, preparing, hold
         self.idle, self.retry_pause = idle, retry_pause
         self._slots, self._room, self._pressure = slots or (lambda: 0), room or (lambda: None), pressure
         self._post = post or (lambda body, stop, progress: post_chat(self._url(), body, stop, progress=progress))
@@ -371,6 +374,8 @@ class TableQueue:
                "kept_why": sorted({KEPT_WHY.get(r, KEPT_WHY["unknown"]) for r in reasons})}
         if not pending:
             return {**out, "state": "done", "why": ""}
+        if self._hold is not None and self._hold(pid):
+            return {**out, "state": "waiting", "why": HELD_WHY}
         if any(f.pid == pid for f in list(self._flights.values())) or self._working == pid and not self._why:
             return {**out, "state": "reading", "why": ""}
         why = self._why or (f"waiting for the tables of an earlier paper" if self._working else "waiting to start")
@@ -524,17 +529,18 @@ class TableQueue:
         # is either still listed here or no longer pending.
         with self._cond:
             flying = set(self._flights)
-        if self._skip is not None and flying:   # a pack that settled a paper's tables arrived while they were being read
-            settled = {pid for pid, _ in flying if self._skip(pid)}
+        if flying:   # a pack that settled a paper's tables arrived, or Claude began on it, while they were being read
+            left = {pid for pid, _ in flying if (self._skip is not None and self._skip(pid))
+                    or (self._hold is not None and self._hold(pid))}
             with self._cond:
                 for f in self._flights.values():
-                    if f.pid in settled:
+                    if f.pid in left:
                         f.cut.set()
         for m in papers:
             if self._skip is not None and self._skip(m["id"]):
                 continue
-            jobs = self._jobs(m)
-            if not jobs or version is None:
+            jobs = self._jobs(m)   # also of a held paper: its card shows how many it has
+            if not jobs or version is None or (self._hold is not None and self._hold(m["id"])):
                 continue
             if self._share(m, jobs, version):
                 return True   # records were stored; look again

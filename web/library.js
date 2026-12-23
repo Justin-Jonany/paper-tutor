@@ -38,7 +38,9 @@ const LOCAL_TITLE = "Prepare with the model loaded in this app. Nothing leaves t
 function prepareLine(s) {
   if (!s || s.state === "none") return null;
   const note = s.note ? ` (${s.note})` : "";
-  if (s.state === "preparing") return `Preparing ${WRITER[s.by]}: ${s.why}${s.total ? `, step ${Math.min(s.done + 1, s.total)} of ${s.total}` : ""}${note}`;
+  // Claude's parts run beside each other, so there is no "step"; the offline writer does one at a time.
+  const count = !s.total ? "" : s.by === "claude" ? `, ${s.done} of ${s.total} parts done` : `, step ${Math.min(s.done + 1, s.total)} of ${s.total}`;
+  if (s.state === "preparing") return `Preparing ${WRITER[s.by]}: ${s.why}${count}${note}`;
   if (s.state === "waiting") return `Waiting to be prepared ${WRITER[s.by]}: ${s.why}${note}`;
   if (s.state === "failed") return `Could not be prepared: ${s.why}${note}`;
   const left = s.dropped ? `, ${s.dropped} left out: not supported by the paper` : "";

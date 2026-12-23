@@ -299,7 +299,7 @@ def make_table_queue(mode="auto", idle=tablequeue.IDLE):
         room=lambda: MODELS.table_room(),
         hold_off=lambda: WARM is not None and WARM.blocking(), applied=lambda pid: WARM is not None and WARM.reread(pid),
         open_paper=lambda: OPEN_PAPER, skip=lambda pid: PREP is not None and PREP.skips_tables(pid),
-        preparing=lambda: PREP is not None and PREP.writing())
+        preparing=lambda: PREP is not None and PREP.writing(), hold=lambda pid: PREP is not None and PREP.with_claude(pid))
 
 
 def discard_tables(pid):

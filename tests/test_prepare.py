@@ -192,7 +192,7 @@ def test_claude_gets_the_paper_only_in_an_empty_folder_and_can_only_read_it(papp
     papp.press()
     papp.until("ready")
     calls = papp.calls()
-    assert [c["kind"] for c in calls] == ["text", "tables"]
+    assert sorted(c["kind"] for c in calls) == ["tables", "text"]
     original = (papp.data / "library" / PID / "paper.pdf").read_bytes()
     assert all(c["pdf"] != hashlib.sha256(original).hexdigest() for c in calls)
     everything = json.dumps(calls)
@@ -256,12 +256,12 @@ def test_a_failed_second_try_keeps_the_claude_pack(papp):
 def test_cancel_ends_the_program_and_leaves_no_pack(papp):
     papp.mode("hang")
     papp.press()
-    assert wait_for(lambda: papp.calls(), LONG)
+    assert wait_for(lambda: len(papp.calls()) == 2, LONG)
     s = papp.until("preparing")
-    assert s["why"] == "reading the paper" and s["total"] == 2
+    assert s["why"] == "reading the paper and checking tables and equations" and s["total"] == 2
     status, body = papp.req("DELETE", f"/api/papers/{PID}/prepare")
     assert status == 200 and body["state"] == "none"
-    assert wait_for(lambda: not alive(papp.calls()[0]["pid"]), LONG)
+    assert wait_for(lambda: not any(alive(c["pid"]) for c in papp.calls()), LONG)
     time.sleep(0.6)
     assert papp.state()["state"] == "none" and not (papp.data / "library" / PID / "pack.json").exists()
 
@@ -280,20 +280,22 @@ def test_a_job_interrupted_by_a_restart_goes_on_without_redoing_finished_parts(s
     long = blocks_of(*[f"Paragraph {chr(65 + i % 26)} " + "of plain words " * 500 for i in range(20)])   # two parts
     a = App(start_tutor, tmp_path, long)
     stub = a.home / "bin" / "claude"
-    # the second text call hangs until the app is stopped
-    stub.write_text(stub.read_text().replace('if mode == "hang":', 'if mode == "hang-second" and len((home / "calls.jsonl").read_text().splitlines()) == 2:\n    time.sleep(120)\nif mode == "hang":'))
+    # the second part's call hangs until the app is stopped
+    stub.write_text(stub.read_text().replace('if mode == "hang":', 'if mode == "hang-second" and "Paragraph T " in files.get("blocks.txt", ""):\n    time.sleep(120)\nif mode == "hang":'))
     a.mode("hang-second")
     a.press()
-    assert wait_for(lambda: len(a.calls()) == 2, LONG)
+    work = a.data / "library" / PID / "prepare-work.json"
+    assert wait_for(lambda: len(a.calls()) == 2 and work.exists(), LONG)   # both at once, and the first part is saved
+    hung = next(c for c in a.calls() if "Paragraph T " in c["files"]["blocks.txt"])
     a.stop()
-    assert wait_for(lambda: not alive(a.calls()[1]["pid"]), LONG)
+    assert wait_for(lambda: not alive(hung["pid"]), LONG)
     a.mode("ok")
     a.start()
     s = a.until("ready", "failed")
     calls = a.calls()
     assert s["state"] == "ready"
     assert [c["kind"] for c in calls] == ["text", "text", "text", "summary"]
-    assert calls[2]["files"] == calls[1]["files"] != calls[0]["files"]
+    assert calls[2]["files"] == hung["files"]
     assert a.pack()["summary"] == "The parts fit together."
 
 
@@ -564,6 +566,8 @@ def drive(p):
             break
         try:
             p._step(PID, job)
+            p._dispatch()
+            assert wait_for(lambda: not p._calls, LONG)
         except Exception:
             p._fail(PID, job, "preparing this paper hit an error")
     return p.state(PID)
@@ -657,9 +661,13 @@ def test_the_chat_templates_markers_do_not_reach_the_local_model(tmp_path, monke
 def test_an_offline_pack_that_stood_in_for_claude_keeps_claudes_finished_parts(tmp_path, monkeypatch):
     calls, texts = [], []
 
+    one = threading.Lock()
+
     def text(made):
-        texts.append(1)
-        if len(texts) == 2:
+        with one:
+            texts.append(1)
+            n = len(texts)
+        if n == 2:
             raise prepare.ClaudeFailed("Claude's usage limit was reached")
         return TEXT_OK
 
@@ -674,8 +682,8 @@ def test_an_offline_pack_that_stood_in_for_claude_keeps_claudes_finished_parts(t
     first = len(calls)
     calls.clear()
     p.request(PID, "claude")
-    assert drive(p)["by"] == "claude" and first == 2
-    assert calls == ["text", "text", "summary"]   # three parts: the first one is not asked for again
+    assert drive(p)["by"] == "claude" and first == 3
+    assert calls == ["text", "summary"]   # three parts: the two that finished are not asked for again
     assert not work.exists()
 
 
