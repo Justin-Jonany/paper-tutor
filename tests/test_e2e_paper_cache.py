@@ -1,5 +1,6 @@
 """The context panel's line about the saved paper state, in the real page, on a managed app whose llama-server is the
 stand-in (tests/stand_in_llama.py): what the model was spared, or why not."""
+import shutil
 import re
 
 import pytest
@@ -51,8 +52,9 @@ def test_the_panel_says_what_the_saved_paper_state_did_for_each_answer(page, app
     assert [w for w in watched if "/pdf" not in w] == []
 
 
-def test_with_an_engine_the_app_did_not_start_the_panel_says_the_saved_state_is_off(page, start_tutor, watched):
-    t = start_tutor()   # --engine with the fake engine: not managed
+def test_with_an_engine_the_app_did_not_start_the_panel_says_the_saved_state_is_off(page, start_tutor, watched, data_dir, tmp_path):
+    shutil.copytree(data_dir / "library", tmp_path / "library")   # not the chats earlier tests left: the answers are counted
+    t = start_tutor(data=tmp_path)   # --engine with the fake engine: not managed
     page.goto(t.base)
     expect(page.locator(".paper[aria-current]")).to_have_count(1)
     page.fill("#q", "a question")
