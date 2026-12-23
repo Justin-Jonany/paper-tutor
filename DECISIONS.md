@@ -223,27 +223,42 @@ The rule, fixed in the plan before the runs, has two halves. (1) Lean becomes th
 
 One call after another took about 214 s for the 82-page development paper. Now the Claude units of the pressed papers run beside each other (the summary after its paper's text units); one thread starts them and also lists a newly pressed paper's tables, so that listing (at most `CHILD_LIMIT`) can still delay the other papers' next calls. At most 8 `claude` programs at a time (`prepare.CLAUDE_CALLS`: each takes memory on a machine that also holds a model, and all share one subscription's rate limit), text units first among the papers already listed; the offline writer is unchanged, on a thread of its own. When a unit fails, the units already running for that paper finish: they are paid for, their results are saved and the next press reuses them; no new one is started for it; then the job falls back to the local writer, once. Cancel, delete, a new parse and quitting end all of them at once. While a Claude job for a paper is waiting or running the local table queue leaves that paper alone, since the pack brings the tables; if the job fails, is cancelled or falls back, they are read here as before. The card counts "N of M parts done" for Claude, not "step N". The prompts, the pack format and `PART_CHARS` are unchanged. Live, same paper: 70.6 s alone; pressed together with a 5-page paper, 74 s and 53 s. Tables per call stays 6: with 3 the tables ended sooner (18 s against 29 s) and 18 were accepted both ways, but the press did not get faster, the longest text call sets its end, and it costs twice the calls. Measured once and not adopted: text parts of 45,000 characters took 56 s and gave 107 notes, 62 terms, 53 questions against 81, 31 to 46 and 35 to 41 (3 lines dropped against 1 or 2); it changes what the measured scores rest on, so it needs its own eval.
 
-### 2026-12-23 — Offline Prepare: fewer requests, fewer terms, tables beside it
+### 2026-12-23 — Offline Prepare: section texts only, short sections skipped, tables beside it
 
-On the development questions, papers prepared offline had scored no better than papers not prepared at all, and preparing the three papers took 42 minutes. Changed, for the local writer only (Claude's packs are made as before): (1) terms that are the same ignoring case and spacing are one, at most 30 are kept, those defined in most sections first; (2) a section part under 1,000 characters gets no request: the prompt shows its first sentence and the summary request is given its text; (3) the section prompt asks for text that does not open with "This section"; (4) between two requests Prepare lets the table queue start a table, and at most one is read beside it. In part supersedes the last paragraph above on Prepare and tables ("the writer therefore goes ahead of table reading for as long as a pressed Prepare runs").
+For the local writer only; Claude's packs are made as before. In part supersedes the last paragraph above on Prepare and tables ("the writer therefore goes ahead of table reading for as long as a pressed Prepare runs").
 
-Measured on the three dev papers, 9B, one run each:
-
-- Requests 166 to 89. Prepare took 29 minutes with the tables read during it (first reading after 30 s, all 32 after 19 minutes); before, 42 minutes, then the tables (all done about 6 minutes later). Beside a table a request is slower, so the time fell less than the requests.
-- Notes / terms / questions, before to after: 150/130/72 to 146/30/67, 328/223/163 to 93/30/40, 79/44/36 to 31/19/14. Sections with a text: 27, 84, 18 to 24, 22, 7.
-- (3) did not work: 48 of 53 section texts still open with "This section" or "This part". Not tried again.
-- Score, on the frozen checkout 966669c with the lean prompt, seed 0, Claude as judge. It reads a pack as current by the hash of blocks.json's bytes, so the stamp in a copy of the new packs was rewritten to that; blocks and notes are unchanged. Right answers of 56 short / 15 long:
+**Where it stood.** Right answers of 56 short / 15 long development questions; the "whole paper" and "not prepared" columns use no pack. Preparing the three papers offline took 42 minutes, the tables about 6 more.
 
 | | whole paper | Claude-prepared | offline | not prepared |
 |---|---|---|---|---|
 | 9B | 55 / 10 | 54 / 12 | 49 / 8 | 50 / 9 |
 | 27B | 55 / 13 | 56 / 12 | 53 / 8 | 55 / 12 |
-| 9B, offline after this change | | | 49 / 11 | |
 
-- Against the old offline run: short, 3 answers gained and 3 lost; long, 3 gained, none lost. Single runs; the long set is one paper.
-- Cost of (2): one skipped section (861 characters, implementation details) held a model's name, its price and the retriever used; three questions on those were answered wrong or partly (two of them were right or had the name before). Length is a poor measure of how much a section says.
-- Two of the 11 misses are the printed-tool-call answer that this code already fixes and the frozen checkout does not.
-- Text requests side by side, 8 real section requests, the engine alone: 1, 2 and 4 at a time took 175, 135 and 86 s (37, 48 and 75 written tokens a second in all). Not built.
+**First version** (not shipped): one of each term and at most 30; no request for a section part under 1,000 characters; the section prompt asks for text that does not open with "This section"; between two requests Prepare lets the table queue start a table, at most one beside it. 29 minutes with the tables read during it. 9B: 49 / 11.
+
+**Search alone** (embedding model only, one set of blocks, different packs; passage with the answer in the first 4 and 8, short of 48 and long of 14): the 9B's notes, terms and questions push the right passage down, Claude's do not. They were also most of what the 9B wrote.
+
+| pack | short, 4 / 8 | long, 4 / 8 | long MRR |
+|---|---|---|---|
+| none | 42 / 48 | 8 / 12 | 0.531 |
+| old offline | 39 / 46 | 7 / 10 | 0.417 |
+| first version | 41 / 45 | 7 / 10 | 0.419 |
+| first version, notes, terms and questions taken out | 41 / 47 | 8 / 12 | 0.530 |
+| Claude | 44 / 48 | 8 / 11 | 0.615 |
+
+**Final version.** The local writer writes section texts, figure descriptions and the summary; notes, terms and questions stay empty (a part saved by an older Prepare is used for its text only). One answer may take 800 tokens (was 1,800; the longest text written so far is about 1,650 characters). The rest of the first version stays.
+
+- Prepare: 166 requests and 95,051 written tokens before, 89 and 51,625 in the first version, 90 and 11,417 now (with the one below that was cut and redone). The three packs were ready 10 minutes after the press (first version 29, before 42); all 32 tables were read after 13 minutes (first reading after 15 s).
+- A question asked during the last paper cut Prepare's request; the first word came after 6.9 s. The one table in flight ran on beside the question, as a question has always left one. Prepare was back 6 s after the answer, the next table 9 s after it.
+- Score, 9B, on the frozen checkout 966669c with the lean prompt, seed 0, Claude as judge, one run: **48 / 11** (short 48 right, 3 partial, 4 wrong, 1 invented; long 11 right, 4 partial). It reads a pack as current by the hash of blocks.json's bytes, so the stamp in a copy of the new packs was rewritten to that. Against the old offline run: short 3 gained, 4 lost; long 3 gained, none lost. Short answers are not better than with no pack (50) or the old pack (49); the differences are within a few single-run flips, and the long set is one paper.
+- Search with the final packs: short 41 / 47, long 8 / 12, long MRR 0.530, which is no pack's figures on long and still below it on short (42 / 48). The section texts and figure descriptions neither help nor much hurt search.
+- One of the 12 misses is the printed-tool-call answer that this code already fixes and the frozen checkout does not.
+
+A correction to what was first concluded: the skip of short sections was not why three questions on a skipped section were missed in the first version. With no pack, where those sections are skipped as well and only the paper's text is there, they were answered. A skipped section shows its own first sentence.
+
+The section prompt's "not This section" did not work: 48 of 53 first-version texts still opened that way. Left as it is.
+
+Possible follow-up, not built: text requests side by side. 8 real section requests with 1, 2 and 4 at a time took 175, 135 and 86 s (measured with the first version's longer answers, the engine alone).
 
 ## Status log
 
