@@ -930,8 +930,13 @@ def test_the_offline_writer_asks_for_section_texts_only_and_claudes_notes_are_ke
     assert {k: pack[k] for k in extra} == extra
 
 
-def test_short_sections_only_and_a_failed_summary_leave_the_stored_pack(tmp_path, monkeypatch):
+@pytest.mark.parametrize("older", [{}, {"sec-0": {"answer": {"text": "Of the older writer.", "notes": [], "terms": [], "questions": []}}}])
+def test_short_sections_only_and_a_failed_summary_leave_the_stored_pack(tmp_path, monkeypatch, older):
+    """Also when the older writer, which asked for short parts too, left an answered one in the work file."""
     p = in_process(tmp_path, two_sections("A first short remark.", "A second short remark."))
+    if older:
+        (tmp_path / "library" / PID / "prepare-work.json").write_text(json.dumps({"local": {
+            "key": [p.blocks_sha(PID), prepare.PROMPT_VERSION, "local"], "units": older}}))
     stored = empty_pack(p.blocks_sha(PID), summary="The summary there was.", sections=[{"sid": "s1", "text": "Good."}])
     (tmp_path / "library" / PID / "pack.json").write_text(json.dumps(stored))
     monkeypatch.setattr(p, "_ask_model", lambda pid, job, body: "not json")

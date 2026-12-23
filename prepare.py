@@ -1442,7 +1442,7 @@ class Preparer:
                               if isinstance(q, dict) and isinstance(q.get("block"), str) and q["block"] in eq_ids and isinstance(q.get("latex"), str)]
         # nothing written: every section request failed (or, with none to ask, every request), or there was no text at all
         asked = [n for n, _, _ in plan["units"] if n.startswith("sec-")]
-        if job["writer"] == "local" and (not plan["brief"] or not any(done[n].get("answer") for n in asked or done)):
+        if job["writer"] == "local" and (not plan["brief"] or not any(done[n].get("answer") for n in asked or [u[0] for u in plan["units"]])):
             job.pop("plan", None)
             self._drop_work(pid, job)
             self._fail(pid, job, "the local model could not write this pack")
