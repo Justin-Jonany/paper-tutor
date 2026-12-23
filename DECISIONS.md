@@ -223,6 +223,28 @@ The rule, fixed in the plan before the runs, has two halves. (1) Lean becomes th
 
 One call after another took about 214 s for the 82-page development paper. Now the Claude units of the pressed papers run beside each other (the summary after its paper's text units); one thread starts them and also lists a newly pressed paper's tables, so that listing (at most `CHILD_LIMIT`) can still delay the other papers' next calls. At most 8 `claude` programs at a time (`prepare.CLAUDE_CALLS`: each takes memory on a machine that also holds a model, and all share one subscription's rate limit), text units first among the papers already listed; the offline writer is unchanged, on a thread of its own. When a unit fails, the units already running for that paper finish: they are paid for, their results are saved and the next press reuses them; no new one is started for it; then the job falls back to the local writer, once. Cancel, delete, a new parse and quitting end all of them at once. While a Claude job for a paper is waiting or running the local table queue leaves that paper alone, since the pack brings the tables; if the job fails, is cancelled or falls back, they are read here as before. The card counts "N of M parts done" for Claude, not "step N". The prompts, the pack format and `PART_CHARS` are unchanged. Live, same paper: 70.6 s alone; pressed together with a 5-page paper, 74 s and 53 s. Tables per call stays 6: with 3 the tables ended sooner (18 s against 29 s) and 18 were accepted both ways, but the press did not get faster, the longest text call sets its end, and it costs twice the calls. Measured once and not adopted: text parts of 45,000 characters took 56 s and gave 107 notes, 62 terms, 53 questions against 81, 31 to 46 and 35 to 41 (3 lines dropped against 1 or 2); it changes what the measured scores rest on, so it needs its own eval.
 
+### 2026-12-23 — Offline Prepare: fewer requests, fewer terms, tables beside it
+
+On the development questions, papers prepared offline had scored no better than papers not prepared at all, and preparing the three papers took 42 minutes. Changed, for the local writer only (Claude's packs are made as before): (1) terms that are the same ignoring case and spacing are one, at most 30 are kept, those defined in most sections first; (2) a section part under 1,000 characters gets no request: the prompt shows its first sentence and the summary request is given its text; (3) the section prompt asks for text that does not open with "This section"; (4) between two requests Prepare lets the table queue start a table, and at most one is read beside it. In part supersedes the last paragraph above on Prepare and tables ("the writer therefore goes ahead of table reading for as long as a pressed Prepare runs").
+
+Measured on the three dev papers, 9B, one run each:
+
+- Requests 166 to 89. Prepare took 29 minutes with the tables read during it (first reading after 30 s, all 32 after 19 minutes); before, 42 minutes, then the tables (all done about 6 minutes later). Beside a table a request is slower, so the time fell less than the requests.
+- Notes / terms / questions, before to after: 150/130/72 to 146/30/67, 328/223/163 to 93/30/40, 79/44/36 to 31/19/14. Sections with a text: 27, 84, 18 to 24, 22, 7.
+- (3) did not work: 48 of 53 section texts still open with "This section" or "This part". Not tried again.
+- Score, on the frozen checkout 966669c with the lean prompt, seed 0, Claude as judge. It reads a pack as current by the hash of blocks.json's bytes, so the stamp in a copy of the new packs was rewritten to that; blocks and notes are unchanged. Right answers of 56 short / 15 long:
+
+| | whole paper | Claude-prepared | offline | not prepared |
+|---|---|---|---|---|
+| 9B | 55 / 10 | 54 / 12 | 49 / 8 | 50 / 9 |
+| 27B | 55 / 13 | 56 / 12 | 53 / 8 | 55 / 12 |
+| 9B, offline after this change | | | 49 / 11 | |
+
+- Against the old offline run: short, 3 answers gained and 3 lost; long, 3 gained, none lost. Single runs; the long set is one paper.
+- Cost of (2): one skipped section (861 characters, implementation details) held a model's name, its price and the retriever used; three questions on those were answered wrong or partly (two of them were right or had the name before). Length is a poor measure of how much a section says.
+- Two of the 11 misses are the printed-tool-call answer that this code already fixes and the frozen checkout does not.
+- Text requests side by side, 8 real section requests, the engine alone: 1, 2 and 4 at a time took 175, 135 and 86 s (37, 48 and 75 written tokens a second in all). Not built.
+
 ## Status log
 
 - 2026-12-02: repo created (private), initial commit pushed, plan written. The three profile files, models, papers, logs and data are ignored by git.
