@@ -966,7 +966,8 @@ class Preparer:
     # ---- the workers --------------------------------------------------------------
     def _loop(self, writer, wake):
         """One writer's jobs, in the order they were pressed. The offline writer does one unit of the first that can go
-        and looks again; Claude's thread looks at every job, then starts what can be started."""
+        and looks again; Claude's thread looks at every job, starting what can be started after each, since listing the next
+        job's tables takes a while."""
         while not self._stop.is_set():
             if not self._own():
                 with self._mutex:
@@ -991,10 +992,10 @@ class Preparer:
                     print(f"[prepare] {pid}: {one_line(e)}", file=sys.stderr, flush=True)
                     self._fail(pid, job, "preparing this paper hit an error")
                     worked = True
+                if writer == "claude":
+                    self._dispatch()
                 if self._stop.is_set() or (worked and writer == "local"):
                     break
-            if writer == "claude":
-                self._dispatch()
             if not worked:
                 wake.wait(POLL)
                 wake.clear()
@@ -1196,7 +1197,12 @@ class Preparer:
             for _, pid, job, plan, name, label, what in sorted(ready, key=lambda r: r[0])[:max(0, CLAUDE_CALLS - len(self._calls))]:
                 t = threading.Thread(target=self._call, args=(pid, job, plan, name, what), name="prepare-call", daemon=True)
                 self._calls[t] = (job, name, label)
-                t.start()
+                try:
+                    t.start()
+                except RuntimeError as e:   # no thread to be had now: the next look tries again
+                    del self._calls[t]
+                    print(f"[prepare] {pid} {name}: {one_line(e)}", file=sys.stderr, flush=True)
+                    return
 
     def _call(self, pid, job, plan, name, what):
         """One Claude unit, in its own thread. Its result is saved before the call is taken off the list, both under the
@@ -1216,7 +1222,7 @@ class Preparer:
                 pass
             except ClaudeFailed as e:
                 with self._mutex:   # the first failure says why; the calls already under way are paid for and finish
-                    job.setdefault("failed_why", str(e))
+                    job["failed_why"] = job.get("failed_why") or str(e)   # a saved job holds None, not no key
                     self._save(pid, job)
             except Exception as e:
                 print(f"[prepare] {pid} {name}: {one_line(e)}", file=sys.stderr, flush=True)

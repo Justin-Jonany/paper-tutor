@@ -143,12 +143,15 @@ def test_two_papers_run_together_under_one_cap_text_first(rig, monkeypatch):
         data["blocks"].append(dict(data["blocks"][0], id="b9", type="equation", text="a = b", flags=["garbled_math"]))
         path.write_text(json.dumps(data))
         p.request(pid, "claude")
-    p.start()
+    for pid in (PID, "other"):   # both planned before any call is started, as when their tables are already listed
+        p._step(pid, p._load()[pid])
+    p._dispatch()
     assert wait_for(lambda: len(claude.started) == 5, LONG)
     time.sleep(0.8)
     assert len(claude.started) == 5, claude.started
     assert not [n for n in claude.started if n.endswith("tables")]   # the text units of both go before either
     assert any(n.startswith("two:") for n in claude.started) and any(not n.startswith("two:") for n in claude.started)
+    p.start()
     claude.open = True
     ready(p)
     ready(p, "other")
@@ -247,6 +250,60 @@ def test_the_pack_does_not_depend_on_the_order_the_calls_ended_in(rig, monkeypat
         made.append((pack, sent))
         p.stop()
     assert made[0] == made[1]
+
+
+# ---- what must not stop the others ----------------------------------------------------
+def test_a_failure_after_a_restart_still_falls_back_once(rig, monkeypatch):
+    build, claude, root = rig
+    p = build()
+    p.start()
+    p.request(PID, "claude")
+    assert wait_for(lambda: len(claude.started) == 3, LONG)
+    p.stop()
+    claude.started.clear()
+    claude.fail.update({w: "Claude's usage limit was reached" for w in WORDS})
+    claude.open = True
+    fell = []
+    q = build(ask=local_answer)
+    real = q._fall_back
+    monkeypatch.setattr(q, "_fall_back", lambda *a: fell.append(a[2]) or real(*a))
+    q.start()
+    ready(q)
+    assert q.state(PID)["by"] == "local" and len(fell) == 1
+    assert sorted(claude.started) == sorted(WORDS)   # none twice
+
+
+def test_a_thread_that_cannot_be_started_is_tried_again(rig, monkeypatch):
+    build, claude, root = rig
+    claude.open = True
+    real, refused = threading.Thread.start, []
+
+    def start(self):
+        if self.name == "prepare-call" and not refused:
+            refused.append(True)
+            raise RuntimeError("can't start new thread")
+        real(self)
+    monkeypatch.setattr(threading.Thread, "start", start)
+    p = build()
+    p.start()
+    p.request(PID, "claude")
+    ready(p)
+    p.stop()
+    assert refused and not p._calls
+
+
+def test_listing_a_later_papers_tables_does_not_hold_back_an_earlier_papers_calls(rig, monkeypatch):
+    build, claude, root = rig
+    p = build("mine", "other")
+    listed = threading.Event()
+    monkeypatch.setattr(p, "_table_jobs", lambda pid, job: (pid == "other" and listed.wait(LONG), [])[1])
+    p.request("mine", "claude")
+    p.request("other", "claude")
+    p.start()
+    try:
+        assert wait_for(lambda: len(claude.started) == 3, 10), claude.started
+    finally:
+        listed.set()
 
 
 # ---- how it ends ----------------------------------------------------------------------
