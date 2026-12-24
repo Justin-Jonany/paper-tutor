@@ -1,5 +1,4 @@
 """unverified_numbers: a number is flagged only if it appears nowhere in the loaded text or tool results."""
-import pytest
 
 import tutor
 

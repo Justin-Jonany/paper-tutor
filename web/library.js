@@ -8,7 +8,7 @@ const WAIT_POLL_MS = 4000;   // tables waiting for the model or for a quiet mome
 const ARXIV_URL = /^https?:\/\/(?:www\.|export\.)?arxiv\.org\/(?:abs|pdf|html)\/(.+?)\/?$/i;
 
 // "arXiv:2401.00001v2", "https://arxiv.org/abs/2401.00001", "2401.00001.pdf" -> the bare id; duplicates dropped.
-export function arxivIds(text) {
+function arxivIds(text) {
   const out = [];
   for (let t of String(text).split(/[\s,;]+/)) {
     t = t.replace(/[?#].*$/, "");

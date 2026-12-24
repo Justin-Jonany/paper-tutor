@@ -441,10 +441,6 @@ class ChatStore:
                                    "FROM messages WHERE chat_id = ? ORDER BY seq", (preview, cid)).fetchall()
         return {"chat": chat, "messages": [{k: r[k] for k in r.keys()} for r in rows]}
 
-    def get_message(self, cid, mid):
-        with self._lock:
-            return self._with_siblings(cid, [self._need_message(cid, mid)])[0]
-
     def history(self, cid, leaf):
         """The path from the first message to `leaf` as (role, content, attachments) for building a prompt."""
         with self._lock:

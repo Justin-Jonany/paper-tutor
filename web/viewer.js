@@ -285,7 +285,7 @@ export function closePdf() {
 }
 
 // For tests and later stages: the viewer's parts.
-export const viewerParts = () => pv;
+
 
 // What the selection, highlight and region code needs: which paper is open, where a page is on screen and at what scale.
 const rendered = new Set();

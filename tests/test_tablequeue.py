@@ -4,7 +4,6 @@ race a clock: a held read is released by the test."""
 import json
 import os
 import sqlite3
-import subprocess
 import sys
 import threading
 import time

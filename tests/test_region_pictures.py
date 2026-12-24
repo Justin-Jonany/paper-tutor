@@ -13,7 +13,7 @@ import chats
 import regionpic
 from conftest import FIX, make_doc_pdf, make_package
 from fake_engine import image_parts, image_tokens, say
-from test_chats_api import ask_saved, new_chat, of, ok, req, srv  # noqa: F401  (fixture)
+from test_chats_api import ask_saved, new_chat, of, ok, srv  # noqa: F401  (fixture)
 
 PID = "regions-1"
 BOX = [60.0, 100.0, 360.0, 160.0]      # over the first lines of page 1 of make_region_paper

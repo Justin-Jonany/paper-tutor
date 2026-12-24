@@ -16,7 +16,6 @@ import pytest
 
 import engine
 from conftest import PAPER_ID, ROOT, free_port
-from fake_engine import FakeEngine
 from standin import StandIn, alive, tiny_gguf, wait_for
 from test_chats_api import ask_saved, new_chat, of, ok, req, srv  # noqa: F401  (srv is a fixture)
 

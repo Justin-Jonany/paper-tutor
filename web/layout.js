@@ -34,7 +34,7 @@ function compute() {
   return { lib, chat, libOpen, chatOpen };
 }
 
-export function applyLayout() {
+function applyLayout() {
   const c = compute();
   eff = { lib: c.lib, chat: c.chat };
   app.style.setProperty("--lib-w", c.lib + "px");

@@ -27,7 +27,7 @@ export function blocksFor(id) {
 const area = (r) => Math.max(0, r[2] - r[0]) * Math.max(0, r[3] - r[1]);
 // The block of `page` holding most of `rect` (block units); the smaller one if two hold the same share, so a table
 // wins over a section that happens to surround it. null when no block holds a fair part of it.
-export function pickBlock(blocks, page, rect) {
+function pickBlock(blocks, page, rect) {
   const total = area(rect);
   if (!total) return null;
   let best = null, share = 0, size = Infinity;
@@ -79,7 +79,7 @@ function textOf(range) {
 }
 
 // The quotes of the current selection: [{text, page, block_id, rects}] in reading order, or [] when none of it is on a page.
-export async function readSelection() {
+async function readSelection() {
   const sel = getSelection();
   if (!sel || sel.isCollapsed || !sel.rangeCount) return [];
   const range = sel.getRangeAt(0);

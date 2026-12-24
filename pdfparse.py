@@ -619,7 +619,7 @@ def caption_of(b):
     return kind, m.group(2).upper() if m.group(2).isalpha() else m.group(2)
 
 
-def is_equation(b, body, col_w):
+def is_equation(b, col_w):
     if b.nlines > 8 or b.words > 40:
         return False
     long_words = len(re.findall(r"[A-Za-z]{4,}", b.text))
@@ -1166,7 +1166,7 @@ def mend_cuts(page, tb, grid, sups=()):
     return out
 
 
-def header_rows_above(page, tb, lines, body, sups=()):
+def header_rows_above(page, tb, lines, sups=()):
     """Header text sitting above the first ruling line is not part of the grid the finder returns.
     Collect the lines right above the table that line up with its columns, as rows of cells."""
     row = max(tb.rows, key=lambda r: sum(c is not None for c in r.cells))
@@ -1285,7 +1285,7 @@ def find_tables(page, lines, drawings, body):
         cells = [c for r in grid for c in r]
         filled = sum(bool(c and c.strip()) for c in cells) / len(cells)
         grid = mend_cuts(page, tb, grid, sups)
-        head, rect = header_rows_above(page, tb, lines, body, sups)
+        head, rect = header_rows_above(page, tb, lines, sups)
         out.append((rect or pymupdf.Rect(tb.bbox), table_text(head + expand_rows(grid, tall_rows(page, tb, grid, sups))), filled < .15))
     return out
 
@@ -1637,7 +1637,7 @@ def process_page(page, lines, ctx, rotated, number=None):
             continue
         if b.y0 > .62 * H and b.size <= body - 0.8 and FOOTNOTE.match(b.text) and b.words >= 3:
             b.type = "footnote"
-        elif is_equation(b, body, col_w):
+        elif is_equation(b, col_w):
             b.type = "equation"
             if equation_garbled(b):
                 b.flags.append("garbled_math")
@@ -1721,7 +1721,7 @@ def assemble(pages, heights, body, metadata_title):
             front, zone = False, "body"
             ends = (b.page, b.y0)
         heading = b.type == "heading" or (b.type == "paragraph" and b.hc is not None
-                                          and accept_heading(b, front, zone, numeric_seen, body))
+                                          and accept_heading(b, front, zone, body))
         if heading:
             b.kind, b.depth = numbering_of(b.text)
             fit = None
@@ -1796,7 +1796,7 @@ def assemble(pages, heights, body, metadata_title):
     return merge_lists(out), sections, clean(title)
 
 
-def accept_heading(b, front, zone, numeric_seen, body):
+def accept_heading(b, front, zone, body):
     """The document pass decides whether a heading-looking block is one: inside the front
     matter and the bibliography only the clear cases count (affiliation lines and author
     names are bold too)."""

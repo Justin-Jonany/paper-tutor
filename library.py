@@ -53,7 +53,6 @@ MAX_TITLE = 200
 ID_RX = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")
 ARXIV_RX = re.compile(r"[0-9]{4}\.[0-9]{4,5}(?:v[0-9]{1,3})?")   # ASCII digits only: \d matches other scripts
 FIGURE_RX = re.compile(r"^b[0-9]+\.png$")
-STATES = ("queued", "parsing", "ready", "failed")
 CHUNK_WORDS = 220   # target when packing small paragraphs together (same rule as ingest.py)
 MAX_WORDS = 350     # hard ceiling for any chunk
 ROW = "- "          # table rows are the lines of a block that start with this
@@ -808,11 +807,11 @@ def tokens(text):
     return re.findall(r"\d+(?:[.,]\d+)*|[^\W\d_]+", unicodedata.normalize("NFKC", text or "").casefold())
 
 
-def place_block(page, quoted, old_id, blocks, rects=None):
+def place_block(page, quoted, blocks, rects=None):
     """The id of the block that `quoted` text on `page` lies in, going by the text and not by an id that a new parse
     may have given to another block: the only block of the page that contains the text, else None. `rects` (boxes in
     the frame of `bbox`), when known, must touch the block: two blocks may read the same, and when nothing tells them
-    apart neither is given, `old_id` included (it may now name the other one). A very short quote counts only as whole
+    apart neither is given, the one it named before included (that id may now be the other one). A very short quote counts only as whole
     words and numbers. A table's text is rewritten as rows that name their columns, so for a table the words of the
     quote need only all be in it."""
     want, words = letters(quoted), tokens(quoted)

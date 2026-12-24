@@ -11,10 +11,10 @@ import pytest
 
 import tablequeue
 import warmup
-from conftest import FIX, PAPER_ID, make_package
+from conftest import PAPER_ID
 from standin import alive, wait_for
 from tablequeue import Aborted
-from tablepaper import make_table_paper, markdown, rows_of
+from tablepaper import make_table_paper, rows_of
 from test_chats_api import ask_saved, new_chat, of, ok, req, srv  # noqa: F401  (srv is a fixture)
 from test_models import F9, F27, api, app_proc, idle, make, models_of, rig, wait_app_loaded, wait_loaded  # noqa: F401  (fixtures and helpers)
 from test_paper_cache import add_paper, ask_paper, load, pc, slot_calls, slot_files

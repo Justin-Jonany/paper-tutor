@@ -9,13 +9,13 @@ import pytest
 import library
 import prepare
 import tableread as T
-from conftest import PAPER_ID, make_package
+from conftest import PAPER_ID
 from fake_engine import TableReply, say
 from standin import wait_for
 from tablepaper import make_table_paper, markdown, rows_of
 from test_chats_api import ask_saved, new_chat, of, ok, req, srv  # noqa: F401  (fixture)
 from test_library import age
-from test_models import F9, api, make, rig, wait_loaded  # noqa: F401  (fixtures)
+from test_models import api, make, rig, wait_loaded  # noqa: F401  (fixtures)
 from test_prepare import (LONG, PID, REPLY, TEXT_OK, aid_requests, blocks_of, drive, empty_pack, fake_claude,
                           in_process, local)  # noqa: F401  (fixtures)
 from test_tablequeue import Rig

@@ -16,8 +16,8 @@ import library
 import retrieval
 from conftest import FIX, PAPER_ID, ROOT, make_package
 from fake_engine import FakeEngine
-from standin import StandIn, alive, tiny_gguf, wait_for
-from test_models import F9, make, models_of, ok_get, rig, app_proc   # noqa: F401  (fixtures)
+from standin import alive, tiny_gguf, wait_for
+from test_models import F9, make, models_of, rig, app_proc  # noqa: F401  (fixtures)
 
 EMBED = engine.EMBED_FILE
 VECTORS = f"vectors-{EMBED}"

@@ -5,7 +5,6 @@ import json
 import re
 import sqlite3
 import threading
-import time
 
 import pytest
 
@@ -999,7 +998,7 @@ def test_after_a_new_parse_a_citation_points_at_the_block_that_holds_its_text(sr
         if b["id"] == before["id"]:
             b["id"] = "b901"   # the same block under a new number
     path.write_text(json.dumps(doc))
-    app.chat_store().remap_blocks(PAPER_ID, lambda page, text, old, rects: library.place_block(page, text, old,
+    app.chat_store().remap_blocks(PAPER_ID, lambda page, text, old, rects: library.place_block(page, text,
                                   doc["blocks"], rects), app.blocks_sha(PAPER_ID))
     got = ok(srv, "GET", f"/api/chats/{chat['id']}")["messages"][-1]["meta"]["citations"]
     assert got["items"][0]["id"] == "b901" and "stale" not in got

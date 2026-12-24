@@ -21,7 +21,6 @@ Logs print item ids only, never question or answer text.
 """
 import argparse
 import fcntl
-import json
 import subprocess
 import sys
 import tempfile

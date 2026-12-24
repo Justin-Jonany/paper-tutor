@@ -235,7 +235,7 @@ function say(text) {
   live.textContent = text;
 }
 
-export async function showPassage(paperId, blockId, quote, drawn) {
+async function showPassage(paperId, blockId, quote, drawn) {
   const seq = ++jumpSeq;
   const block = drawn || (await blocksFor(paperId)).find((b) => b.id === blockId);
   if (currentPaper() === paperId) await whenLaidOut();   // a jump before the PDF is laid out would be lost

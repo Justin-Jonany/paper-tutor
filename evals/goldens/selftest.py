@@ -408,9 +408,6 @@ def run_equivalent_tests():
         p = _with(river_paper)
         return V.validate(p, g)
 
-    def river_locs(g):
-        return cat_q(g, "cross_section")["gold_locations"]
-
     new_warn = "replaces part 2, whose own quote holds none of the required numbers"
     g = river_item([depth, source], [loc(PAPER, 3, reworded, "equivalent", part=2)], ["4.8 metres"])
     errs, warns = river_run(g)

@@ -1,7 +1,6 @@
 """ingest.py on the synthetic arXiv-style HTML in tests/fixtures/synth."""
 import json
 import re
-import shutil
 
 import pytest
 from bs4 import BeautifulSoup

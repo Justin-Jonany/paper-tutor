@@ -3,7 +3,6 @@ import http.client
 import json
 import socket
 import threading
-import time
 from http.server import ThreadingHTTPServer
 from urllib.error import URLError
 from urllib.parse import quote
@@ -11,7 +10,7 @@ from urllib.parse import quote
 import pytest
 
 import library
-from conftest import PAPER_ID, FIX, Tutor, ask, make_package, make_pdf
+from conftest import FIX, Tutor, ask, make_package, make_pdf
 from fake_engine import call, say
 from test_library import Reply, net, wait_for  # noqa: F401  (net is a fixture)
 

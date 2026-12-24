@@ -526,7 +526,7 @@ def paper_reparsed(pid):
     blocks = paper_blocks(pid)
     if not blocks:
         raise library.LibraryError("its blocks.json could not be read")
-    chat_store().remap_blocks(pid, lambda page, text, old, rects: library.place_block(page, text, old, blocks, rects),
+    chat_store().remap_blocks(pid, lambda page, text, old, rects: library.place_block(page, text, blocks, rects),
                               blocks_sha(pid))
 
 
@@ -537,7 +537,7 @@ def checked_quotes(pid, attachments):
     if quotes:
         blocks = paper_blocks(pid)
         for a in quotes:
-            a["block_id"] = library.place_block(a["page"], a["text"], a["block_id"], blocks)
+            a["block_id"] = library.place_block(a["page"], a["text"], blocks)
     return attachments
 
 
@@ -749,13 +749,11 @@ def terms(text):
 
 
 def note_chunks(rel, text, limit=200):
-    chunks, buf, count, head = [], [], 0, ""
+    chunks, buf, count = [], [], 0
     for block in re.split(r"\n\s*\n", text):
         block = block.strip()
         if not block:
             continue
-        if block.startswith("#"):
-            head = block.split("\n")[0].lstrip("# ").strip()
         w = len(block.split())
         if buf and count + w > limit:
             chunks.append("\n\n".join(buf))
@@ -1860,7 +1858,6 @@ def chat_turn(payload, emit, attachments=None, pictures=None, sources=None, earl
     sources += [fixed_text] + extra + [t for (t, _), m in zip(shown, msgs) if m["role"] == "user"] + ([block] if block else []) + paper_shown
     n_calls, answer, usage, finish = 0, "", {}, None
     made = set()   # (tool, arguments) of the calls run in this turn whose result the model was shown
-    repeated = False   # the model asked for a call it had already been given
     stop = False       # no more looking up: the next request is the last
     prompt_total = completion_total = engine_calls = 0
     gen_seconds, cap_hit = 0.0, False
@@ -1924,7 +1921,6 @@ def chat_turn(payload, emit, attachments=None, pictures=None, sources=None, earl
                     result, tok, cut = "tool arguments were not valid JSON; call again.", 0, False
                 elif call_key(c["name"], args) in made:
                     result, tok, cut = REPEATED, 0, False   # a rerun would give the same text again
-                    repeated = True
                 else:
                     raw = run_tool(c["name"], args, key, mode)
                     png = getattr(raw, "png", None)
@@ -2458,8 +2454,7 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 fields = chats.check_highlight(body)
                 if fields["block_id"]:   # the page may have been open since before the paper was parsed again
-                    fields["block_id"] = library.place_block(fields["page"], fields["text"], fields["block_id"],
-                                                             paper_blocks(pid), fields["rects"])
+                    fields["block_id"] = library.place_block(fields["page"], fields["text"], paper_blocks(pid), fields["rects"])
                 return self._send(201, store.add_highlight(pid, **fields))
             return self._send(405, {"error": "method not allowed"})
         if method == "PATCH":

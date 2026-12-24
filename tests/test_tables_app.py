@@ -10,7 +10,7 @@ import time
 import pytest
 
 import tableread as T
-from conftest import PAPER_ID, ask, free_port, run_turn
+from conftest import PAPER_ID, ask, run_turn
 from standin import wait_for
 from tablepaper import make_table_paper, markdown, rows_of
 from test_chats_api import ask_saved, new_chat, of, ok, req, srv  # noqa: F401  (fixture)

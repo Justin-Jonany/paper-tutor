@@ -12,7 +12,6 @@ blocks.json holds them (a page set sideways is already mapped back to that frame
 """
 import base64
 import hashlib
-import itertools
 import json
 import math
 import os
@@ -663,7 +662,7 @@ class _Work:
         self.left, self.spent = left, 0
 
 
-def _layer_numbers(words, spans, nums):
+def _layer_numbers(spans, nums):
     """[(number, span, line)] for every number of the layer in reading order: the lines top to bottom (words whose
     centres are within half a text height share a line), each line left to right. nums[i] is the numbers of word i."""
     heights = sorted(s[3] - s[1] for s in spans)
@@ -770,7 +769,7 @@ def _matched(rows, words, spans):
     in_word = [[] for _ in words]
     for wi, nums in zip(layer_at, layer_use):
         in_word[wi].extend(nums)
-    layer = _layer_numbers(words, spans, in_word)
+    layer = _layer_numbers(spans, in_word)
     plain = {}
     read, where = [], []
     for (ri, ci), nums in zip(read_at, read_use):

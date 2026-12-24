@@ -16,7 +16,7 @@ from conftest import FIX, PAPER_ID, make_doc_pdf, make_package
 from fake_engine import say
 from standin import alive, wait_for
 from test_chats_api import ask_saved, new_chat
-from tablepaper import HEAD, make_table_paper, markdown, rows_of
+from tablepaper import make_table_paper, markdown, rows_of
 
 PID = PAPER_ID
 LONG = 30
