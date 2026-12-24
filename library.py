@@ -53,7 +53,7 @@ MAX_TITLE = 200
 ID_RX = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")
 ARXIV_RX = re.compile(r"[0-9]{4}\.[0-9]{4,5}(?:v[0-9]{1,3})?")   # ASCII digits only: \d matches other scripts
 FIGURE_RX = re.compile(r"^b[0-9]+\.png$")
-CHUNK_WORDS = 220   # target when packing small paragraphs together (same rule as ingest.py)
+CHUNK_WORDS = 220   # target when packing small paragraphs together (same rule as evals/ingest.py)
 MAX_WORDS = 350     # hard ceiling for any chunk
 ROW = "- "          # table rows are the lines of a block that start with this
 PDFPARSE = Path(__file__).with_name("pdfparse.py")
@@ -951,12 +951,12 @@ def unique_titles(sections, parent_of):
 
 def paper_from_blocks(data, pid, readings=None):
     """`readings` maps a block id to the rows a picture reading gave for it (tableread.py, in the parser's own row
-    shape). Rules (the old ingest.py JSON is the model):
+    shape). Rules (the JSON of evals/ingest.py is the model):
     - one section per heading, titled with the heading text, blocks in reading order;
       a heading with no text of its own stays, so read_section can still list and find it
     - appendix is true for blocks in the appendix zone
     - front matter is left out (the title is the paper's title); so is the references zone,
-      as ingest.py dropped the bibliography
+      as evals/ingest.py drops the bibliography
     - a table is its caption line followed by its `- ` rows, as one block; a figure is its
       caption text only (the text inside the picture is noise); equations stay as text
     - non-front blocks before any heading go in "Preamble"; front blocks after a front

@@ -1,7 +1,7 @@
 # The app asks for one runtime package, PyMuPDF (pdfparse.py, reached through
 # library.py and tutor.py). pymupdf 2.2 itself requires eleven more (numpy,
 # onnxruntime about 81 MB, networkx, pymupdf-layout, pymupdf4llm, ...; see
-# `uv tree --no-dev`); importing pymupdf loads none of them. ingest.py carries
+# `uv tree --no-dev`); importing pymupdf loads none of them. evals/ingest.py carries
 # its own inline dependency. The dev group is test tooling only.
 [project]
 name = "paper-tutor"
@@ -13,7 +13,7 @@ dependencies = [
 
 [dependency-groups]
 dev = [
-    "beautifulsoup4==4.12.3",   # same pin as ingest.py's inline metadata
+    "beautifulsoup4==4.12.3",   # same pin as evals/ingest.py's inline metadata
     "pytest>=8",
     "pytest-playwright>=0.5",
 ]

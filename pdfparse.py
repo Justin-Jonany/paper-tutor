@@ -31,7 +31,7 @@ import pymupdf
 
 PARSER = {"name": "fast", "version": "2"}
 SCHEMA = 1
-ROW = "- "                 # table rows, same convention as ingest.py
+ROW = "- "                 # table rows, same convention as evals/ingest.py
 MAX_ZOOM = 2.0             # crops are rendered at up to 144 dpi, at most CROP_PX on a side
 CROP_PX = 2000
 MAX_CROP_PIXELS = 4_500_000   # CROP_PX squared is 4 million; a crop asking for more is skipped, not rendered
@@ -743,7 +743,7 @@ def cell_text(text):
 
 def table_text(grid):
     """Rows as '- Col = value; Col = value', grouped header cells joined with ' / '
-    (the convention of ingest.py)."""
+    (the convention of evals/ingest.py)."""
     grid = [GroupRow([cell_text(r[0])]) if isinstance(r, GroupRow) else [cell_text(c or "") for c in r] for r in grid]
     grid = [r for r in grid if isinstance(r, GroupRow) or any(r)]
     if grid and isinstance(grid[0], GroupRow):       # nothing above it to head

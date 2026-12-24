@@ -1,12 +1,15 @@
-"""ingest.py on the synthetic arXiv-style HTML in tests/fixtures/synth."""
+"""evals/ingest.py on the synthetic arXiv-style HTML in tests/fixtures/synth."""
 import json
 import re
+import sys
 
 import pytest
 from bs4 import BeautifulSoup
 
-import ingest
-from conftest import FIX, PAPER_ID
+from conftest import FIX, PAPER_ID, ROOT
+
+sys.path.insert(0, str(ROOT / "evals"))
+import ingest  # noqa: E402
 
 HTML = FIX / "synth" / f"{PAPER_ID}.html"
 

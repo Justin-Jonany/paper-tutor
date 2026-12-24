@@ -2,7 +2,6 @@
 import json
 import sys
 
-
 from conftest import ROOT
 
 sys.path.insert(0, str(ROOT / "evals"))
