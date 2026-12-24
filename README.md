@@ -141,7 +141,7 @@ Run once, on 2026-12-24, with the code and the rules of the comparison fixed bef
 
 - **The three setups cannot be told apart.** In the planned paired comparisons (exact McNemar test: only questions where exactly one of two setups was right count) every p-value is 0.42 or higher, on both models.
 - **Preparing with Claude did not raise the score here.** On the dev questions it had helped the 9B (66 of 71 against 59, p = 0.04); on these it did not (88 against 87). What it does give is something to read: a checked summary, section guide and notes, in one to two minutes.
-- **The model matters more than the setup.** The 27B got 6 to 9 more right than the 9B in every setup (p about 0.01 to 0.02, though this comparison was not planned in advance).
+- **The model matters more than the setup.** The 27B got 7 to 9 more right than the 9B in every setup (p about 0.01 to 0.02, though this comparison was not planned in advance).
 - No answer was graded as invented, and all 10 questions the paper does not answer were handled correctly in all six runs.
 - **Figures fail:** 0 of 2 in all six runs. Table look-ups are the 9B's other weak spot (12 to 14 of 17; the 27B 15 to 16).
 - "Whole paper" was not quite whole for three of the four papers: they did not fit, so 30 to 57 pieces were left to the tools. That is when `auto` switches to lean.
