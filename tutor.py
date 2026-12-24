@@ -1,14 +1,21 @@
 #!/usr/bin/env python3
 """Local paper tutor: a small web app in front of an OpenAI-compatible engine
 (llama-server). Its papers are the ready ones in the library (library.py, which
-needs PyMuPDF; the rest is standard library). The only outside request is an
-arXiv download the user asks for.
+needs PyMuPDF; the rest is standard library). What leaves the machine is
+what the reader asks for: an arXiv download, and a paper sent to Claude by Prepare.
 
     python3 tutor.py --port 8765 --model 9b                          # launches llama-server itself (engine.py)
     python3 tutor.py --engine http://127.0.0.1:8080 --port 8765      # uses an engine that is already running
 
 Every token count shown to the user is measured with the engine's /tokenize,
 never estimated.
+
+Endpoints: /api/papers... (the library; each entry's table and Prepare state is fixed words and counts, never paper
+text), /api/chats... and POST /api/chat (a saved and a stateless form), GET /api/models (never file names) and
+POST /api/models/select {id}: 202 a switch began, 200 that model is already loaded or loading, 404 unknown, 400 bad
+body, 409 with a `code` (busy, switching, unavailable, memory, closing); progress is read from GET /api/models. A
+question with no model loaded gets a 503 that says what to do. A question, a switch and a paper delete call
+yield_tables() before they take the question lock.
 """
 import argparse
 import base64
@@ -23,20 +30,25 @@ import sqlite3
 import sys
 import threading
 import time
+import traceback
 import urllib.parse
 from collections import Counter
-from decimal import Decimal, InvalidOperation
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import chats
+import citations
 import engine
+import lean
 import library
 import papercache
+import prepare
 import regionpic
+import retrieval
 import tableread
 import tablequeue
 import warmup
+from citations import LATEX_NOISE, NUM_RX, number_keys, supported
 
 HERE = Path(__file__).parent
 
@@ -53,14 +65,13 @@ CFG = {
     "max_tool_calls": 4,
     "max_gen": 2048,
     "temperature": 0.2,
+    "context": "auto",    # how the prompt is built: "whole" paper, "lean" (lean.py), or "auto": lean only when the paper does not fit
     "paper_cache_bytes": 20 * 1000 ** 3,   # cap on the saved processed papers (disk; decimal GB as macOS shows disk); 0 turns it off
 }
 
-# Notes files are optional: a path listed here that does not exist is reported
-# as MISSING. NOTES maps a paper id to {"dir": ..., "loaded": [...], "search_only": [...]};
-# a paper without an entry has no notes, and none ship. system.md is always loaded.
+# A file listed here that does not exist is reported as MISSING.
 ALWAYS = ["system.md"]
-NOTES = {}
+LEAN_ALWAYS = ["lean.md"]   # the lean prompt's instructions take the place of ALWAYS
 # Sections dropped first when the fixed prompt is over its limit, in this order.
 DROP_ORDER = [
     ("related work", re.compile(r"related work|prior work|literature", re.I)),
@@ -231,8 +242,29 @@ def table_store(create=False):
         return _tables
 
 
+SWITCH_ASKED = []    # one entry for each model switch that was asked for and has not yet begun or been refused
+
+
+def switch_model(mid):
+    """MODELS.select with the tables and the warm-up out of its way. Returns whether a switch began; raises Refused."""
+    SWITCH_ASKED.append(mid)
+    try:
+        for tries in range(YIELD_TRIES):   # as take_busy: the queue's worker may hold the lock for an instant
+            yield_tables(all=True)   # a table being read must not make the switch look like an answer in progress
+            try:
+                return MODELS.select(mid)
+            except engine.Refused as e:
+                if e.code != "busy" or not background_runs() or tries == YIELD_TRIES - 1:
+                    raise
+            time.sleep(0.05)
+    finally:
+        SWITCH_ASKED.pop()
+
+
 def table_engine_state():
     """(ok, why): whether the reading model is loaded with pictures on and no switch is under way, else why, in plain words."""
+    if SWITCH_ASKED:   # the tables have been cut for it: none may start in the moment before the switch begins
+        return False, "waiting while a model is loading"
     if not MODELS.managed:
         return True, ""   # only reached when the owner asked for the queue against an engine the app does not manage
     d = MODELS.describe()
@@ -267,9 +299,12 @@ def make_table_queue(mode="auto", idle=tablequeue.IDLE):
     return tablequeue.TableQueue(
         library=lib(), store=store, gate=busy, engine_url=lambda: CFG["engine"], engine_state=table_engine_state,
         identity=lambda: MODELS.files_identity(READER) if MODELS.managed else "external",
-        forget=lambda: (c := paper_cache()) and c.forget(), idle=idle,
+        forget=lambda: (c := paper_cache()) and c.forget(), idle=idle, slots=lambda: MODELS.table_slots(),
+        room=lambda: MODELS.table_room(),
         hold_off=lambda: WARM is not None and WARM.blocking(), applied=lambda pid: WARM is not None and WARM.reread(pid),
-        open_paper=lambda: OPEN_PAPER)
+        open_paper=lambda: OPEN_PAPER, skip=lambda pid: PREP is not None and PREP.skips_tables(pid),
+        preparing=lambda: PREP is not None and PREP.writing(), hold=lambda pid: PREP is not None and PREP.with_claude(pid),
+        at_work=lambda: PREP is not None and PREP.local_at_work())
 
 
 def discard_tables(pid):
@@ -288,25 +323,34 @@ def discard_tables(pid):
 YIELD_TRIES = 21     # a refused lock is tried again this many times, 50 ms apart (about 1 s), while a table queue runs
 
 
-def yield_tables():
-    """Before a question, a switch or a delete takes the question lock: the table queue and the warm-up let go of it
-    (at once, the table or the paper being read is cut off and done again later)."""
+def yield_tables(all=False, paper=None):
+    """Before a question, a switch or a delete takes the question lock: the warm-up lets go of it and the table queue
+    cuts what it must (at once; what is cut off is done again later). A question leaves one table running beside it, a
+    switch (`all`) none, a delete none of that `paper`."""
     if TABLEQ is not None:
-        TABLEQ.yield_now()
+        if all:
+            TABLEQ.yield_all()
+        elif paper is not None:
+            TABLEQ.yield_all(paper)
+        else:
+            TABLEQ.yield_now()
     if WARM is not None:
         WARM.yield_now()
+    if PREP is not None:
+        PREP.yield_now()
 
 
 def background_runs():
-    return TABLEQ is not None or WARM is not None
+    return (TABLEQ is not None or WARM is not None or PREP is not None
+            or (_lib is not None and _lib.swapping))
 
 
-def take_busy():
+def take_busy(paper):
     """Make the table queue and the warm-up let go, then take the question lock without waiting. Their workers may
     take the lock again in the instant after they let go (they check, take, and only then see the activity and let
     go), so with one running a refusal is tried again for about a second before it is believed."""
     for _ in range(YIELD_TRIES):
-        yield_tables()
+        yield_tables(paper=paper)
         if busy.acquire(blocking=False):
             return True
         if not background_runs():
@@ -339,6 +383,8 @@ def tables_done():
         TABLEQ.note_activity()
     if WARM is not None:
         WARM.note_activity()
+    if PREP is not None:
+        PREP.note_activity()
 
 
 def tables_info(pid):
@@ -378,8 +424,15 @@ def paper_cache():
         if _paper_cache is None or _paper_cache.folder != MODELS.slot_dir or _paper_cache.cap != CFG["paper_cache_bytes"]:
             # the tool definitions are rendered into the engine's prompt before the system text, so they are part of the key
             _paper_cache = papercache.PaperCache(MODELS.slot_dir, CFG["paper_cache_bytes"], lambda: MODELS.state_identity(),
-                                                 slot_post, extra=json.dumps(TOOLS, sort_keys=True))
+                                                 slot_post,
+                                                 extra=tools_text("whole"))
         return _paper_cache
+
+
+def tools_text(mode):
+    """The tool definitions a mode's requests carry, as the saved states are keyed on them: each mode's states go by
+    its own tools, so a change of one mode's tools leaves the other's states alone."""
+    return json.dumps(tools_of(mode), sort_keys=True)
 
 
 def paper_cache_status():
@@ -393,6 +446,7 @@ def paper_cache_status():
 
 
 # ---- warm-up (warmup.py) ------------------------------------------------------
+CHAT_SLOT = 0        # the engine's slot that holds the paper: questions and warm-up (and papercache's save and restore)
 WARM = None          # the running warmup.WarmUp, or None with --warm-up off
 WARM_USER = "Ready?"   # the user turn of the warm-up request; its one-token answer is thrown away
 
@@ -410,10 +464,10 @@ def warm_paper(pid, stop, reading):
         MODELS.check_ready()
     except engine.NoModel:
         return False
-    fixed_text, _, _, fixed_tokens = build_fixed(pid)
+    fixed_text, _, _, fixed_tokens, mode, _ = fixed_prompt(pid)
     if stop():
         raise tablequeue.Aborted()
-    use = pc.before(fixed_text, fixed_tokens)
+    use = pc.before(fixed_text, fixed_tokens, paper=pid, tools=tools_text(mode))
     if use.key is None:
         return False
     if use.held or use.info["restored"]:
@@ -422,7 +476,7 @@ def warm_paper(pid, stop, reading):
     # The tools go in too: the engine renders them before the system text, so without them its prompt would not begin
     # with the same tokens as a question's and nothing would be reused.
     body = {"messages": [{"role": "system", "content": fixed_text}, {"role": "user", "content": WARM_USER}],
-            "tools": TOOLS, "stream": True, "max_tokens": 1, "temperature": CFG["temperature"]}
+            "tools": tools_of(mode), "stream": True, "max_tokens": 1, "temperature": CFG["temperature"], "id_slot": CHAT_SLOT}
     try:
         tablequeue.post_chat(CFG["engine"], body, stop)
     except BaseException:
@@ -433,8 +487,12 @@ def warm_paper(pid, stop, reading):
 
 
 def make_warmup(idle=warmup.IDLE):
-    return warmup.WarmUp(gate=busy, run=warm_paper, cut_tables=lambda: TABLEQ is not None and TABLEQ.yield_if_reading(), idle=idle,
-                         token=lambda: MODELS.state_identity())
+    def cut():
+        if TABLEQ is not None:
+            TABLEQ.yield_if_reading()
+        if PREP is not None:
+            PREP.yield_if_working()
+    return warmup.WarmUp(gate=busy, run=warm_paper, cut_tables=cut, idle=idle, token=lambda: MODELS.state_identity())
 
 
 def warm_info():
@@ -442,15 +500,75 @@ def warm_info():
     return {"enabled": WARM is not None, **(WARM.state() if WARM is not None else {"paper": None, "state": "none"})}
 
 
+# ---- prepared packs (prepare.py) ----------------------------------------------
+PREP = None          # the running prepare.Preparer
+
+
+def prepare_engine_state():
+    """(ok, why, label, sees pictures) for the offline writer: it uses whatever model is loaded and never loads one."""
+    try:
+        MODELS.check_ready()
+    except engine.NoModel:
+        return False, "waiting for a model to be loaded", "", False
+    if SWITCH_ASKED:   # the writer was cut for it, as the tables were
+        return False, "waiting while a model is loading", "", False
+    model = MODELS.current() or {}
+    return True, "", model.get("label", "local model"), MODELS.loaded_has_vision()
+
+
+def make_preparer(idle=prepare.IDLE):
+    return prepare.Preparer(
+        library=lib, gate=busy, engine_url=lambda: CFG["engine"], engine_state=prepare_engine_state, idle=idle,
+        forget=lambda: (c := paper_cache()) and c.forget(), hold_off=lambda: WARM is not None and WARM.blocking(),
+        applied=lambda pid: WARM is not None and WARM.reread(pid), slot=CHAT_SLOT,
+        slot_busy=lambda: TABLEQ is not None and TABLEQ.holds_chat_slot(),
+        tables_first=lambda picture: TABLEQ is not None and TABLEQ.turn(picture))
+
+
+def paper_reparsed(pid):
+    """library.py swapped in a new parse: the open paper's text is read into the model again, and what points at block
+    ids follows. A failure here is the library's cue to try again at the next start."""
+    if WARM is not None:
+        WARM.reread(pid)
+    blocks = paper_blocks(pid)
+    if not blocks:
+        raise library.LibraryError("its blocks.json could not be read")
+    chat_store().remap_blocks(pid, lambda page, text, old, rects: library.place_block(page, text, blocks, rects),
+                              blocks_sha(pid))
+
+
+def checked_quotes(pid, attachments):
+    """A page left open while the paper was parsed again still has the old block ids: a quote keeps one only if the
+    block of that id holds its text."""
+    quotes = [a for a in attachments if a["type"] == "quote" and a.get("block_id")]
+    if quotes:
+        blocks = paper_blocks(pid)
+        for a in quotes:
+            a["block_id"] = library.place_block(a["page"], a["text"], blocks)
+    return attachments
+
+
+# ---- search by meaning (retrieval.py) ----------------------------------------
+# What a chat turn in lean mode asks: SEARCH.for_paper(id).
+EMBED = engine.ExternalEmbed()   # the embedding server; until main() says otherwise, search works on words alone
+
+
+def make_search(server):
+    # no vectors are made while an answer is being written or the model is reading a paper: neither should slow down
+    return retrieval.PaperSearch(
+        lib, server, hold=lambda: busy.locked() or (WARM is not None and WARM.state()["state"] == "reading"),
+        first=lambda: OPEN_PAPER)
+
+
+SEARCH = make_search(EMBED)
+
+
 # ---- fixed prompt -----------------------------------------------------------
 def build_fixed(pid):
     """Return (text, items, dropped, notices). Items are the panel rows."""
-    spec = NOTES.get(pid, {})
     parts = []   # dicts: name, kind, text|None, status
     for f in ALWAYS:
         parts.append({"name": f, "kind": "file", "rel": f})
-    for f in spec.get("loaded", []):
-        parts.append({"name": f"{spec['dir']}/{f}", "kind": "file", "rel": f"{spec['dir']}/{f}"})
     paper = load_paper(pid)
     if paper is None:
         raise EngineError(f"paper {pid!r} is not ready")
@@ -553,11 +671,72 @@ def build_fixed(pid):
                       **({"reason": p["reason"]} if p["status"] == "error" else {})})
     if notice:
         items.append({"name": notice["name"], "status": "loaded", "tokens": notice["tokens"]})
-    for f in spec.get("search_only", []):
-        st = note_state(f"{spec['dir']}/{f}")[0]
-        items.append({"name": f"{spec['dir']}/{f}", "tokens": 0,
-                      "status": {"ok": "search-only"}.get(st, st)})
     return text, items, dropped, measured
+
+
+def current_pack(pid):
+    return lib().current_pack(pid, paper_doc(pid)) if lib().blocks_path(pid) else None
+
+
+def build_lean(pid):
+    """build_fixed's counterpart for the lean prompt (lean.py): (text, items, notes_by, tokens, shown), `shown` the
+    paper's own words in it (lean.paper_prompt)."""
+    paper = load_paper(pid)
+    if paper is None:
+        raise EngineError(f"paper {pid!r} is not ready")
+    texts, items = [], []
+    for rel in LEAN_ALWAYS:
+        state, body = note_state(rel)
+        if state == "ok":
+            texts.append(f"=== FILE: {rel} ===\n{body.strip()}")
+        items.append({"name": rel, "status": {"ok": "loaded"}.get(state, state),
+                      "tokens": count_tokens(texts[-1]) if state == "ok" else 0,
+                      **({"reason": body} if state == "error" else {})})
+    pack = current_pack(pid)
+    cap = min(lean.CAP, CFG["fixed_limit"])
+    text, parts, shown = lean.paper_prompt(paper, paper_doc(pid), pack, count_tokens, cap - sum(i["tokens"] + 2 for i in items))   # 2: the blank line after each file
+    text = "\n\n".join(texts + [text])
+    tokens = count_tokens(text)
+    if tokens > cap:
+        raise EngineError(f"the lean prompt is {tokens:,} tokens even at its shortest; limit {cap:,}")
+    items += [{"name": name, "status": "loaded", "tokens": count_tokens(t)} for name, t in parts]
+    return text, items, (pack or {}).get("by") or "code", tokens, shown
+
+
+def window():
+    """The context of a conversation: the app's setting, or the engine's own when that is smaller."""
+    real = engine_ctx()
+    return min(CFG["ctx"], real) if real else CFG["ctx"]
+
+
+TALK_ROOM = 4000   # "auto": what a whole-paper prompt must still leave for the conversation
+
+
+def fixed_prompt(pid, shown=None):
+    """The part of the prompt that is the same for every question about a paper:
+    (text, items, dropped, tokens, mode, notes_by), as CFG["context"] says. `shown`, a list, is given the paper's own
+    words that a lean prompt holds in another form than the paper's."""
+    whole = None
+    if CFG["context"] != "lean":
+        try:
+            whole = (*build_fixed(pid), "whole", None)
+        except EngineError:
+            if CFG["context"] == "whole":
+                raise
+        else:
+            # "auto": whole when nothing had to be dropped and the window still has room to talk in
+            if CFG["context"] == "whole" or (not whole[2] and
+                                             whole[3] + CFG["max_gen"] + RESERVE_TOOL + MARGIN + TALK_ROOM <= window()):
+                return whole
+    try:
+        text, items, notes_by, tokens, own = build_lean(pid)
+    except EngineError:
+        if whole is None:
+            raise
+        return whole   # no overview fits either: the whole paper, cut, is better than no answer
+    if shown is not None:
+        shown.extend(own)
+    return text, items, [], tokens, "lean", notes_by
 
 
 # ---- search index (BM25) ----------------------------------------------------
@@ -577,13 +756,11 @@ def terms(text):
 
 
 def note_chunks(rel, text, limit=200):
-    chunks, buf, count, head = [], [], 0, ""
+    chunks, buf, count = [], [], 0
     for block in re.split(r"\n\s*\n", text):
         block = block.strip()
         if not block:
             continue
-        if block.startswith("#"):
-            head = block.split("\n")[0].lstrip("# ").strip()
         w = len(block.split())
         if buf and count + w > limit:
             chunks.append("\n\n".join(buf))
@@ -691,9 +868,8 @@ def tool_search(args, pid):
         return Rejected("search needs a query.")
     scope = args.get("scope") or "selected"
     ix = get_index()
-    notedir = NOTES.get(pid, {}).get("dir")
     if scope == "selected":
-        docs = [d for d in ix["docs"] if d["paper"] == pid or (notedir and d["notedir"] == notedir)]
+        docs = [d for d in ix["docs"] if d["paper"] == pid]
     elif scope == "notes":
         docs = [d for d in ix["docs"] if d["notedir"]]
     elif scope == "papers":
@@ -770,6 +946,11 @@ def match_sections(paper, q):
     exact = [s for s in secs if s["title"].lower() == q]
     if exact:
         return exact
+    letter = re.fullmatch(r"(?:appendix\s+)?([a-z])\.?", q)
+    if letter:   # an appendix's label, or nothing: as a piece of text one letter is in almost every title
+        rx = re.compile(r"(appendix\s+)?" + letter.group(1) + r"(?![\w'])")
+        return [s for s in secs if (m := rx.match(s["title"].lower())) and
+                (s["appendix"] or m.group(1) or s["title"][m.end():m.end() + 1] == ".")]
     num = [s for s in secs if re.match(re.escape(q) + r"(?![\w.]*\d)\b", s["title"].lower()) and
            re.match(r"^[\dA-Z][\w.]*\s", s["title"], re.I)]
     if num and re.fullmatch(r"[\w.]+", q) and re.search(r"\d", q):
@@ -829,7 +1010,8 @@ def tool_read_section(args, default_pid):
             f"- {s['title']}{' (appendix)' if s['appendix'] else ''}" for s in paper["sections"])
     found = match_sections(paper, q)
     if not found:
-        return f"No section matching {q!r} in {pid}. Call read_section with an empty section to list titles."
+        titles = "\n".join(f"- {s['title']}{' (appendix)' if s['appendix'] else ''}" for s in paper["sections"])
+        return f"No section matching {q!r} in {pid}. The sections are:\n{titles}"
     s = found[0]
     head = f"[{pid} | {s['title']}{' | appendix' if s['appendix'] else ''}]"
     text = paginate(head, s["text"].split("\n"), "", to_int(args.get("part")),
@@ -936,8 +1118,103 @@ REPEATED = ("This exact call was already made in this turn and its result is abo
             "another tool, or answer with what you have.")
 
 
-def run_tool(name, args, pid):
+class Pictured(str):
+    """A tool's text that comes with a picture (PNG bytes in `png`)."""
+    png = None
+
+
+def lean_passages(pid, queries, k, limit, intro=""):
+    """(block, shown) of the search of lean mode: paper passages found by words and meaning (retrieval.py), with any
+    note that led to one beside it."""
+    index = SEARCH.for_paper(pid)
+    if index is None:
+        return "", []
+    data, pack = paper_doc(pid), current_pack(pid)
+    found = lean.hits(index, data, pack, index.search([queries], k))
+    return lean.render(found, limit, count_tokens, cut_to_tokens, intro)
+
+
+# A figure's picture is made under the question lock, where Stop is not heard: short limits, and after one that was
+# too slow no other is tried for the rest of the turn.
+FIGURE_RUN, FIGURE_WAIT = 8, 2   # seconds for the child, and for a free slot
+slow_pictures = threading.Event()
+
+
+def figure_picture(pid, data, f):
+    """The picture of a figure for a model that reads pictures, made as a region's picture is (regionpic.py), or
+    None. It is made while the question lock is held: the model asks for it in the middle of its answer."""
+    if not f["box"] or not MODELS.loaded_has_vision() or slow_pictures.is_set():
+        return None
+    pages = data.get("pages")
     try:
+        box = regionpic.check_region(pages if isinstance(pages, list) else [], f["page"], [float(v) for v in f["box"]])
+    except (chats.ChatsError, TypeError, ValueError):
+        return None
+    pictures = regionpic.Pictures(lib().pdf_path(pid), FIGURE_RUN, FIGURE_WAIT)
+    png = pictures.get(f["page"], box)
+    if png is None and pictures.why_not(f["page"], box) in (regionpic.TOO_SLOW, regionpic.TOO_BUSY):
+        slow_pictures.set()
+    return png
+
+
+def lean_get_table(args, pid):
+    """get_table as the overview's list invites it: by the paper's number or by the block id shown there."""
+    number = re.sub(r"^\s*table\s*", "", str(args.get("number", "")), flags=re.I).strip().strip("[].:")
+    figs = lean.floats(paper_doc(pid))
+    f = next((f for f in figs if number.lower() in [str(b).lower() for b in f["blocks"]]), None) or \
+        next((f for f in figs if f["kind"] == "table" and number and number.lower() == f["number"].lower()), None)
+    if f is None:
+        return tool_get_table(args, pid)
+    if f["kind"] == "figure":
+        return Rejected(f"{number} is {f['label']}; use view_figure.")
+    if f["number"]:
+        out = tool_get_table({**args, "number": f["number"]}, pid)
+        if not out.startswith(f"Table {f['number']} not found"):
+            return out
+    # No number, or a caption get_table cannot read a number from ("Table 1 | ..."): the block's own text, with the
+    # reading of its picture when one is applied (which can be stored under the caption).
+    for s in load_paper(pid)["sections"]:
+        for b in s["blocks"]:
+            if b["id"] in f["blocks"] and b["type"] in ("table", "caption"):
+                return paginate(f"[{pid} | {s['title']}]", b["text"].split("\n"), "", to_int(args.get("part")),
+                                f"get_table(number={number!r})")
+    return f"The text of that table is not in {pid}. Use search."
+
+
+def run_lean_tool(name, args, pid):
+    if name == "search":
+        query = str(args.get("query", "")).strip()
+        if not query:
+            return Rejected("search needs a query.")
+        block, _ = lean_passages(pid, [query], lean.TOOL_K, CFG["tool_cap"] - 100)
+        return block or f"No passage of the paper matches {query!r}."
+    args = {**args, "paper": None}   # the lean tools are about the open paper only
+    if name == "read_section":
+        title, listing = lean.section_named(load_paper(pid), paper_doc(pid), str(args.get("section", "")))
+        return listing or tool_read_section({**args, "section": title} if title else args, pid)
+    if name == "get_table":
+        return lean_get_table(args, pid)
+    if name == "view_figure":
+        data = paper_doc(pid)
+        text, f = lean.figure(data, current_pack(pid), args.get("figure") or args.get("number") or "")
+        if text is None:
+            return Rejected(f"no such figure; the figures are: {f or 'none'}.")
+        png = figure_picture(pid, data, f)
+        out = Pictured(text + ("\nThe picture of the figure is attached." if png else
+                               "\nYou cannot see its picture; rely on the caption, the description and the text."))
+        out.png = png
+        return out
+    return Rejected(f"unknown tool {name!r}; tools are search, read_section, get_table, view_figure.")
+
+
+def tools_of(mode):
+    return lean.TOOLS if mode == "lean" else TOOLS
+
+
+def run_tool(name, args, pid, mode="whole"):
+    try:
+        if mode == "lean":
+            return run_lean_tool(name, args, pid)
         if name == "search":
             return tool_search(args, pid)
         if name == "read_section":
@@ -961,38 +1238,8 @@ def capped(text):
 
 
 # ---- number check -----------------------------------------------------------
-# A number counts as unverified only if it appears in none of the loaded text or tool
-# results. That does not prove it sits in the right cell.
-NUM_RX = re.compile(r"(?:(?<![\w.])([+\-\u2212]))?(?<![\d.])(\d+(?:,\d{3})*(?:\.\d+)?|\.\d+)(%|[kKmM](?![A-Za-z]))?")
-LATEX_NOISE = re.compile(r"\\frac\{\d+\}\{\d+\}|[_^]\{?\d+\}?")
-
-
-def num_values(m):
-    """The values a matched number can mean: 97% is 97 and 0.97, 1.2k is 1200."""
-    raw = m.group(2).replace(",", "")
-    try:
-        v = Decimal("0" + raw if raw.startswith(".") else raw)
-    except InvalidOperation:
-        return set()
-    suf = (m.group(3) or "").lower()
-    vals = {v}
-    if suf == "%":
-        vals.add(v / 100)
-    elif suf == "k":
-        vals = {v * 1000}
-    elif suf == "m":
-        vals = {v * 1000000}
-    return {x.normalize() for x in vals}
-
-
-def number_keys(text):
-    pos, neg = set(), set()
-    for m in NUM_RX.finditer(text):
-        (neg if m.group(1) in ("-", "\u2212") else pos).update(num_values(m))
-    return pos, neg
-
-
 def unverified_numbers(answer, sources):
+    """The numbers of an answer that appear in none of the loaded text or tool results."""
     pos, neg = set(), set()
     for s in sources:
         p, n = number_keys(s)
@@ -1003,18 +1250,20 @@ def unverified_numbers(answer, sources):
         line = re.sub(r"^\s*(?:[-*]\s+|\d+[.)]\s+)", "", line)   # list markers are not claims
         line = LATEX_NOISE.sub(" ", line)
         for m in NUM_RX.finditer(line):
-            vals = num_values(m)
-            sign = m.group(1)
-            if sign in ("-", "\u2212"):
-                ok = bool(vals & neg)
-            elif sign == "+":
-                ok = bool(vals & pos)
-            else:
-                ok = bool(vals & (pos | neg))
             surface = m.group(0)
-            if not ok and surface not in bad:
+            if not supported(m, pos, neg) and surface not in bad:
                 bad.append(surface)
     return bad
+
+
+# What lean mode writes around the paper's words: block and section ids, page labels, the paper's id, cut notes. Their
+# digits are not the paper's, so they must not make a number of an answer count as found.
+APP_LABELS = re.compile(r"\[[bs]\d+\]|\(page \d+(?:, appendix)?\)|, page \d+(?=[\]:])|\(id [^)\s]*\)|"
+                        r"\[(?:Part \d+ of|OUTPUT CUT)[^\]]*\]|NOT RUN: the limit of \d+")
+
+
+def without_labels(text, pid):
+    return APP_LABELS.sub(" ", text.replace(pid, " "))
 
 
 TOOL_TEXT = re.compile(r"<tool_call>(.*?)(?:</tool_call>|$)", re.S)
@@ -1036,6 +1285,18 @@ def parse_text_tool_calls(answer):
             args = {k: v.strip() for k, v in re.findall(r"<parameter=([\w.-]+)>(.*?)</parameter>", body, re.S)}
             calls.append({"id": "", "name": fn.group(1), "args": json.dumps(args)})
     return calls
+
+
+# A model writes a call as text even when it may not call: only a closing message gets words out of it.
+LAST_ASK = ("[No more tool calls for this question: do not write one. Answer the question now, in plain words, "
+            "from what you have read.]")
+NO_ANSWER = ("No answer came out: the looking up went on to its limit. Please ask again, or ask about one "
+             "part of it.")
+
+
+def without_tool_text(answer):
+    """The words of an answer, without any tool call written into it."""
+    return re.sub(r"(?:<function=|</tool_call>).*", "", TOOL_TEXT.sub("", answer), flags=re.S).strip()
 
 
 # ---- saved chats ------------------------------------------------------------
@@ -1080,6 +1341,63 @@ def paper_doc(pid):
 def paper_blocks(pid):
     blocks = paper_doc(pid).get("blocks")
     return blocks if isinstance(blocks, list) else []
+
+
+_blocks_shas = {}   # paper id -> ((mtime, size) of blocks.json, library.blocks_hash of it)
+
+
+def blocks_sha(pid):
+    """Which text an answer's block ids point into, as `library.blocks_hash` tells it: a paper parsed again to the same
+    blocks is the same text, one read differently may number its blocks otherwise. None if it cannot be read."""
+    try:
+        path = lib().blocks_path(pid)
+        st = path.stat()
+        key = (st.st_mtime_ns, st.st_size)
+        if _blocks_shas.get(pid, (None,))[0] != key:
+            _blocks_shas[pid] = (key, library.blocks_hash(json.loads(path.read_bytes())))
+    except (OSError, ValueError, AttributeError):
+        return None
+    return _blocks_shas[pid][1]
+
+
+def cite_answer(pid, answer, sources, quoted, had_ids):
+    """What is stored and shown about an answer's citations: chosen by code, off the engine (citations.cite). It never
+    raises: an answer is stored and finished whether or not it could be cited."""
+    try:
+        out = citations.cite(answer, cite_blocks(pid), sources, quoted, had_ids)
+        # The start of the parser's own text of each cited block: how the citation finds its block after a new parse.
+        text = {b.get("id"): str(b.get("text") or "") for b in paper_blocks(pid) if isinstance(b, dict)}
+        for item in out["items"]:
+            item["find"] = text.get(item["id"], "")[:300]
+        return {**out, "blocks": blocks_sha(pid)}
+    except Exception:
+        traceback.print_exc()
+        return {"items": [], "uncited": [], "blocks": None}
+
+
+def mark_reread(view):
+    """A chat as the page gets it: answers checked against an earlier parse of the paper say so."""
+    now = blocks_sha(view["chat"]["paper_id"])
+    for m in view["messages"]:
+        c = m["meta"].get("citations")
+        if c and c.get("blocks") and c["blocks"] != now:
+            c["stale"] = True
+    return view
+
+
+def cite_blocks(pid):
+    """{block id: {text, page, type}} a citation can point into: every block of the paper, with the text the model was
+    shown (table readings applied, a table together with its caption) where it was shown one."""
+    out = {b["id"]: {"text": str(b.get("text") or ""), "page": b.get("page"), "type": b.get("type")}
+           for b in paper_blocks(pid) if isinstance(b, dict) and isinstance(b.get("id"), str)}
+    for s in (load_paper(pid) or {}).get("sections", []):
+        for b in s["blocks"]:
+            # `raw` is the parser's own text: a region sends it even where a reading has replaced it.
+            entry = {**b, "section": s["title"], "raw": out.get(b["id"], {}).get("text", "")}
+            out[b["id"]] = entry
+            if b.get("caption"):   # merged into its table: citing it means the table
+                out[b["caption"]] = entry
+    return out
 
 
 def region_tools(pid):
@@ -1184,6 +1502,7 @@ def prepare_saved(payload):
     text, check = region_tools(chat["paper_id"])
     attachments = chats.normalize_attachments(payload.get("attachments"), text,
                                               lambda name: store.image_path(chat["id"], name) is not None, check)
+    attachments = checked_quotes(chat["paper_id"], attachments)
     # The pictures are made here, before the question lock: a slow or hostile page then holds up only this request.
     # The history's regions are the ones on the path to `parent` (a regenerated answer's parent is its question).
     pictures = regionpic.Pictures(lib().pdf_path(chat["paper_id"]))
@@ -1213,7 +1532,7 @@ def prepare_stateless(payload):
         raw = m.get("attachments") if isinstance(m, dict) else None
         if raw and m.get("role") != "user":
             raise chats.ChatsError("only a question can carry attachments")
-        out.append(chats.normalize_attachments(raw, text, lambda name: False, check))
+        out.append(checked_quotes(key, chats.normalize_attachments(raw, text, lambda name: False, check)))
     pictures = regionpic.Pictures(lib().pdf_path(key))
     if MODELS.loaded_has_vision():
         picture_plan(out, pictures, True)
@@ -1257,11 +1576,14 @@ def saved_turn(turn, user, answer, emit):
     store, chat = chat_store(), turn["chat"]
     aid = answer["id"]
     st = {"text": "", "tools": [], "context": {}, "flushed": 0.0, "ended": False, "cut": 0, "paper_cache": None}
+    sources, quoted, had_ids = [], [], []   # what chat_turn sent the model, to cite an answer that was stopped
     # The question lock is held, so no switch can change the model while this answer is written.
     model = MODELS.current()
 
     def end(status, extra, warnings=()):
         ctx = st["context"]
+        if not extra.get("citations") and st["text"]:   # stopped or failed: cite what there is
+            extra = {**extra, "citations": cite_answer(chat["paper_id"], st["text"], sources, quoted, had_ids)}
         trimmed = st["cut"] + len(ctx.get("dropped_turns") or [])
         if trimmed:
             warnings = [{"kind": "history_trimmed", "dropped_turns": trimmed}, *warnings]
@@ -1296,8 +1618,6 @@ def saved_turn(turn, user, answer, emit):
         elif kind == "done":
             st["paper_cache"] = ev.get("paper_cache") or st["paper_cache"]
             warnings = []
-            if ev.get("unverified"):
-                warnings.append({"kind": "unverified_numbers", "items": ev["unverified"]})
             if ev.get("truncated"):
                 warnings.append({"kind": "truncated"})
             # A stream that ends without a finish reason means the engine died mid-answer (chat_turn still says
@@ -1308,6 +1628,7 @@ def saved_turn(turn, user, answer, emit):
             end(status, {"usage": {"prompt_tokens": ev.get("prompt_tokens"),
                                    "completion_tokens": ev.get("completion_tokens"),
                                    "tool_calls": ev.get("tool_calls"), "finish": ev.get("finish")},
+                         "citations": ev.get("citations"),
                          **({"error": "the engine stopped before the answer was finished"} if cut else {})}, warnings)
             ev = {**ev, "status": status}
         emit({**ev, "chat_id": chat["id"], "message_id": aid})
@@ -1316,11 +1637,18 @@ def saved_turn(turn, user, answer, emit):
         leaf = user["id"] if user else turn["parent_id"]
         messages, st["cut"] = saved_messages(store, chat["id"], leaf)
         atts = [m.pop("attachments", []) for m in messages]
+        quoted += [m["content"] for m in messages if m["role"] == "user"]
+        quoted += [a["text"] for one in atts for a in one if isinstance(a.get("text"), str)]
+        had_ids += [a["block_id"] for one in atts for a in one if a.get("block_id")]
+        # An earlier answer's tool results are not sent again, so what it cited of this parse of the paper still counts.
+        now = blocks_sha(chat["paper_id"])
+        earlier = [i["id"] for c in store.citations(chat["id"], leaf) if c.get("blocks") == now for i in c.get("items", [])]
+        had_ids += earlier
         # The search runs on the reader's own words, not on the quoted passages the model also gets.
         payload = {"paper": chat["paper_id"], "messages": messages, "search_text": last_question(store, chat["id"], leaf)}
         emit({"type": "saved", "chat_id": chat["id"], "message_id": aid, "user_message": user,
               "assistant_message": answer, "model": model})
-        chat_turn(payload, on_event, atts, turn["pictures"])
+        chat_turn(payload, on_event, atts, turn["pictures"], sources, earlier)
     except Closed:
         if not st["ended"]:
             # A write that fails here is tried once more as an error row, as the error path does: a row left
@@ -1368,13 +1696,16 @@ def sampling_overrides(payload):
     return out
 
 
-def stream_completion(messages, tools, emit, overrides=None):
-    """Run one engine call; stream text to the page. Returns (text, tool_calls, finish, usage)."""
+def stream_completion(messages, tools, emit, overrides=None, last=False):
+    """Run one engine call; stream text to the page. Returns (text, tool_calls, finish, usage). `last`: the tools
+    stay in the request, so that the prompt the engine has cached still matches, but none may be called."""
     body = {"messages": messages, "stream": True, "temperature": CFG["temperature"],
-            "max_tokens": CFG["max_gen"], "stream_options": {"include_usage": True}}
+            "max_tokens": CFG["max_gen"], "stream_options": {"include_usage": True}, "id_slot": CHAT_SLOT}
     body.update(overrides or {})
     if tools:
-        body["tools"] = TOOLS
+        body["tools"] = tools
+    if last:
+        body["tool_choice"] = "none"
     conn, base = _engine_conn()
     text, calls, finish, usage, timings = [], {}, None, {}, {}
     try:
@@ -1420,10 +1751,12 @@ def stream_completion(messages, tools, emit, overrides=None):
     return "".join(text), [calls[i] for i in sorted(calls)], finish, {**usage, **({"cache_n": timings["cache_n"]} if "cache_n" in timings else {})}
 
 
-def chat_turn(payload, emit, attachments=None, pictures=None):
+def chat_turn(payload, emit, attachments=None, pictures=None, sources=None, earlier_cited=()):
     """Answer the last question of payload["messages"]. `attachments` (made by the server from validated requests,
     never read from `payload`) lists the attachments of each message, `pictures` holds the pictures of their regions;
-    a model that can read pictures is shown a region's picture beside its text, any other only the text."""
+    a model that can read pictures is shown a region's picture beside its text, any other only the text.
+    Every text the model is sent is also appended to `sources`, a list the caller may read if the turn is cut off.
+    `earlier_cited`: ids of the blocks the earlier answers of a saved chat were cited to, which count as had."""
     if not isinstance(payload, dict) or not isinstance(payload.get("messages"), list):
         raise EngineError("bad request: expected {paper, messages: [{role, content}]}")
     key = payload.get("paper")
@@ -1446,14 +1779,17 @@ def chat_turn(payload, emit, attachments=None, pictures=None):
     if not msgs or msgs[-1]["role"] != "user":
         raise EngineError("last message must be from the user")
 
-    ctx = CFG["ctx"]
-    real = engine_ctx()
-    if real and real < ctx:
-        ctx = real
-    fixed_text, items, dropped, fixed_tokens = build_fixed(key)
+    ctx = window()
+    slow_pictures.clear()
+    paper_shown = []
+    fixed_text, items, dropped, fixed_tokens, mode, notes_by = fixed_prompt(key, paper_shown)
+    lean_mode = mode == "lean"
+    max_calls = lean.MAX_TOOL_CALLS if lean_mode else CFG["max_tool_calls"]
 
     # History: whole turns, oldest dropped first, and said out loud.
-    budget = ctx - fixed_tokens - CFG["max_gen"] - RESERVE_TOOL - MARGIN
+    # lean mode looks more up, so more room is kept for it; never so much that a small window has none left to talk in
+    reserve = min(lean.TOOL_ROOM, ctx // 4) if lean_mode else RESERVE_TOOL
+    budget = ctx - fixed_tokens - CFG["max_gen"] - reserve - MARGIN
     hist = msgs[:-1]
     question = msgs[-1]
     # What each message is as the model gets it: its text with the attachments in place, and the pictures of its
@@ -1474,7 +1810,14 @@ def chat_turn(payload, emit, attachments=None, pictures=None):
     query = payload["search_text"] if isinstance(payload.get("search_text"), str) else question["content"]
     # Its room is what the window has left for this turn, not what the fixed prompt has left of its own limit:
     # a paper too long for that limit is exactly the one whose dropped sections the search is for.
-    block, found, auto_tokens = auto_search(key, query, loaded, budget - q_tokens)
+    if lean_mode:
+        earlier = next((m["content"] for m in reversed(hist) if m["role"] == "user"), None)
+        searched = lean.queries(query, earlier)
+        block, found = lean_passages(key, searched, lean.SEARCH_K, min(lean.SEARCH_TOKENS, budget - q_tokens),
+                                     lean.SEARCH_INTRO)
+        auto_tokens = count_tokens(block)
+    else:
+        block, found, auto_tokens = auto_search(key, query, loaded, budget - q_tokens)
     block_cost = auto_tokens + (2 if block else 0)
     sizes = [cost(*shown[i]) for i in range(len(hist))]
 
@@ -1502,10 +1845,11 @@ def chat_turn(payload, emit, attachments=None, pictures=None):
     # Restore the saved state of this paper for this model, if the engine does not hold it. Under the question lock
     # (every caller holds it), so it never overlaps a generation.
     pc = paper_cache()
-    use = pc.before(fixed_text, fixed_tokens) if pc else papercache.off(paper_cache_status()["reason"])
+    use = pc.before(fixed_text, fixed_tokens, paper=key, tools=tools_text(mode)) if pc else papercache.off(paper_cache_status()["reason"])
     shown_now = list(range(start, len(msgs)))   # the messages the model is shown, the question last
     pics = picture_report(vision, [(pairs[i][1], plans[i]) for i in shown_now])
     emit({"type": "context", "paper": key, "items": items, "dropped": dropped, "paper_cache": dict(use.info),
+          "mode": mode, **({"notes_by": notes_by} if notes_by else {}),
           "fixed_tokens": fixed_tokens, "fixed_limit": CFG["fixed_limit"], "ctx": ctx,
           "history_tokens": hist_tokens + q_tokens, "kept_messages": len(kept) + 1,
           "dropped_turns": dropped_turns, **({"tables": t} if (t := tables_context(key)) else {}),
@@ -1517,18 +1861,21 @@ def chat_turn(payload, emit, attachments=None, pictures=None):
     messages = [{"role": "system", "content": fixed_text}] + \
                [{"role": m["role"], "content": with_images(*shown[start + i])} for i, m in enumerate(kept)] + \
                [{"role": "user", "content": with_images((block + "\n\n" if block else "") + shown[-1][0], shown[-1][1])}]
-    sources = [fixed_text] + extra + [t for (t, _), m in zip(shown, msgs) if m["role"] == "user"] + ([block] if block else [])
+    sources = [] if sources is None else sources
+    sources += [fixed_text] + extra + [t for (t, _), m in zip(shown, msgs) if m["role"] == "user"] + ([block] if block else []) + paper_shown
     n_calls, answer, usage, finish = 0, "", {}, None
     made = set()   # (tool, arguments) of the calls run in this turn whose result the model was shown
-    blocked = 0    # rounds in which the model asked for tools after the limit
+    stop = False       # no more looking up: the next request is the last
     prompt_total = completion_total = engine_calls = 0
     gen_seconds, cap_hit = 0.0, False
     first_cache_n = None
     while True:
-        allow = n_calls < CFG["max_tool_calls"]
+        allow = n_calls < max_calls and not stop
+        if not allow:
+            messages.append({"role": "user", "content": LAST_ASK})
         t_call = time.monotonic()
         try:
-            answer, calls, finish, usage = stream_completion(messages, allow, emit, overrides)
+            answer, calls, finish, usage = stream_completion(messages, tools_of(mode), emit, overrides, last=not allow)
         finally:
             gen_seconds += time.monotonic() - t_call
             engine_calls += 1
@@ -1536,26 +1883,26 @@ def chat_turn(payload, emit, attachments=None, pictures=None):
             first_cache_n = usage.get("cache_n")   # what the first request reused: the restored state, or the warm slot
         prompt_total += usage.get("prompt_tokens") or 0
         completion_total += usage.get("completion_tokens") or 0
+        if not allow:   # whatever came back, this is the end: the reader gets words, never a call or nothing
+            said = without_tool_text(answer)
+            if calls or said != answer.strip():
+                cap_hit = True
+            if said != answer.strip() or not said:
+                answer = said or NO_ANSWER
+                emit({"type": "replace", "text": answer})
+            break
         if not calls and "<tool_call>" in answer:
-            calls = parse_text_tool_calls(answer) if allow else []
+            calls = parse_text_tool_calls(answer)
             if calls:
                 answer = TOOL_TEXT.sub("", answer).strip()
             else:
-                cap_hit = cap_hit or not allow
-                answer = ("[The model wrote a tool call as text instead of an answer"
-                          + ("" if allow else " after the tool-call limit")
-                          + ", so it is hidden. Ask again.]")
+                answer = "[The model wrote a tool call as text instead of an answer, so it is hidden. Ask again.]"
                 emit({"type": "replace", "text": answer})
         if not calls:
+            if n_calls and not answer.strip():
+                stop = True
+                continue
             break
-        if not allow:
-            blocked += 1
-            if blocked > 1:   # no tools were offered, twice: stop here with what the model wrote, so the turn always ends
-                cap_hit = True
-                answer = answer or ("[The model kept asking for tools after the tool-call limit "
-                                    "and gave no answer. Ask again.]")
-                emit({"type": "replace", "text": answer})
-                break
         messages.append({"role": "assistant", "content": answer,
                          "tool_calls": [{"id": c["id"] or f"call_{n_calls}_{i}", "type": "function",
                                          "function": {"name": c["name"], "arguments": c["args"] or "{}"}}
@@ -1566,9 +1913,9 @@ def chat_turn(payload, emit, attachments=None, pictures=None):
                       usage.get("completion_tokens", 0)) - CFG["max_gen"] - MARGIN
         for i, c in enumerate(calls):
             cid = c["id"] or f"call_{n_calls}_{i}"
-            ran_key = None   # the call, if it ran and its result may be shown
-            if n_calls >= CFG["max_tool_calls"]:
-                result = (f"NOT RUN: the limit of {CFG['max_tool_calls']} tool calls per question "
+            ran_key, png = None, None   # the call, if it ran and its result may be shown; its picture
+            if n_calls >= max_calls:
+                result = (f"NOT RUN: the limit of {max_calls} tool calls per question "
                           "is used up. Answer now from what you have.")
                 tok, cut = 0, False
                 cap_hit = True
@@ -1582,7 +1929,8 @@ def chat_turn(payload, emit, attachments=None, pictures=None):
                 elif call_key(c["name"], args) in made:
                     result, tok, cut = REPEATED, 0, False   # a rerun would give the same text again
                 else:
-                    raw = run_tool(c["name"], args, key)
+                    raw = run_tool(c["name"], args, key, mode)
+                    png = getattr(raw, "png", None)
                     if not isinstance(raw, Rejected):
                         ran_key = call_key(c["name"], args)
                     result, tok, cut = capped(raw)
@@ -1594,23 +1942,37 @@ def chat_turn(payload, emit, attachments=None, pictures=None):
             elif room <= 0:
                 result, tok, cut = "[context window full: result not shown. Answer from what you have.]", 0, True
                 ran_key = None   # the model never saw it, so asking again is not a repeat
+                png = None
+            if png and tok + regionpic.image_tokens(png) > room:
+                png, ran_key = None, None
+                result += "\n[The picture is left out: the context window is nearly full.]"
+                tok = count_tokens(result)
             if ran_key:
                 made.add(ran_key)
-            room -= count_tokens(result) + 8   # 8: the per-message overhead the history budget uses
+            picture = regionpic.image_tokens(png) if png else 0
+            tok += picture
+            room -= count_tokens(result) + picture + 8   # 8: the per-message overhead the history budget uses
             sources.append(result)
             try:
                 shown_args = json.loads(c["args"] or "{}")
             except json.JSONDecodeError:
                 shown_args = c["args"]
             emit({"type": "tool_call", "n": n_calls, "name": c["name"], "args": shown_args,
-                  "result": result, "tokens": tok, "cut": cut})
-            messages.append({"role": "tool", "tool_call_id": cid, "content": result})
+                  "result": result, "tokens": tok, "cut": cut, **({"picture": True} if png else {})})
+            messages.append({"role": "tool", "tool_call_id": cid, "content": with_images(result, [png] if png else [])})
     # Saved before the page hears "done", while the question lock is still held: a save can never overlap another
     # generation on the slot. The cost is the save time (0.3 s for the 9B's 700 MB) before the answer counts as ended.
     if pc and use.key:
         pc.after(use, first_cache_n, finish is not None, images=any(isinstance(m["content"], list) for m in messages))
-    bad = unverified_numbers(answer, sources)
+    # citations read the texts as sent; the bare number check reads them without the labels the app wrote into them
+    bad = unverified_numbers(answer, [without_labels(s, key) for s in sources] if lean_mode else sources)
+    # The reader's own words and selections, without the wrapper the model is shown them in (its page and block
+    # numbers are not theirs).
+    quoted = [m["content"] for m, _ in pairs if m["role"] == "user"]
+    quoted += [a["text"] for _, atts in pairs for a in atts if isinstance(a.get("text"), str)]
     emit({"type": "done", "finish": finish, "paper_cache": use.info, "unverified": bad,
+          "citations": cite_answer(key, answer, sources, quoted,
+                                   [a["block_id"] for _, atts in pairs for a in atts if a.get("block_id")] + list(earlier_cited)),
           "prompt_tokens": usage.get("prompt_tokens"), "completion_tokens": usage.get("completion_tokens"),
           "tool_calls": n_calls, "truncated": finish == "length",
           "prompt_tokens_total": prompt_total, "completion_tokens_total": completion_total,
@@ -1637,6 +1999,7 @@ MAX_CHAT = 1 << 22     # a chat request carries the whole conversation
 MAX_CHATS_JSON = 1 << 18   # the saved-chat and highlight requests: quotes and rectangles, not a conversation
 MAX_ARXIV_IDS = 20
 CHAT_ROUTE = re.compile(r"^/api/chats(?:/([^/]+)(?:/(export\.md|tree|images)(?:/([^/]+))?)?)?$")
+PREPARE_ROUTE = re.compile(r"^/api/papers/([^/]+)/(prepare|pack)$")
 HL_ROUTE = re.compile(r"^/api/papers/([^/]+)/highlights(?:/([^/]+))?$")
 IMAGE_TYPES = {"png": "image/png", "jpg": "image/jpeg"}
 PAPER_ROUTE = re.compile(r"^/api/papers/([^/]+)(?:/(pdf|blocks)|/figures/([^/]+))?$")
@@ -1763,6 +2126,10 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/papers":
             return self._send(200, papers_info())
+        m = PREPARE_ROUTE.match(path)
+        if m and m[2] == "pack":
+            pack, stale = PREP.pack(urllib.parse.unquote(m[1])) if PREP is not None else (None, False)
+            return self._send(200, {"pack": pack, "stale": stale}) if pack else self._send(404, {"error": "not found"})
         m = PAPER_ROUTE.match(path)
         if m:
             pid, kind, fig = urllib.parse.unquote(m[1]), m[2], m[3]
@@ -1779,7 +2146,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/warm":
             return self._send(200, warm_info())
         if path == "/api/models":
-            return self._send(200, {**MODELS.describe(), "paper_cache": paper_cache_status()})
+            return self._send(200, {**MODELS.describe(), "paper_cache": paper_cache_status(), "search": EMBED.status()})
         if path == "/api/health":
             settings = {k: CFG[k] for k in ("temperature", "max_gen", "max_tool_calls", "tool_cap")}
             try:
@@ -1805,13 +2172,20 @@ class Handler(BaseHTTPRequestHandler):
         parsed = urllib.parse.urlparse(self.path)
         if self._chats_api("DELETE", parsed):
             return
+        m = PREPARE_ROUTE.match(parsed.path)
+        if m and m[2] == "prepare":
+            pid = urllib.parse.unquote(m[1])
+            if PREP is None or lib().get(pid) is None:
+                return self._send(404, {"error": "unknown paper"})
+            PREP.cancel(pid)
+            return self._send(200, PREP.state(pid))
         m = PAPER_ROUTE.match(parsed.path)
         if not m or m[2] or m[3]:
             return self._send(404, {"error": "not found"})
         pid = urllib.parse.unquote(m[1])
         # The question lock is held from the check to the delete: an answer that began in between would otherwise be
         # refused inside delete_paper after the paper had already left the library, leaving its chats behind.
-        if not take_busy():
+        if not take_busy(pid):
             return self._send(409, {"error": "an answer is being written; wait for it to end or stop it first"})
         try:
             # A paper's chats and highlights go with it. Refused first if chats are down or one is being written,
@@ -1820,6 +2194,8 @@ class Handler(BaseHTTPRequestHandler):
             summary = chat_store().paper_summary(pid)
             if summary["generating"]:
                 return self._send(409, {"error": "an answer is being written in one of this paper's chats; stop it first"})
+            if PREP is not None:
+                PREP.discard(pid)   # nothing more is written into the folder that is about to go
             try:
                 lib().remove(pid)
             except library.LibraryError as e:
@@ -1827,6 +2203,8 @@ class Handler(BaseHTTPRequestHandler):
                     raise
             n, h = chat_store().delete_paper(pid)
             discard_tables(pid)
+            if MODELS.managed:
+                papercache.delete_paper(MODELS.slot_dir, pid)
         except library.LibraryError as e:
             return self._send(e.status, {"error": str(e)})
         except (chats.ChatsError, sqlite3.Error) as e:
@@ -1879,15 +2257,10 @@ class Handler(BaseHTTPRequestHandler):
             mid = None
         if not isinstance(mid, str) or not mid:
             return self._send(400, {"error": 'expected {"id": "<model id>"}'})
-        for tries in range(YIELD_TRIES):   # as take_busy: the queue's worker may hold the lock for an instant
-            yield_tables()   # a table being read must not make the switch look like an answer in progress
-            try:
-                started = MODELS.select(mid)
-                break
-            except engine.Refused as e:
-                if e.code != "busy" or not background_runs() or tries == YIELD_TRIES - 1:
-                    return self._send(e.status, {"error": str(e), "code": e.code})
-            time.sleep(0.05)
+        try:
+            started = switch_model(mid)
+        except engine.Refused as e:
+            return self._send(e.status, {"error": str(e), "code": e.code})
         self._send(202 if started else 200, {"id": mid, "started": started, **MODELS.describe()})
 
     def _post_warm(self):
@@ -1911,6 +2284,21 @@ class Handler(BaseHTTPRequestHandler):
             if WARM is not None:
                 WARM.request(pid)
         self._send(200, warm_info())
+
+    def _post_prepare(self, pid):
+        """The reader pressed Prepare. With {"by": "claude"} that press is the consent to send this paper."""
+        data = self._read_body(MAX_JSON)
+        if data is None:
+            return
+        try:
+            by = json.loads(data).get("by")
+        except (ValueError, AttributeError):
+            by = None
+        if by not in ("claude", "local"):
+            return self._send(400, {"error": 'expected {"by": "claude"} or {"by": "local"}'})
+        if PREP is None or not PREP.request(pid, by):
+            return self._send(404, {"error": "unknown paper, or it is not ready yet"})
+        self._send(202, PREP.state(pid))
 
     def _post_arxiv(self):
         data = self._read_body(MAX_JSON)
@@ -2020,7 +2408,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(404, {"error": "not found"})
         if sub is None:
             if method == "GET":
-                return self._send(200, store.view(cid))
+                return self._send(200, mark_reread(store.view(cid)))
             if method == "DELETE":
                 store.delete_chat(cid)
                 return self._send(200, {"removed": cid})
@@ -2034,7 +2422,7 @@ class Handler(BaseHTTPRequestHandler):
                     if not isinstance(value, str):
                         return self._send(400, {"error": f"{key} must be text"})
                 store.update_chat(cid, **body)
-                return self._send(200, store.view(cid))
+                return self._send(200, mark_reread(store.view(cid)))
             return self._send(405, {"error": "method not allowed"})
         if sub == "tree" and method == "GET":
             return self._send(200, store.tree(cid))
@@ -2071,7 +2459,10 @@ class Handler(BaseHTTPRequestHandler):
                 body = self._json_body()
                 if body is None:
                     return
-                return self._send(201, store.add_highlight(pid, **chats.check_highlight(body)))
+                fields = chats.check_highlight(body)
+                if fields["block_id"]:   # the page may have been open since before the paper was parsed again
+                    fields["block_id"] = library.place_block(fields["page"], fields["text"], paper_blocks(pid), fields["rects"])
+                return self._send(201, store.add_highlight(pid, **fields))
             return self._send(405, {"error": "method not allowed"})
         if method == "PATCH":
             body = self._json_body()
@@ -2153,7 +2544,9 @@ class Handler(BaseHTTPRequestHandler):
         parsed = urllib.parse.urlparse(self.path)
         if self._chats_api("POST", parsed):
             return
-        if not self._host_ok() or parsed.path not in ("/api/chat", "/api/papers", "/api/papers/arxiv", "/api/models/select", "/api/warm"):
+        pm = PREPARE_ROUTE.match(parsed.path)
+        pm = pm if pm and pm[2] == "prepare" else None
+        if not self._host_ok() or not (pm or parsed.path in ("/api/chat", "/api/papers", "/api/papers/arxiv", "/api/models/select", "/api/warm")):
             return self._send(404, {"error": "not found"})
         if not self._origin_ok():
             return self._send(403, {"error": "bad origin"})
@@ -2165,6 +2558,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._post_select()
         if parsed.path == "/api/warm":
             return self._post_warm()
+        if pm:
+            return self._post_prepare(urllib.parse.unquote(pm[1]))
         data = self._read_body(MAX_CHAT)
         if data is None:
             return
@@ -2219,7 +2614,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def paper_entry(meta, counts=None):
-    """What the page needs to know about one paper; notes file states only matter once it is ready. `chats` and
+    """What the page needs to know about one paper. `chats` and
     `highlights` say what deleting the paper would remove (null when saved chats are unavailable)."""
     entry = {k: meta.get(k) for k in ENTRY_KEYS}
     entry["title_custom"] = bool(meta.get("title_custom"))
@@ -2230,11 +2625,7 @@ def paper_entry(meta, counts=None):
         entry["duplicate"] = True
     entry["tables"] = tables_info(meta["id"]) if meta.get("state") == "ready" else None
     if meta.get("state") == "ready":
-        spec = NOTES.get(meta["id"], {})
-        files = [{"name": f, "status": note_state(f)[0]} for f in ALWAYS]
-        files += [{"name": f"{spec['dir']}/{f}", "status": note_state(f"{spec['dir']}/{f}")[0]}
-                  for f in spec.get("loaded", []) + spec.get("search_only", [])]
-        entry["files"] = files
+        entry["prepare"] = PREP.state(meta["id"]) if PREP is not None else None
     return entry
 
 
@@ -2261,6 +2652,13 @@ def main():
     ap.add_argument("--models-dir", default=str(HERE / "models"))
     ap.add_argument("--log-dir", default=str(HERE / "logs"), help="the llama-server logs (llama-<model id>.log) go here")
     ap.add_argument("--no-draft", action="store_true", help="never load a draft model")
+    ap.add_argument("--meaning-search", choices=["on", "off"], default="on",
+                    help=f"search a paper by meaning as well as by words, on a second small llama-server on the CPU, when "
+                    f"{engine.EMBED_FILE} is in the models folder")
+    ap.add_argument("--embed-url", default=None, help="with --engine only: URL of an embedding server that is already "
+                    "running, for search by meaning (off without it)")
+    ap.add_argument("--embed-model", default=None, metavar="NAME", help="with --embed-url: the file name of the model "
+                    "that server runs; it decides how queries are worded and names the vector cache")
     ap.add_argument("--engine-cache-mib", default=None, metavar="N",
                     help="the llama-server's own prompt cache limit in MiB, passed as its --cache-ram: N sets a limit, "
                          "'default' passes nothing so llama-server's default applies (8192 MiB); omitted: 0, which turns it "
@@ -2283,9 +2681,16 @@ def main():
                     help="when a paper is opened or the model switched, make the model read the paper in the background "
                     "(before the first question), using the saved paper states; a question, a switch or a delete cuts it "
                     "off at once. Does nothing with --engine, whose save folder the app cannot know")
+    ap.add_argument("--context", choices=["whole", "lean", "auto"], default=CFG["context"],
+                    help="what is always in the prompt: the whole paper; lean: a short overview, with search and four "
+                    "tools for the rest; auto: whole when the paper fits, else lean (default %(default)s)")
     ap.add_argument("--temperature", type=float, default=CFG["temperature"])
     ap.add_argument("--quiet", action="store_true")
     a = ap.parse_args()
+    if a.embed_url and not a.engine:
+        ap.error("--embed-url goes with --engine: without it the app starts its own embedding server")
+    if bool(a.embed_url) != bool(a.embed_model):
+        ap.error("--embed-url and --embed-model go together: the server's address and the model it runs")
     if a.engine and a.model:
         ap.error("--model cannot be used with --engine: an engine that is already running is used as it is, so no "
                  "model would be loaded. Drop one of the two.")
@@ -2299,10 +2704,18 @@ def main():
                  "option to pass")
     a.model = a.model or next(m["id"] for m in engine.REGISTRY if m.get("default"))
     CFG.update(context_dir=Path(a.context_dir), data_dir=Path(a.data_dir), fixed_limit=a.fixed_limit,
-               temperature=a.temperature, paper_cache_bytes=int(a.paper_cache_gb * 1000 ** 3))
+               context=a.context, temperature=a.temperature, paper_cache_bytes=int(a.paper_cache_gb * 1000 ** 3))
     if a.ctx:
         CFG["ctx"] = a.ctx
-    global MODELS, TABLEQ, WARM
+    global MODELS, TABLEQ, WARM, PREP, EMBED, SEARCH
+    if a.meaning_search == "off":
+        EMBED = engine.ExternalEmbed(why="turned off (--meaning-search off)")
+    elif a.engine:
+        EMBED = engine.ExternalEmbed(a.embed_url, name=a.embed_model or engine.EMBED_FILE,
+                                     why="--engine was given without --embed-url")
+    else:
+        EMBED = engine.EmbedServer(Path(a.models_dir) / engine.EMBED_FILE, Path(a.log_dir))
+    SEARCH = make_search(EMBED)
     if a.engine:
         CFG["engine"] = a.engine.rstrip("/")
     else:
@@ -2310,24 +2723,34 @@ def main():
         MODELS = engine.ModelManager(
             engine.REGISTRY, dirs={"models": Path(a.models_dir), "cache": Path.home() / ".cache" / "klavis-models"},
             port=a.llama_port, ctx=a.ctx, data_dir=CFG["data_dir"], log_dir=Path(a.log_dir), gate=busy,
-            use_draft=False if a.no_draft else None, cache_mib=a.engine_cache_mib)
+            use_draft=False if a.no_draft else None, cache_mib=a.engine_cache_mib, beside=lambda: EMBED.memory())
     # start.sh stops the app with SIGTERM, which would end the process at once and leave a parse child running; as
     # an interrupt it takes the same way out as Ctrl-C, through the `finally` below. Installed before the library's
     # worker starts: a parse child can exist from that moment, and a stop in the gap would orphan it.
     signal.signal(signal.SIGTERM, signal.default_int_handler)
+    if signal.getsignal(signal.SIGHUP) is not signal.SIG_IGN:   # a closed terminal stops it too; not under nohup
+        signal.signal(signal.SIGHUP, signal.default_int_handler)
     srv = None
     try:
+        lib().reparsed = paper_reparsed
+        lib().gate = busy
         lib().start()
         try:
             chat_store()   # opened now so a file left by a crash is repaired before the first request
         except chats.ChatsError as e:
             print(f"[tutor] {e}", file=sys.stderr, flush=True)
+        EMBED.start()   # before the chat model is chosen: it counts in that model's memory check
+        SEARCH.start()
         TABLEQ = make_table_queue(a.table_reader, a.table_idle)
         if TABLEQ is not None:
             TABLEQ.start()
+            if MODELS.managed:
+                MODELS.before_stop = TABLEQ.yield_all
         if a.warm_up == "on":
             WARM = make_warmup(a.table_idle)
             WARM.start()
+        PREP = make_preparer(a.table_idle)
+        PREP.start()
         srv = ThreadingHTTPServer(("127.0.0.1", a.port), Handler)
         srv.daemon_threads = True
         print(f"tutor on http://127.0.0.1:{a.port}  engine {CFG['engine']}{'' if a.engine else ' (started by the app)'}  "
@@ -2341,13 +2764,19 @@ def main():
     except KeyboardInterrupt:
         print("\nstopped", flush=True)
     finally:
+        for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):   # a second signal must not cut the clean-up short
+            signal.signal(sig, signal.SIG_IGN)
         if srv is not None:
             srv.server_close()
         if WARM is not None:
             WARM.stop()
+        if PREP is not None:
+            PREP.stop()   # a claude process or a local request in flight is ended; the queue stays on disk
         if TABLEQ is not None:
             TABLEQ.stop()   # before the engine goes: a table in flight is cut off, not left to fail
         MODELS.shutdown()   # the llama-server this app started, and only that one
+        SEARCH.stop()
+        EMBED.shutdown()    # the same for the embedding server
         lib().stop()   # ends a parse in progress, so no child process outlives the app
         if _chats is not None:
             _chats.close()

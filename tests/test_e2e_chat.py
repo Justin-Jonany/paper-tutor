@@ -5,7 +5,7 @@ import pytest
 from playwright.sync_api import expect
 
 from conftest import FIX, PAPER_ID, make_package, open_ready
-from fake_engine import say
+from fake_engine import call, say
 
 pytestmark = pytest.mark.e2e
 
@@ -443,4 +443,21 @@ def test_the_panel_says_when_a_turn_was_dropped_for_the_passages(page, tutor_ser
     expect(items).to_have_count(2)
     expect(items.nth(0)).to_contain_text("(321 tokens) — " + reason)
     assert "—" not in items.nth(1).inner_text()
+    assert watched == []
+
+
+def test_the_panel_says_what_the_model_had_in_lean_mode(page, start_tutor, engine, watched):
+    engine.script(call("search", query="plot"), say("One square metre."))
+    open_ready(page, start_tutor("--context", "lean"))
+    page.fill("#q", "How big is each plot?")
+    page.press("#q", "Enter")
+    expect(page.locator(".msg.bot").last).to_contain_text("One square metre.")
+    page.click("#tab-ctx")
+    expect(page.locator("#context-mode")).to_contain_text("Lean: the paper itself is not in the prompt")
+    expect(page.locator("#context-mode")).to_contain_text("overview made by code")
+    panel = page.locator("#panel")
+    expect(panel).to_contain_text("Found by the automatic search")
+    expect(panel).to_contain_text("3.1 Plot layout, page 2")
+    expect(panel).to_contain_text("tables and figures")
+    expect(panel).to_contain_text("Tool calls (1)")
     assert watched == []

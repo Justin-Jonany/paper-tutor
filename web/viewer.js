@@ -103,6 +103,7 @@ function wire() {
     $("v-page").max = viewer.pagesCount;
     $("v-page").value = viewer.currentPageNumber;
     toolbar(true);   // the controls work only once the pages are laid out
+    cur.done();
   });
   eventBus.on("pagerendered", (e) => rendered.forEach((f) => f(e.pageNumber)));
   eventBus.on("pagechanging", (e) => { $("v-page").value = e.pageNumber; remember(); });
@@ -221,6 +222,7 @@ export async function openPdf(id) {
   closeDoc();
   clearTimeout(saveTimer);
   cur = { id };
+  cur.laidOut = new Promise((done) => { cur.done = done; });
   toolbarReset();
   $("vempty").hidden = true;
   msg("Loading the PDF...");
@@ -282,13 +284,11 @@ export function closePdf() {
   $("vempty").hidden = false;
 }
 
-// For tests and later stages: the viewer's parts.
-export const viewerParts = () => pv;
-
 // What the selection, highlight and region code needs: which paper is open, where a page is on screen and at what scale.
 const rendered = new Set();
 export const onPageRendered = (fn) => rendered.add(fn);   // called with the page number each time a page has been drawn
 export const currentPaper = () => cur?.id ?? null;
+export const whenLaidOut = () => cur?.laidOut ?? Promise.resolve();   // settles once the open paper's pages can be jumped to
 export function pageView(n) {
   if (!pv || !cur?.doc || !(n >= 1 && n <= pv.viewer.pagesCount)) return null;
   const v = pv.viewer.getPageView(n - 1);

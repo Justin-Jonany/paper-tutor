@@ -46,8 +46,6 @@ def test_papers_endpoint_lists_the_library(tutor_server):
     assert p["state"] == "ready" and p["title"] == "Quadrat: Estimating Mussel Density With Few Plots"
     assert p["pages"] == 4 and p["low_quality"] is False and p["flagged_pages"] == 0 and p["error"] is None
     assert p["source"] == "upload" and p["added"] and "progress" in p
-    files = {f["name"]: f["status"] for f in p["files"]}
-    assert files["system.md"] == "ok" and files["profile.md"] == "missing" and files["main/map.md"] == "ok"
 
 
 def test_health_reports_the_engine(tutor_server, engine):
@@ -285,6 +283,12 @@ def test_client_disconnect_stops_the_engine_and_frees_the_server(tutor_server, e
     assert wait_for(lambda: engine.disconnects >= 1), "tutor kept the engine generating after the client left"
     engine.script(say("fresh answer"))
     assert tokens(tutor_server.chat(ask("next"))[1]) == "fresh answer"   # busy lock released, no 409
+
+
+def test_a_question_uses_the_engines_slot_0(tutor_server, engine):
+    """The other slots are the table readings'; the paper stays in the chat's."""
+    tutor_server.chat(ask("a question"))
+    assert engine.chat_requests()[-1]["body"]["id_slot"] == 0
 
 
 def reply_by_question(body):

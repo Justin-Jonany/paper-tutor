@@ -138,17 +138,18 @@ def row_score(quote_cells, row_cells):
 
 # ------------------------------------------------------------------- search
 
-def window_ratio(q, text):
+def window_ratio(q, text, floor=0.0):
     """Best difflib ratio of the quote against windows of the text. Windows start and end on word
     boundaries and are a little shorter and longer than the quote, so the same words always give
-    the same score wherever the block happens to start."""
+    the same score wherever the block happens to start. A result at or under `floor` only says that no window
+    beats it: the windows that cannot are not compared in full, which is most of the time taken."""
     if not text:
         return 0.0
     n_words = len(q.split())
     ws = text.split()
     sm = difflib.SequenceMatcher(None, autojunk=False)
     sm.set_seq2(q)
-    best = 0.0
+    best = floor
     for size in sorted({max(1, n_words + d) for d in (-2, -1, 0, 1, 2)}):
         for start in range(0, max(1, len(ws) - size + 1)):
             sm.set_seq1(" ".join(ws[start:start + size]))
@@ -243,7 +244,7 @@ def find_location(paper, loc):
             nonlocal best
             if len(qw & words(text)) / len(qw) < 0.5:   # cheap filter: too few of the quote's words
                 return
-            ratio = window_ratio(q_nm, text)
+            ratio = window_ratio(q_nm, text, best[0] + margin)   # under this it is not used
             if ratio > best[0] + margin:
                 best = (ratio, idxs)
         for i, text in enumerate(paper.nm):

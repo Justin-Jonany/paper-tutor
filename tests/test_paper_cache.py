@@ -5,6 +5,7 @@ restores it to a file. No real model is started."""
 import json
 import os
 import re
+import stat
 import threading
 import time
 
@@ -39,7 +40,7 @@ def pc(events, kind="done"):
 
 
 def slot_files(api):
-    return sorted(api.models.slot_dir.glob("*"))
+    return sorted(api.models.slot_dir.glob("*.bin"))
 
 
 def slot_calls(api, model_file=F9):
@@ -183,14 +184,14 @@ def test_the_build_the_engine_reports_is_in_the_key_and_a_changed_model_file_is_
     ident = api.models.state_identity()
     assert ident["build"] == "b1234-test" and ident["start"] == 1 and ident["files"][0][0] == str(api.rig.cache / F9)
     ask_paper(api)
-    key_before = os.listdir(api.models.slot_dir)
+    key_before = slot_files(api)
     api.models.select("27b")
     wait_loaded(api.models, "27b")
     (api.rig.cache / F9).write_bytes((api.rig.cache / F9).read_bytes() + b"\0")   # the file was replaced: size and mtime differ
     load(api, "9b")
     assert api.models.state_identity()["start"] == 3
     assert pc(ask_paper(api))["restored"] is False
-    assert len(os.listdir(api.models.slot_dir)) == len(key_before) + 1
+    assert len(slot_files(api)) == len(key_before) + 1
 
 
 def test_without_a_build_in_props_the_key_is_made_without_it(api):
@@ -593,3 +594,18 @@ def test_forget_makes_the_next_question_restore_instead_of_trusting_the_slot(tmp
     # and what follows is not mis-saved: the file exists and the restore was useful, so `after` saves nothing more
     pc.after(again, 100, True)
     assert calls == ["save", "restore"]
+
+
+# ---- a deleted paper's saved states ----------------------------------------------------------------
+def test_deleting_a_paper_removes_its_saved_states_and_only_those(api):
+    load(api, "9b")
+    ask_paper(api)
+    (f,) = slot_files(api)
+    note = f.with_suffix(".json")
+    assert json.loads(note.read_text()) == {"paper": PAPER_ID} and stat.S_IMODE(note.stat().st_mode) == 0o600
+    old, other = (api.models.slot_dir / (c * 64 + ".bin") for c in "ab")
+    old.write_bytes(b"from before the note")
+    other.write_bytes(b"another paper's")
+    other.with_suffix(".json").write_text(json.dumps({"paper": "another"}))
+    assert req(api, "DELETE", f"/api/papers/{PAPER_ID}")[0] == 200
+    assert slot_files(api) == sorted([old, other]) and not note.exists() and other.with_suffix(".json").exists()

@@ -2,10 +2,12 @@
 # requires-python = ">=3.10"
 # dependencies = ["beautifulsoup4==4.12.3"]
 # ///
-"""Convert papers/<arxiv id>.html into papers/<arxiv id>.json for tutor.py.
+"""Convert papers/<arxiv id>.html into papers/<arxiv id>.json.
 
-    uv run ingest.py                 convert every HTML file in papers/
-    uv run ingest.py 2608.26762      download that paper from arXiv first
+    uv run evals/ingest.py                 convert every HTML file in papers/
+    uv run evals/ingest.py 2608.26762      download that paper from arXiv first
+
+The JSON is the reference evals/parse_quality.py measures a parser against; the app does not read it.
 """
 import json
 import os
@@ -16,7 +18,7 @@ from pathlib import Path
 
 from bs4 import BeautifulSoup, NavigableString
 
-PAPERS = Path(os.environ.get("PAPERS_DIR") or Path(__file__).parent / "papers")
+PAPERS = Path(os.environ.get("PAPERS_DIR") or Path(__file__).resolve().parent.parent / "papers")
 CHUNK_WORDS = 220   # target when packing small paragraphs together
 MAX_WORDS = 350     # hard ceiling for any chunk
 ROW = "- "          # table rows are the lines of a block that start with this

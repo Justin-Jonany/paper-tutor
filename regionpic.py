@@ -38,6 +38,8 @@ TOKEN_SIDE = 28          # pixels per token side: 14-pixel patches merged 2 x 2,
 TOKEN_EXTRA = 8          # start and end markers around one picture
 TOKEN_FLOOR = 16         # the engine counts at least 11 for any picture (measured), so the bound never goes below this
 FAILED_SIZE = 256        # regions remembered as failed; a failure is a few bytes, so many more than the pictures kept
+TOO_SLOW = "the PDF reader took too long to make the picture"
+TOO_BUSY = "too many pictures are being made at once"
 NOT_MADE = "the picture was not made before the question started"   # a model switch landed after the pictures were made
 
 EXIT_PAGE = 3            # the child's exit code for "no such page"; the parent never shows the child's own words
@@ -171,11 +173,12 @@ def main(argv):
     return 2
 
 
-def render_in_child(pdf_path, page, box):
+def render_in_child(pdf_path, page, box, run=None, wait=None):
     """The picture of one region, made by a child process under a time limit. Raises PictureError (fixed phrases).
-    One call takes at most RENDER_LIMIT waiting for a slot, RENDER_LIMIT for the child and 5 s to end it."""
-    if not _slots.acquire(timeout=RENDER_LIMIT):
-        raise PictureError("too many pictures are being made at once", lasting=False)
+    One call takes at most `wait` waiting for a slot, `run` for the child (RENDER_LIMIT each if omitted) and 5 s to
+    end it. A child that outlives a shorter `run` than usual says nothing lasting about the region."""
+    if not _slots.acquire(timeout=RENDER_LIMIT if wait is None else wait):
+        raise PictureError(TOO_BUSY, lasting=False)
     out = None
     try:
         try:
@@ -186,9 +189,9 @@ def render_in_child(pdf_path, page, box):
             with tempfile.TemporaryFile() as err:
                 proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=err)
                 try:
-                    proc.wait(RENDER_LIMIT)
+                    proc.wait(RENDER_LIMIT if run is None else run)
                 except subprocess.TimeoutExpired:
-                    raise PictureError("the PDF reader took too long to make the picture") from None
+                    raise PictureError(TOO_SLOW, lasting=run is None) from None
                 finally:
                     if proc.poll() is None:
                         proc.terminate()
@@ -234,9 +237,10 @@ class Pictures:
     _failed = OrderedDict()  # the same key -> the fixed phrase of why it could not be made
     _memo_lock = threading.Lock()
 
-    def __init__(self, pdf_path):
+    def __init__(self, pdf_path, run=None, wait=None):
         self.pdf = Path(pdf_path) if pdf_path else None
         self.png, self.why = {}, {}
+        self.limits = {} if run is None else {"run": run, "wait": wait}
 
     def get(self, page, box, make=True):
         """The picture, or None. With `make` False no child is ever started: a picture that is not already there
@@ -268,7 +272,7 @@ class Pictures:
         if not make:
             raise PictureError(NOT_MADE, lasting=False)
         try:
-            png = render_in_child(self.pdf, page, box)
+            png = render_in_child(self.pdf, page, box, **self.limits)
         except PictureError as e:
             if e.lasting:
                 with self._memo_lock:

@@ -12,7 +12,6 @@ blocks.json holds them (a page set sideways is already mapped back to that frame
 """
 import base64
 import hashlib
-import itertools
 import json
 import math
 import os
@@ -21,14 +20,13 @@ import sqlite3
 import sys
 import threading
 import time
-import unicodedata
 from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 
 import pymupdf
 
-from pdfparse import ROW, cell_text, is_number, table_text   # the reading is written in the parser's own row shape
+from pdfparse import ROW, cell_text, drop_typed, is_number, table_text   # the reading is written in the parser's own row shape
 
 DB_NAME = "tables.db"
 RULES_VERSION = 10         # bump when the box rules, the number check or decide's thresholds change
@@ -122,11 +120,6 @@ def _snap(words, box):
     return [x0, y0, x1, y1]
 
 
-def cut_words(words, box):
-    """The words a box cuts through (part of the word inside); the final boxes must have none."""
-    return [w[4] for w in words if _area(w[:4]) > 0 and 0.02 < _area(_inter(w[:4], box)) / _area(w[:4]) < 0.98]
-
-
 def _table_box(tb, cap):
     """The parser's table box plus a margin, never reaching into its caption block."""
     r = tb["bbox"]
@@ -207,6 +200,8 @@ def table_jobs(pdf_path, blocks):
     above = _convention(blocks, by_id) > 0
     jobs, cache, planned = [], {}, []
     with pymupdf.open(str(pdf_path)) as doc:
+        for i in range(doc.page_count):
+            drop_typed(doc, i)
         for b in blocks:
             fallback = False
             if b["type"] == "table":
@@ -245,7 +240,7 @@ def table_jobs(pdf_path, blocks):
         link = {}
         for k in set(shares.values()):
             members = [k] + [i for i, r in shares.items() if r == k]
-            tag = hashlib.sha256(json.dumps(sorted((planned[m][0]["id"], block_hash(planned[m][0])) for m in members)).encode()).hexdigest()[:8]
+            tag = hashlib.sha256(json.dumps(sorted(block_hash(planned[m][0]) for m in members)).encode()).hexdigest()[:8]
             link.update({m: tag for m in members})
         for i, (b, fallback, box) in enumerate(planned):
             page, words = doc[b["page"] - 1], cache[b["page"]]
@@ -317,6 +312,7 @@ def _text_dir(page, rect):
 def render(pdf_path, job, dpi=DPI):
     """PNG bytes of the job's box, turned so its text runs left to right, at most MAX_PIXELS pixels."""
     with pymupdf.open(str(pdf_path)) as doc:
+        drop_typed(doc, job["page"] - 1)
         page = doc[job["page"] - 1]
         r = pymupdf.Rect(*job["box"]) & page.rect
         dx, dy = _text_dir(page, r)
@@ -661,7 +657,7 @@ class _Work:
         self.left, self.spent = left, 0
 
 
-def _layer_numbers(words, spans, nums):
+def _layer_numbers(spans, nums):
     """[(number, span, line)] for every number of the layer in reading order: the lines top to bottom (words whose
     centres are within half a text height share a line), each line left to right. nums[i] is the numbers of word i."""
     heights = sorted(s[3] - s[1] for s in spans)
@@ -768,7 +764,7 @@ def _matched(rows, words, spans):
     in_word = [[] for _ in words]
     for wi, nums in zip(layer_at, layer_use):
         in_word[wi].extend(nums)
-    layer = _layer_numbers(words, spans, in_word)
+    layer = _layer_numbers(spans, in_word)
     plain = {}
     read, where = [], []
     for (ri, ci), nums in zip(read_at, read_use):
@@ -808,98 +804,6 @@ def check_columns(rows, words, spans, work=None):
     off = [(ri, ci) for (ri, ci), idx in cells.items() if ci in typical and _out_of_place([layer[al[i]][1] for i in idx], ci, typical)]
     trusted = {i for cell, idx in cells.items() if cell not in off for i in idx}
     return sorted(c for c in off if not _could_be_in_place(cells[c], *c, al, read, where, layer, typical, trusted, work))
-
-
-# ---- the header check --------------------------------------------------------
-# A reading can have every number right and still drop the words above them: two column groups with the same
-# sub-column names come out with two columns of one name when the group names are left out, where the parser kept
-# the group in the name. The text layer has the words of the header area (above the first row the reading's first
-# data row is matched to, by the numbers: `_matched`); a word of three letters or more of that area that the
-# reading's rows above that row do not have is a lost header word. Both sides are written in one plain form: NFKC (a
-# ligature is its letters), lower case, split at everything that is not a letter or digit, a word hyphenated at the
-# end of a line joined with its continuation. Allowed for, and no more: a word the layer garbled (more than half of
-# its letters not ASCII) and a word the reading has with a character or two different (HEADER_EDITS). Switched off by
-# CHECK_LOST_HEADER, which is off by default.
-# Not bounded yet: `_present` runs `_differ` (the product of two word lengths) for every word of the header area against
-# every word of the reading, and `_header_units` looks through the whole area for each hyphenated word, so the work
-# grows with the square of the words and a crop full of text has no limit (the column check's twin search has
-# MAX_WORK). A work bound must be added before this is switched on, because it would run under the question lock.
-CHECK_LOST_HEADER = False   # off: measured on unseen papers it rejected 4 bad and 10 good readings (see DECISIONS.md)
-HEADER_MIN_LETTERS = 3
-HEADER_EDITS = ((8, 2), (4, 1))    # a word of at least this many letters may differ by this many characters
-HYPHENS = "-\u2010\u2011\u00ad"
-
-
-def _pieces(text):
-    return re.findall(r"[^\W_]+", unicodedata.normalize("NFKC", text).casefold())
-
-
-def _differ(a, b, limit):
-    """Whether a and b are within `limit` single-character edits (insert, delete, change) of each other."""
-    if abs(len(a) - len(b)) > limit:
-        return False
-    row = list(range(len(b) + 1))
-    for i, x in enumerate(a, 1):
-        new = [i]
-        for j, y in enumerate(b, 1):
-            new.append(min(row[j] + 1, new[j - 1] + 1, row[j - 1] + (x != y)))
-        row = new
-    return row[-1] <= limit
-
-
-def _present(piece, tokens, stem=False):
-    if piece in tokens or (stem and any(t.startswith(piece) for t in tokens)):
-        return True
-    limit = next((n for size, n in HEADER_EDITS if len(piece) >= size), 0)
-    return bool(limit) and any(_differ(piece, t, limit) for t in tokens)
-
-
-def _header_units(words, spans, area):
-    """The words of the header area as text, a word hyphenated at the end of a line joined with the word of the next
-    line under it; [(text, stem)] where stem says no continuation was found (only its start can be looked for)."""
-    used, out = set(), []
-    for k in sorted(area, key=lambda k: (spans[k][1], spans[k][0])):
-        if k in used:
-            continue
-        text = words[k].strip()
-        if text[-1:] in HYPHENS and len(text) > 1:
-            h = spans[k][3] - spans[k][1]
-            below = [c for c in area if c not in used and c != k and 0.5 * h < (spans[c][1] + spans[c][3]) / 2 - (spans[k][1] + spans[k][3]) / 2 < 2 * h
-                     and spans[c][0] < spans[k][2] and spans[c][2] > spans[k][0]]
-            if below:
-                nxt = min(below, key=lambda c: spans[c][1])
-                used.add(nxt)
-                out.append((text[:-1] + words[nxt].strip(), False))
-            else:
-                out.append((text[:-1], True))
-        else:
-            out.append((text, False))
-    return out
-
-
-def lost_header(rows, words, spans, anywhere=False):
-    """The header-area words of the layer (see above) that the reading lacks: [] when it has them all, and when there is
-    no evidence (no positions, or no number of the reading's data rows found in the layer to say where the header ends).
-    The reading's words are those of the rows above the first matched data row, or of every row with `anywhere`."""
-    if not words or len(spans) != len(words):
-        return []
-    read, where, layer, al = _matched(rows, words, spans)
-    head = getattr(rows, "head", None) or 1
-    first = [i for i in al if where[i][0] >= head]
-    if not first:
-        return []
-    row = min(where[i][0] for i in first)
-    top = min(layer[al[i]][1][1] for i in first if where[i][0] == row)
-    area = [k for k in range(len(words)) if (spans[k][1] + spans[k][3]) / 2 < top]
-    tokens = {p for r in (rows if anywhere else rows[:row]) for c in r for p in _pieces(c)}
-    missing = []
-    for text, stem in _header_units(words, spans, area):
-        for piece in _pieces(text):
-            letters = [c for c in piece if c.isalpha()]
-            if (len(letters) >= HEADER_MIN_LETTERS and sum(c.isascii() for c in letters) * 2 >= len(letters)
-                    and not _present(piece, tokens, stem)):
-                missing.append(piece)
-    return sorted(set(missing))
 
 
 # ---- the decision ------------------------------------------------------------
@@ -1079,9 +983,6 @@ def decide(parser_block, rows, check, rejected=None):
     if len(check.get("shifted") or ()) >= MIN_SHIFTED:
         out["reason"] = "shifted_columns"
         return out
-    if CHECK_LOST_HEADER and check.get("lost_header"):   # words of the header area that the reading left out (lost_header)
-        out["reason"] = "lost_header"
-        return out
     return {**out, "status": "replaced", "text": new, "reason": None}
 
 
@@ -1109,8 +1010,6 @@ def read_one(job, png, post):
     check = check_numbers(rows, job["words"]) if rows else None
     if check and check["checked"]:
         check["shifted"] = check_columns(rows, job["words"], job.get("spans") or [])
-        if CHECK_LOST_HEADER:
-            check["lost_header"] = lost_header(rows, job["words"], job.get("spans") or [])
     d = decide({"text": job["text"]}, rows, check, rejected)
     return {**d, "block": job["block"], "raw": reading_text(reply)[:MAX_RAW], "fallback": job["fallback"], "seconds": seconds}
 
@@ -1285,6 +1184,32 @@ class Store:
                                    (pid, version)).fetchall()
         out = Counter(r[0] or "unknown" for r in rows if hashes is None or (r[2] and r[2] == hashes.get(r[1])))
         return dict(out)
+
+    def rekey(self, pid, hashes):
+        """After a paper was parsed again its blocks may have new ids: move each reading to the block ({block id:
+        block_hash} of the new parse) whose text, page and box it was made for, so an unchanged table is not read
+        again. A reading that matches no block keeps its id unless a moved one needs it."""
+        _ids(pid, hashes)
+        now_at = {h: b for b, h in hashes.items()}
+        with self._lock:
+            rows = [dict(r) for r in self.db.execute("SELECT * FROM readings WHERE paper = ?", (pid,)).fetchall()]
+            moves = [(r, now_at.get(r["jobhash"].split(":")[0])) for r in rows]
+            if all(b is None or b == r["block"] or hashes.get(r["block"]) == r["jobhash"].split(":")[0] for r, b in moves):
+                return
+            out = {(r["block"], r["version"]): r for r, b in moves if b is None}
+            for r, b in moves:
+                if b is not None:
+                    keep = r["block"] if hashes.get(r["block"]) == r["jobhash"].split(":")[0] else b
+                    out[keep, r["version"]] = {**r, "block": keep}
+            self.db.execute("BEGIN IMMEDIATE")
+            try:
+                self.db.execute("DELETE FROM readings WHERE paper = ?", (pid,))
+                for r in out.values():
+                    self.db.execute(f"INSERT INTO readings ({', '.join(r)}) VALUES ({', '.join('?' * len(r))})", list(r.values()))
+            except BaseException:
+                self.db.execute("ROLLBACK")
+                raise
+            self.db.execute("COMMIT")
 
     def delete_paper(self, pid):
         _ids(pid)

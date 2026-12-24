@@ -529,3 +529,62 @@ def test_an_extended_corrupt_code_counts_as_damage_and_a_busy_one_does_not():
     assert not chats._damaged(err(sqlite3.SQLITE_BUSY)) and not chats._damaged(err(sqlite3.SQLITE_LOCKED))
     assert not chats._damaged(err(sqlite3.SQLITE_BUSY | (1 << 8)))   # SQLITE_BUSY_RECOVERY
     assert not chats._damaged(sqlite3.DatabaseError("no code"))
+
+
+def test_export_uses_the_pages_stored_with_an_answer_when_the_paper_is_gone():
+    meta = {"citations": {"items": [{"id": "b20", "page": 2, "at": 5, "quote": None}], "uncited": []}}
+    messages = [{"role": "assistant", "content": "2.7%.", "status": "complete", "meta": meta}]
+    chat = {"title": "t", "paper_id": "gone", "created": "now"}
+    assert "2.7%. (p. 2)" in chats.export_markdown(chat, "gone", messages)
+
+
+def test_after_a_paper_is_parsed_again_highlights_and_quotes_follow_their_blocks_or_lose_the_id(tmp_path):
+    store = chats.ChatStore(tmp_path / "chats.db")
+    cid = store.create_chat("p")["id"]
+    atts = [{"type": "quote", "text": "kept words", "block_id": "b1", "page": 1},
+            {"type": "quote", "text": "other words", "block_id": "b2", "page": 1},
+            {"type": "region", "page": 1, "box": [0, 0, 1, 1], "image": None, "text": "[b1] one [b1]\n[b2] two\n[b3] three"}]
+    user, _ = store.begin_turn(cid, None, "why?", atts, False)
+    marks = [store.add_highlight("p", 1, [[0, 0, 1, 1]], t, block_id=b)["id"] for t, b in (("x", "b1"), ("y", "b2"), ("z", "b3"))]
+    other = store.add_highlight("q", 1, [[0, 0, 1, 1]], "w", block_id="b1")["id"]
+    now = {"kept words": "b2", "other words": None, "x": "b2", "y": None, "z": "b3", "one [b1]": "b2", "two": None, "three": "b3"}
+
+    def place(page, text, old, boxes):   # b1 is now b2, what was b2 cannot be told
+        return now[text]
+    store.remap_blocks("p", place)
+    store.remap_blocks("p", place)       # asked by the text, so a second run changes nothing
+    got = store.history(cid, user["id"])[-1][2]
+    assert [a.get("block_id") for a in got[:2]] == ["b2", None] and got[0]["text"] == "kept words"
+    assert got[2]["text"] == "[b2] one [b1]\ntwo\n[b3] three"
+    assert {h["id"]: h["block_id"] for h in store.list_highlights("p")} == dict(zip(marks, ["b2", None, "b3"]))
+    assert [h["block_id"] for h in store.list_highlights("q") if h["id"] == other] == ["b1"]
+    store.close()
+
+
+def test_an_answers_citations_follow_a_new_parse_only_when_all_of_them_can(tmp_path):
+    store = chats.ChatStore(tmp_path / "chats.db")
+    cid = store.create_chat("p")["id"]
+    ids = []
+    for items in ([{"id": "b1", "page": 1, "at": 3, "find": "kept words"}],
+                  [{"id": "b1", "page": 1, "at": 3, "find": "kept words"}, {"id": "b2", "page": 1, "at": 9, "find": "gone"}]):
+        _, answer = store.begin_turn(cid, ids[-1] if ids else None, "why?", [], False)
+        store.finish(answer["id"], "complete", "Kept. Gone.",
+                     {"citations": {"items": items, "uncited": [], "blocks": "old"}})
+        ids.append(answer["id"])
+    store.remap_blocks("p", lambda page, text, old, boxes: {"kept words": "b7"}.get(text), "new")
+    first, second = (m["meta"]["citations"] for m in store.view(cid)["messages"] if m["role"] == "assistant")
+    assert (first["blocks"], [i["id"] for i in first["items"]]) == ("new", ["b7"])
+    assert (second["blocks"], [i["id"] for i in second["items"]]) == ("old", ["b1", "b2"])
+    store.close()
+
+
+def test_a_citation_stored_without_its_blocks_text_is_left_alone(tmp_path):
+    store = chats.ChatStore(tmp_path / "chats.db")
+    cid = store.create_chat("p")["id"]
+    _, answer = store.begin_turn(cid, None, "why?", [], False)
+    items = [{"id": "b1", "page": 1, "at": 3}]
+    store.finish(answer["id"], "complete", "Kept.", {"citations": {"items": items, "uncited": [], "blocks": "old"}})
+    store.remap_blocks("p", lambda page, text, old, boxes: old, "new")   # would place anything, by its old id
+    got = store.view(cid)["messages"][-1]["meta"]["citations"]
+    assert (got["blocks"], got["items"]) == ("old", items)
+    store.close()

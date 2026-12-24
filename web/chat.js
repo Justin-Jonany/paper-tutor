@@ -3,6 +3,7 @@
 // switching chat or paper while an answer streams never puts text in the wrong place.
 import { $, esc, fmt, h } from "./util.js";
 import { api, ApiError, q as enc } from "./api.js";
+import { citationsLine, decorate, placeChips } from "./cite.js";
 import { initComposer } from "./composer.js";
 import { models } from "./models.js";
 import { pictureMark, picturesLine } from "./picture.js";
@@ -94,7 +95,7 @@ function adopt(view) {
 }
 function applyStream(m, s) {
   m.content = s.acc; m.status = s.status;
-  m.meta = { ...m.meta, tool_calls: s.tools, warnings: s.warnings, ...(s.error ? { error: s.error } : {}), ...(s.model ? { model: s.model } : {}),
+  m.meta = { ...m.meta, tool_calls: s.tools, warnings: s.warnings, ...(s.citations ? { citations: s.citations } : {}), ...(s.error ? { error: s.error } : {}), ...(s.model ? { model: s.model } : {}),
     ...(s.pictures ? { context: { ...m.meta?.context, pictures: s.pictures } } : {}) };
 }
 
@@ -124,6 +125,15 @@ function paperStateLine(p) {
     return `Paper state restored from disk (${p.tokens_reused == null ? "" : fmt(p.tokens_reused) + " tokens, "}${p.seconds} s)`;
   return `Paper state: ${p.reason}`;
 }
+// One line on what the model holds: the paper itself, or an overview of it and who wrote the notes in it.
+function modeLine(x) {
+  if (x.mode !== "lean") return (x.dropped || []).length
+    ? "The paper is in the prompt except the sections listed as left out; those are searched and read as needed."
+    : "The paper itself is in the prompt.";
+  const by = { claude: "summary and notes written by Claude", local: "summary and notes written by the local model" }[x.notes_by]
+    || "overview made by code (the paper is not prepared)";
+  return `Lean: the paper itself is not in the prompt, only an overview of it (${by}). The rest is searched and read as needed.`;
+}
 // One line about the open paper's tables (tablequeue.py): counts from the server, never table text.
 function tablesLine(t) {
   if (t.done < t.total) return `Tables: ${t.done} of ${t.total} read from pictures so far. Until all are read the model sees the parser's text version of every table.`;
@@ -139,11 +149,14 @@ function drawPanel() {
   const c = S.cur;
   if (!c) { panel.innerHTML = EMPTY_PANEL; return; }
   const { ctx: x, done } = ctxs.get(c.chat.id) || {};
+  const cited = c.messages.findLast((m) => m.role === "assistant")?.meta?.citations;
   const tools = toolLog(c);
-  if (!x && !tools.length) { panel.innerHTML = EMPTY_PANEL; return; }
+  if (!x && !tools.length && !cited) { panel.innerHTML = EMPTY_PANEL; return; }
   const pct = (a, b) => Math.min(100, (a / b) * 100).toFixed(1);
   let html = `<h2>What the model sees</h2>`;
+  if (cited) html += `<div class="mut" id="citations-state">${esc(citationsLine(cited))}</div>`;
   if (x) {
+    if (x.mode) html += `<div id="context-mode">${esc(modeLine(x))}</div>`;
     html += `<div>Fixed prompt (measured with the engine's /tokenize): <b>${fmt(x.fixed_tokens)}</b> of ${fmt(x.fixed_limit)} allowed</div>
     <div class="bar ${x.fixed_tokens > x.fixed_limit ? "over" : ""}"><i style="width:${pct(x.fixed_tokens, x.fixed_limit)}%"></i></div>`;
     const total = x.fixed_tokens + x.history_tokens + (x.auto_search?.tokens || 0);
@@ -157,8 +170,8 @@ function drawPanel() {
     if (x.pictures?.regions) html += `<div class="mut" id="pictures-state">${esc(picturesLine(x.pictures))}</div>`;
     html += `<h3>Files and text loaded, in order</h3><table class="f">`;
     for (const it of x.items) {
-      const cls = it.status === "missing" || it.status === "error" ? "missing" : it.status === "dropped" ? "dropped" : it.status === "search-only" ? "so" : "";
-      const label = it.status === "error" ? "UNREADABLE: " + esc(it.reason || "") : it.status === "missing" ? "MISSING" : it.status === "search-only" ? "search only" : it.status === "dropped" ? "dropped" : "loaded";
+      const cls = it.status === "missing" || it.status === "error" ? "missing" : it.status === "dropped" ? "dropped" : "";
+      const label = it.status === "error" ? "UNREADABLE: " + esc(it.reason || "") : it.status === "missing" ? "MISSING" : it.status === "dropped" ? "dropped" : "loaded";
       html += `<tr class="${cls}"><td>${esc(it.name)}</td><td>${label}</td><td class="n">${it.status === "loaded" || it.status === "dropped" ? fmt(it.tokens) : ""}</td></tr>`;
     }
     html += `</table>`;
@@ -173,8 +186,8 @@ function drawPanel() {
     }
     if (x.auto_search?.passages?.length) {
       html += `<h3>Found by the automatic search (${fmt(x.auto_search.tokens)} tokens)</h3><ul>` +
-        x.auto_search.passages.map((p) => `<li>${esc(p.section)} (${fmt(p.tokens)} tokens)</li>`).join("") +
-        `</ul><div class="mut">Added to your question for the model from sections that are not loaded; not part of what you wrote.</div>`;
+        x.auto_search.passages.map((p) => `<li>${esc(p.section)}${p.page ? `, page ${esc(p.page)}` : ""}${p.note ? ", with a note" : ""} (${fmt(p.tokens)} tokens)</li>`).join("") +
+        `</ul><div class="mut">Added to your question for the model from ${x.mode === "lean" ? "the paper" : "sections that are not loaded"}; not part of what you wrote.</div>`;
     }
     html += `<div class="mut">Conversation kept: ${x.kept_messages} message(s), ${fmt(x.history_tokens)} tokens.</div>`;
   } else {
@@ -251,7 +264,9 @@ function paintBot(m) {
   if (!r) return;
   const meta = m.meta || {}, warn = meta.warnings || [];
   const body = h("div");
-  body.innerHTML = renderMarkdown(m.content || "");
+  const checked = m.status === "generating" ? null : meta.citations;   // chips come when the answer has ended
+  body.innerHTML = renderMarkdown(checked ? placeChips(m.content || "", checked.items || []) : m.content || "");
+  if (checked) decorate(body, { checked, paperId: S.cur.chat.paper_id, repaint: () => { if (rows.get(m.id) === r) paintBot(m); } });
   const chips = (meta.tool_calls || []).length ? h("div", {}, ...meta.tool_calls.map((t) =>
     h("span", { class: "chip", text: `${t.name}(${Object.values(t.args || {}).join(", ")})${t.cut ? " [cut]" : ""}` }))) : null;
   r.bubble.replaceChildren(...(chips ? [chips] : []), body);
@@ -261,6 +276,11 @@ function paintBot(m) {
       if (w.items?.length) r.bubble.append(h("div", { class: "cut", text: `Underlined numbers were not found in the notes or paper: ${w.items.join(", ")}` }));
     } else if (w.kind === "truncated") r.bubble.append(h("div", { class: "cut", text: "Answer cut: the reply hit the length limit." }));
   }
+  const uncited = meta.citations?.uncited || [];
+  const numbers = (list) => [...new Set(list.flatMap((u) => u.numbers))].join(", ");
+  const own = uncited.filter((u) => !u.asked), theirs = uncited.filter((u) => u.asked === "not_in_paper");
+  if (own.length) r.bubble.append(h("div", { class: "cut", text: `Underlined numbers were not found in the paper: ${numbers(own)}` }));
+  if (theirs.length) r.bubble.append(h("div", { class: "mut", text: `From your question, not found in the paper: ${numbers(theirs)}` }));
   r.bubble.hidden = !m.content && m.status !== "generating" && m.status !== "complete";
   if (!m.content && m.status === "complete") r.bubble.append(h("div", { class: "mut", text: "[no answer]" }));
   drawState(m);
@@ -534,7 +554,7 @@ function route(s, ev) {
     case "error": s.error = ev.message; s.status = "error"; s.ended = true; paint = true; break;
     case "done": {
       s.status = ev.status || "complete"; s.ended = true; s.done = ev;
-      if (ev.unverified?.length) s.warnings.push({ kind: "unverified_numbers", items: ev.unverified });
+      s.citations = ev.citations || null;
       if (ev.truncated) s.warnings.push({ kind: "truncated" });
       Object.assign(ctxFor(ev.chat_id), { done: ev });
       if (here) drawPanel();
@@ -545,7 +565,7 @@ function route(s, ev) {
   if (paint && m) {
     applyStream(m, s);
     if (ev.type === "token" || ev.type === "replace" || ev.type === "tool_break") schedulePaint(m);
-    else { paintBot(m); }
+    else { paintBot(m); if (ev.type === "done") drawPanel(); }   // again: the panel counts the answer's citations
   }
 }
 function schedulePaint(m) {

@@ -6,8 +6,9 @@ question would send, with a one-token answer, and a save.
 One worker thread. It takes the app's question lock (`gate`) without waiting, so it never overlaps a question or a
 switch, and it gives way to them the way the table queue does: a question, a switch or a delete calls `yield_now()`
 before it takes the lock, and the read in flight is cut off at once (the socket is shut; see tablequeue.post_chat).
-Chat beats warm-up, and warm-up beats table reading: opening a paper cuts a table read in progress, and the table queue
-asks `blocking()` and starts none while a warm-up is pending or running.
+Chat beats warm-up, and warm-up beats table reading: opening a paper cuts the table reads in progress (all but the one
+furthest along, which has a slot of its own and goes on beside it, as beside an answer), and the table queue asks
+`blocking()` and starts none while a warm-up is pending or running.
 
 Only the most recently opened paper is remembered; a newer one replaces an older pending or running warm-up. A warm-up
 that was cut is not retried until the next trigger, with one exception: after a cut by a question, a switch or a delete
@@ -144,7 +145,7 @@ class WarmUp:
             if self._after_quiet and decided - self._last_activity < self.idle:
                 return False
         if self._cut_tables is not None:
-            self._cut_tables()   # the reader opening a paper is intent: a table in flight gives way
+            self._cut_tables()   # the reader opening a paper is intent: the tables in flight give way
         if not self.gate.acquire(blocking=False):
             return False   # a question or a switch has it; tried again at the next look
         with self._cond:

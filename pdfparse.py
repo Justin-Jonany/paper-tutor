@@ -29,15 +29,16 @@ from pathlib import Path
 
 import pymupdf
 
-PARSER = {"name": "fast", "version": "1"}
+PARSER = {"name": "fast", "version": "2"}
 SCHEMA = 1
-ROW = "- "                 # table rows, same convention as ingest.py
+ROW = "- "                 # table rows, same convention as evals/ingest.py
 MAX_ZOOM = 2.0             # crops are rendered at up to 144 dpi, at most CROP_PX on a side
 CROP_PX = 2000
 MAX_CROP_PIXELS = 4_500_000   # CROP_PX squared is 4 million; a crop asking for more is skipped, not rendered
 MAX_PAGE_PT = 14400           # the PDF limit on a page side (200 inches)
 MAX_PAGES = 5000
 MAX_REGIONS = 2000            # images and drawing clusters on one page; beyond that figure detection is skipped
+LOOSE = 1.35                  # a usual line distance above this many font sizes is spaced-out text (1.5 or double)
 TYPES = ("heading", "paragraph", "list", "table", "caption", "equation", "figure",
          "reference", "footnote")
 
@@ -91,7 +92,8 @@ def is_badchar(ch):
 # --- lines ----------------------------------------------------------------
 
 class Line:
-    __slots__ = ("x0", "y0", "x1", "y1", "text", "size", "bold", "ital", "math", "bad", "n", "b", "lead", "ilead")
+    __slots__ = ("x0", "y0", "x1", "y1", "text", "size", "bold", "ital", "math", "bad", "n", "b", "lead", "ilead",
+                 "base")
 
     @property
     def cx(self):
@@ -207,6 +209,9 @@ def read_lines(page):
             ln_.x0, ln_.y0, ln_.x1, ln_.y1 = ln["bbox"]
             ln_.text, ln_.n, ln_.b = text, n, bi
             ln_.size = sizes.most_common(1)[0][0]
+            # the baseline of the main text: superscripts and tall symbols move a line's box, not this
+            ln_.base = next((sp["origin"][1] for sp in ln["spans"]
+                             if sp["text"].strip() and round(sp["size"], 1) == ln_.size), ln["bbox"][3])
             ln_.bold, ln_.ital, ln_.math = bold / n, ital / n, min(1.0, math_n / n)
             ln_.bad = bad
             ln_.lead = clean("".join(lead)) if not leading else ""   # a bold start followed by plain text
@@ -284,6 +289,7 @@ class Blk:
         self.y0 = min(l.y0 for l in lines)
         self.x1 = max(l.x1 for l in lines)
         self.y1 = max(l.y1 for l in lines)
+        self.step = 0       # the page's usual line distance in points when it is spaced out, else 0
         n = sum(l.n for l in lines)
         by_size = Counter()
         for l in lines:
@@ -321,17 +327,128 @@ class Blk:
         return pymupdf.Rect(self.x0, self.y0, self.x1, self.y1)
 
 
-def breaks(a, b, c, left, right):
-    """Does a new unit start at line b? (a is the line before, c the one after, or None)"""
+def same_column(a, b):
+    return min(a.x1, b.x1) > max(a.x0, b.x0)
+
+
+def usual_spacing(lines, body):
+    """(usual line distance of the body text in font sizes, the share of line pairs that have it,
+    the number of pairs); (0, 0, 0) with no two body lines under each other."""
+    steps = Counter()
+    for a, b in zip(lines, lines[1:]):
+        d = (b.base - a.base) / body
+        if abs(a.size - body) <= .6 and abs(b.size - body) <= .6 and same_column(a, b) and .8 < d < 3:
+            steps[round(d * 20)] += 1
+    n = sum(steps.values())
+    if not n:
+        return 0, 0, 0
+    near = lambda k: steps[k - 1] + steps[k] + steps[k + 1]
+    best = max(sorted(steps), key=lambda k: (near(k), steps[k]))
+    return best / 20, near(best) / n, n
+
+
+def clear_spacing(lines, body):
+    """The page's own line distance in font sizes when it has plenty of lines that agree, else 0."""
+    ratio, share, n = usual_spacing(lines, body)
+    return ratio if n >= 12 and share >= .6 else 0
+
+
+def page_step(lines, body, doc_ratio, wider):
+    """The line distance, in points, that a gap on this page is judged against, or 0 for a page set
+    solid, where the extractor's own blocks and the gap between the boxes already do. A page goes
+    by the document's spacing unless its own lines are wider apart: plenty of them, or a few that
+    agree with the clearly spaced pages of the same document (wider)."""
+    ratio, share, n = usual_spacing(lines, body)
+    agrees = share >= .6 and n >= 3 and any(abs(ratio - w) <= .1 for w in wider)
+    ratio = max(doc_ratio, ratio if agrees or n >= 12 and share >= .6 else 0)
+    return ratio * body if ratio > LOOSE else 0
+
+
+def spaced_apart(a, b, limit):
+    """Is b too far under a to be the next line of the same paragraph of spaced-out text?"""
+    if abs(a.size - b.size) > 1.2 or (a.bold >= .8 and b.bold < .3) or (b.bold >= .8 and a.bold < .3):
+        return True
+    if a.b == b.b and b.y0 - a.y1 <= 0.4 * max(a.size, b.size):
+        return False                # the extractor's own block: a title in large type is spaced for its size
+    return not same_column(a, b) or not 0 < b.base - a.base <= limit
+
+
+def spaced_runs(lines, step):
+    """Lines of spaced-out text cut wherever the distance is more than the text around it uses. The
+    distance to the line before or after counts when it is the tighter one, so that a passage set
+    closer than the page (a quotation, a footnote, a reference) keeps its own measure."""
+    runs = [[lines[0]]]
+    for i in range(1, len(lines)):
+        a, b = lines[i - 1], lines[i]
+        near = []
+        if len(runs[-1]) > 1:
+            near.append(a.base - runs[-1][-2].base)
+        if i + 1 < len(lines) and same_column(b, lines[i + 1]) and abs(b.size - lines[i + 1].size) <= .6:
+            near.append(lines[i + 1].base - b.base)
+        # only a clearly closer setting: a tall symbol moves one baseline by a little
+        limit = min([d for d in near if .8 * b.size < d < .85 * step], default=step)
+        if spaced_apart(a, b, limit + .25 * b.size):
+            runs.append([])
+        runs[-1].append(b)
+    return runs
+
+
+def sentence_ended(text):
+    """Ends a sentence, a footnote number after the stop allowed for; "0.95" does not."""
+    return bool(re.search(r"(?:[.?!:]|[^\d\s][.?!]\d{1,3})$", text))
+
+
+def opens_unit(b, right, width):
+    """A line that, after a finished sentence, starts something of its own however full that
+    sentence's line is: a run-in title, a theorem or proof, a plain numbered or usual heading."""
+    if b.lead.endswith((".", ":")) or STATEMENT.match(b.text):
+        return True
+    if b.x1 >= right - .2 * width or b.text.endswith((".", ",", ";")):
+        return False
+    return bool(NUMBERING.match(b.text) and NUMBER_DELIMITED.match(b.text) or GENERIC_HEADING.match(heading_title(b.text)))
+
+
+def spaced_break(a, b, left, right):
+    """What else ends a unit in spaced-out text, where lines that the extractor kept apart are put
+    together and so nothing may be left to its blocks."""
+    width, size = right - left, b.size
+    if a.x1 < left + .6 * width and not a.text.endswith("-"):
+        return True                 # far too short to be a line that runs on
+    if a.x1 < right - .2 * width and a.text.endswith((".", "?", "!", ":")) and b.text[:1].isupper():
+        return True
+    if (BULLET.match(b.text) or ENUM.match(b.text)) and (a.text.endswith((".", ":", ";")) or a.x1 < right - 2 * size):
+        return True
+    shown = [l.math >= .45 or l.math >= .2 and bool(EQNUM.search(l.text)) for l in (a, b)]
+    if shown[0] != shown[1] and (a if shown[0] else b).x0 > left + 2 * size:
+        return True                 # a displayed equation
+    if b.x0 - left > 45 and a.x0 - left < 6:
+        return True                 # set well inside the margin: centred material
+    if sentence_ended(a.text) and opens_unit(b, right, width):
+        return True
+    c, before = CAPTION.match(b.text), CAPTION.match(a.text)
+    return bool(c and c.group("d") and (a.text.endswith((".", ":")) or before and before.group("d")))
+
+
+def breaks(a, b, c, left, right, spaced=False, first=None):
+    """Does a new unit start at line b? (a is the line before, c the one after, or None;
+    first is the line the unit so far began with)"""
     size = max(a.size, b.size)
     if abs(a.size - b.size) > 1.2:
         return True
     if (a.bold >= .8 and b.bold < .3) or (b.bold >= .8 and a.bold < .3):
         return True
-    if b.y0 - a.y1 > 0.4 * size:
+    if spaced:
+        if spaced_break(a, b, left, right):
+            return True
+    elif b.y0 - a.y1 > 0.4 * size:
         return True
     if a.bold >= .8 and b.bold >= .8 and a.x1 < right - 6 and NUMBERING.match(b.text) and NUMBER_DELIMITED.match(b.text):
         return True                 # a numbered subheading set right under a section title in the same weight
+    if spaced and (BULLET.match(first.text) or ENUM.match(first.text)):
+        if a.x0 > first.x0 + 6:
+            return abs(b.x0 - a.x0) > 2      # hanging lines share an edge; leaving it ends the item
+        if a is first and b.x0 > first.x0 + 6:
+            return False
     indent = b.x0 - left
     centred = abs(a.cx - b.cx) < 3
     if 6 <= indent <= 45 and not centred and (a.x1 < right - 6 or (c is not None and c.x0 < b.x0 - 5)):
@@ -348,6 +465,7 @@ def join_row(a, b):
     out.bold, out.ital, out.math = [(x * a.n + y * b.n) / out.n for x, y in
                                     ((a.bold, b.bold), (a.ital, b.ital), (a.math, b.math))]
     out.bad = a.bad + b.bad
+    out.base = a.base if a.n >= b.n else b.base
     if re.fullmatch(r"\d+(?:\.\d+)*\.?", a.text) and (b.lead or b.ilead):
         out.lead = a.text + " " + (b.lead or b.ilead)      # a section number beside an italic or bold run-in title
     else:
@@ -356,29 +474,50 @@ def join_row(a, b):
     return out
 
 
-def make_blocks(lines, page):
+def join_rows(lines):
+    """Pieces of one row become one line."""
+    row = [lines[0]]
+    for l in lines[1:]:
+        p = row[-1]
+        if l.x0 >= p.x0 and min(p.y1, l.y1) - max(p.y0, l.y0) > .6 * min(p.y1 - p.y0, l.y1 - l.y0):
+            row[-1] = join_row(p, l)
+        else:
+            row.append(l)
+    return row
+
+
+def make_blocks(lines, page, step=0):
+    """The page's lines as blocks. The extractor's blocks are the starting point; in spaced-out text
+    (step > 0) it makes every line a block of its own, so there they are ignored and the runs
+    come from the distances between the lines."""
     groups = {}
     for l in lines:
         groups.setdefault(l.b, []).append(l)
-    blocks = []
-    for g in groups.values():
-        row = [g[0]]
-        for l in g[1:]:
-            p = row[-1]
-            if l.x0 >= p.x0 and min(p.y1, l.y1) - max(p.y0, l.y0) > .6 * min(p.y1 - p.y0, l.y1 - l.y0):
-                row[-1] = join_row(p, l)
+    if step and lines:
+        # two pieces of one row can come as two blocks; side by side columns are far apart
+        rows = [lines[0]]
+        for l in lines[1:]:
+            p = rows[-1]
+            if abs(l.base - p.base) < 1 and 0 <= l.x0 - p.x1 < l.size:
+                rows[-1] = join_row(p, l)
             else:
-                row.append(l)
-        g = row
+                rows.append(l)
+        runs = spaced_runs(join_rows(rows), step)
+    else:
+        runs = [join_rows(g) for g in groups.values()]
+    blocks = []
+    for g in runs:
         left, right = min(l.x0 for l in g), max(l.x1 for l in g)
         run = [g[0]]
         for i in range(1, len(g)):
             nxt = g[i + 1] if i + 1 < len(g) else None
-            if breaks(g[i - 1], g[i], nxt, left, right):
+            if breaks(g[i - 1], g[i], nxt, left, right, bool(step), run[0]):
                 blocks.append(Blk(run, page))
                 run = []
             run.append(g[i])
         blocks.append(Blk(run, page))
+    for b in blocks:
+        b.step = step
     return blocks
 
 
@@ -392,6 +531,7 @@ BULLET = re.compile(r"^(?:[•◦▪●·‣⁃*\-–—])\s+")
 ENUM = re.compile(r"^\(?(\d{1,2}|[a-z]|[ivx]{1,4})[.)]\s+\S")
 REF_START = re.compile(r"^(?:\[[^\]]{1,12}\]|\d{1,3}\.)\s*\S")
 
+STATEMENT = re.compile(r"^(?:(?:theorem|lemma|proposition|corollary|definition)\s+\d|proof\.)", re.I)
 NUMBER_DELIMITED = re.compile(r"^(?:\d|[A-Z]\.|[IVX]{1,5}\.)")      # a letter or numeral counts as a number only with its full stop: "A Better Kiln" is words
 NUMBERING = re.compile(r"^(?:(\d{1,2}(?:\.\d{1,2}){0,3})\.?|([A-Z](?:\.\d{1,2}){0,3})\.?|([IVX]{1,5})\.)\s+(?=[A-Z0-9])")
 APPENDIX_WORD = re.compile(r"^(?:appendix|appendices|supplement(?:ary|al)?\b|supporting information|online supplement)", re.I)
@@ -479,7 +619,7 @@ def caption_of(b):
     return kind, m.group(2).upper() if m.group(2).isalpha() else m.group(2)
 
 
-def is_equation(b, body, col_w):
+def is_equation(b, col_w):
     if b.nlines > 8 or b.words > 40:
         return False
     long_words = len(re.findall(r"[A-Za-z]{4,}", b.text))
@@ -603,7 +743,7 @@ def cell_text(text):
 
 def table_text(grid):
     """Rows as '- Col = value; Col = value', grouped header cells joined with ' / '
-    (the convention of ingest.py)."""
+    (the convention of evals/ingest.py)."""
     grid = [GroupRow([cell_text(r[0])]) if isinstance(r, GroupRow) else [cell_text(c or "") for c in r] for r in grid]
     grid = [r for r in grid if isinstance(r, GroupRow) or any(r)]
     if grid and isinstance(grid[0], GroupRow):       # nothing above it to head
@@ -1026,7 +1166,7 @@ def mend_cuts(page, tb, grid, sups=()):
     return out
 
 
-def header_rows_above(page, tb, lines, body, sups=()):
+def header_rows_above(page, tb, lines, sups=()):
     """Header text sitting above the first ruling line is not part of the grid the finder returns.
     Collect the lines right above the table that line up with its columns, as rows of cells."""
     row = max(tb.rows, key=lambda r: sum(c is not None for c in r.cells))
@@ -1145,7 +1285,7 @@ def find_tables(page, lines, drawings, body):
         cells = [c for r in grid for c in r]
         filled = sum(bool(c and c.strip()) for c in cells) / len(cells)
         grid = mend_cuts(page, tb, grid, sups)
-        head, rect = header_rows_above(page, tb, lines, body, sups)
+        head, rect = header_rows_above(page, tb, lines, sups)
         out.append((rect or pymupdf.Rect(tb.bbox), table_text(head + expand_rows(grid, tall_rows(page, tb, grid, sups))), filled < .15))
     return out
 
@@ -1204,6 +1344,58 @@ def merge_regions(items, gap=8):
         items = [([min(items[i][0][0] for i in g), min(items[i][0][1] for i in g),
                    max(items[i][0][2] for i in g), max(items[i][0][3] for i in g)],
                   any(items[i][1] for i in g)) for g in groups.values()]
+
+
+PANEL_LABEL = re.compile(r"^\(([a-h])\)(?:\s|$)")
+
+
+def caption_below(rect, blocks):
+    """The nearest figure caption under rect, or None."""
+    below = [b for b in blocks if b.type == "caption" and (b.label or "").startswith("Figure") and b.y0 >= rect.y1
+             and min(b.x1, rect.x1) > max(b.x0, rect.x0)]
+    return min(below, key=lambda b: b.y0).key if below else None
+
+
+def join_panels(regions, lines, blocks, body, tables):
+    """One region for the panels of a figure: two or more regions with "(a)", "(b)" ... right
+    under them, the letters rising in reading order. Returns (regions, {index of a joined region:
+    its panels}). Panels under different captions stay apart, as do panels that would enclose a
+    table, a heading or running text."""
+    found = []
+    for i, (rect, _) in enumerate(regions):
+        for l in lines:                   # lines: the labels of side by side panels may share a block
+            m = PANEL_LABEL.match(l.text)
+            if m and len(l.text.split()) <= 12 and rect.x0 <= l.cx <= rect.x1 and -4 <= l.y0 - rect.y1 < 3 * body:
+                found.append((round(l.y0 / body), rect.x0, m.group(1), i, pymupdf.Rect(l.x0, l.y0, l.x1, l.y1)))
+                break
+    owner = {t[3]: caption_below(regions[t[3]][0], blocks) for t in found}
+    if len(set(owner.values()) - {None}) == 1:    # the caption may sit beside one panel and under another
+        owner = dict.fromkeys(owner, next(filter(None, owner.values())))
+    groups = []
+    for panel in sorted(found, key=lambda t: (owner[t[3]] or "",) + t[:2]):
+        if groups and panel[2] > groups[-1][-1][2] and owner[panel[3]] == owner[groups[-1][-1][3]]:
+            groups[-1].append(panel)
+        else:
+            groups.append([panel])
+    joined, gone = {}, set()
+    for group in groups:
+        if len(group) < 2:
+            continue
+        whole = pymupdf.Rect(regions[group[0][3]][0])
+        for *_, i, label in group:
+            whole |= regions[i][0]
+            whole |= label
+        if any(whole.intersects(t) for t in tables) or any(
+                b.type != "caption" and not PANEL_LABEL.match(b.text) and whole.intersects(b.rect)
+                and b.size >= body - .4       # smaller type is the figure's own lettering
+                and (b.words > 8 and b.math < .5 or heading_candidate(b, body) == "strong") for b in blocks):
+            continue
+        first = min(t[3] for t in group)
+        joined[first] = [regions[t[3]][0] for t in group]
+        gone.update(t[3] for t in group if t[3] != first)
+        regions[first] = [whole, any(regions[t[3]][1] for t in group)]
+    keep = [i for i in range(len(regions)) if i not in gone]
+    return [regions[i] for i in keep], {keep.index(i): panels for i, panels in joined.items()}
 
 
 def inter_share(a, b):
@@ -1282,7 +1474,9 @@ def merge_same_row(blocks):
             reach = (2.0 if LEAD_TOKEN.match(prev.text) else 0.6) * prev.size
             overlap = min(prev.y1, first.y1) - max(prev.y0, first.y0)
             if -1 <= first.x0 - prev.x1 < reach and overlap > .5 * min(prev.y1 - prev.y0, first.y1 - first.y0):
-                out[out.index(prev)] = Blk([join_row(prev.lines[0], first)] + b.lines[1:], prev.page)
+                joined = Blk([join_row(prev.lines[0], first)] + b.lines[1:], prev.page)
+                joined.step = prev.step
+                out[out.index(prev)] = joined
                 continue
         out.append(b)
     return out
@@ -1330,7 +1524,8 @@ def process_page(page, lines, ctx, rotated, number=None):
     tables = find_tables(page, lines, drawings, body)
     keep = [l for l in lines if not any(inter_share(pymupdf.Rect(l.x0, l.y0, l.x1, l.y1), t[0] + (-2, -2, 2, 2)) > .5
                                         for t in tables)]
-    blocks = merge_same_row(make_blocks(keep, number + 1))
+    step = page_step(keep, body, ctx["spacing"], ctx["wider"])
+    blocks = merge_same_row(make_blocks(keep, number + 1, step))
     for b in blocks:
         b.key = f"{b.page}:{id(b)}"
     caps = {}
@@ -1351,8 +1546,9 @@ def process_page(page, lines, ctx, rotated, number=None):
             c.y1, c.x1, c.words = max(c.y1, tail.y1), max(c.x1, tail.x1), len(c.text.split())
             blocks.remove(tail)
 
-    def cap_for(rect, kind):
-        """Nearest unclaimed caption of this kind within reach above or below the rect."""
+    def cap_for(rect, kind, panels=()):
+        """Nearest unclaimed caption of this kind within reach above or below the rect, or set
+        in the space the panels of a joined figure leave free."""
         best = None
         for c in caps.values():
             if not c.label or not c.label.startswith(kind) or c.cap_taken:
@@ -1361,18 +1557,20 @@ def process_page(page, lines, ctx, rotated, number=None):
                 continue
             gap = min(abs(c.y0 - rect.y1) if c.y0 >= rect.y1 - 2 else 1e9,
                       abs(rect.y0 - c.y1) if c.y1 <= rect.y0 + 2 else 1e9)
+            if panels and c.rect in rect + (-4, -4, 4, 4) and not any(c.rect.intersects(p) for p in panels):
+                gap = 0
             if gap <= 70 and (best is None or gap < best[0]):
                 best = (gap, c)
         return best[1] if best else None
 
     special = []                                 # table and figure blocks built from regions
 
-    def region_block(rect, kind, text, flags):
+    def region_block(rect, kind, text, flags, panels=()):
         sb = Blk([line_of(rect, text)], number + 1)
         sb.x0, sb.y0, sb.x1, sb.y1 = rect.x0, rect.y0, rect.x1, rect.y1
         sb.type, sb.text, sb.flags, sb.crop = kind, text, flags, rect + (-3, -3, 3, 3)
         sb.key = f"{sb.page}:{id(sb)}"
-        c = cap_for(rect, "Table" if kind == "table" else "Figure")
+        c = cap_for(rect, "Table" if kind == "table" else "Figure", panels)
         if c:
             c.cap_taken = True
             sb.cap_key, sb.label = c.key, c.label
@@ -1394,15 +1592,17 @@ def process_page(page, lines, ctx, rotated, number=None):
     page_area = W * H
     scan = any(img and r.get_area() > .85 * page_area for r, img in regions)
     regions = [x for x in regions if not (x[1] and x[0].get_area() > .85 * page_area)]
+    regions, panels_of = join_panels(regions, keep, blocks, body, [t[0] for t in tables])
     absorbed = set()
-    for rect, is_img in regions:
+    for i, (rect, is_img) in enumerate(regions):
+        panels = panels_of.get(i, ())
         inside = [b for b in blocks if b.type != "caption" and b.key not in absorbed
                   and inter_share(b.rect, rect + (-4, -4, 4, 4)) > .85
                   and (b.size < body - 0.4 or b.words <= 8 or b.math > .5)]
         r2 = pymupdf.Rect(rect)
         for b in inside:
             r2 |= b.rect
-        cap = cap_for(r2, "Figure")
+        cap = cap_for(r2, "Figure", panels)
         if cap is None and not (is_img and rect.width >= 60 and rect.height >= 60):
             # vector art with no caption could be a callout box or a rule: leave its text alone
             capt = cap_for(r2, "Table")
@@ -1413,8 +1613,9 @@ def process_page(page, lines, ctx, rotated, number=None):
             kind = "figure"
         for b in inside:
             absorbed.add(b.key)
-        labels = " ".join(clean(b.text) for b in sorted(inside, key=lambda b: (b.y0, b.x0)))[:600]
-        sb = region_block(r2, kind, labels if kind == "figure" else "", [])
+        labels = " ".join(clean(b.text) for b in sorted(inside, key=lambda b: (b.y0, b.x0)))
+        labels = labels[:600 * max(1, len(panels))]
+        sb = region_block(r2, kind, labels if kind == "figure" else "", [], panels)
         if kind == "table":
             sb.flags.append("table_lost")
             reasons.add("table_lost")
@@ -1436,7 +1637,7 @@ def process_page(page, lines, ctx, rotated, number=None):
             continue
         if b.y0 > .62 * H and b.size <= body - 0.8 and FOOTNOTE.match(b.text) and b.words >= 3:
             b.type = "footnote"
-        elif is_equation(b, body, col_w):
+        elif is_equation(b, col_w):
             b.type = "equation"
             if equation_garbled(b):
                 b.flags.append("garbled_math")
@@ -1478,6 +1679,7 @@ def line_of(rect, text):
     ln.x0, ln.y0, ln.x1, ln.y1 = rect
     ln.text, ln.size, ln.bold, ln.ital, ln.math, ln.bad, ln.n, ln.b = text, 0.0, 0.0, 0.0, 0.0, 0, 1, -1
     ln.lead = ln.ilead = ""
+    ln.base = ln.y1
     return ln
 
 
@@ -1519,7 +1721,7 @@ def assemble(pages, heights, body, metadata_title):
             front, zone = False, "body"
             ends = (b.page, b.y0)
         heading = b.type == "heading" or (b.type == "paragraph" and b.hc is not None
-                                          and accept_heading(b, front, zone, numeric_seen, body))
+                                          and accept_heading(b, front, zone, body))
         if heading:
             b.kind, b.depth = numbering_of(b.text)
             fit = None
@@ -1594,7 +1796,7 @@ def assemble(pages, heights, body, metadata_title):
     return merge_lists(out), sections, clean(title)
 
 
-def accept_heading(b, front, zone, numeric_seen, body):
+def accept_heading(b, front, zone, body):
     """The document pass decides whether a heading-looking block is one: inside the front
     matter and the bibliography only the clear cases count (affiliation lines and author
     names are bold too)."""
@@ -1649,23 +1851,33 @@ def stacked(prev, b):
 
 def merge_continuations(flat):
     """Join a paragraph to the one before it when the text clearly runs on across a column or page break."""
-    out, prev = [], None
+    out, prev, last = [], None, None          # last: the latest part of prev, where its text now ends
     for b in flat:
         if b.type in ("figure", "table", "caption", "footnote"):
             out.append(b)
             continue
+        # Spaced-out text is mostly joined before it gets here, so two things matter more: the page of the
+        # latest part (not the first) and a footnote number set after the full stop.
+        end = last if prev is not None and prev.step else prev
+        # text set solid in a spaced-out paper (notes under a table) does not run on into more with a new sentence
+        solid = bool(prev is not None and prev.step and len(end.lines) > 1
+                     and end.lines[-1].base - end.lines[-2].base <= LOOSE * end.size)
+        ending = re.sub(r"(?<=[^\d\s][.?!])\d{1,3}$", "", prev.text) if prev is not None and prev.step else prev and prev.text
         if (prev is not None and b.type == "paragraph" and prev.type == "paragraph" and b.zone == prev.zone
                 and b.hc is None and prev.hc is None and b.zone not in ("references", "front")
-                and abs(b.size - prev.size) < .6 and prev.nlines >= 2
-                and (b.page != prev.page or b.y0 < prev.y0 - 2 or stacked(prev, b))
-                and (not re.search(r"[.?!:;”\")]$", prev.text) or b.text[:1].islower())):
+                and abs(b.size - prev.size) < .6
+                # in spaced-out text one full line at the foot of a page is often all that is on it
+                and (prev.nlines >= 2 or prev.step and prev.w > .8 * b.w)
+                and (b.page != end.page or b.y0 < end.y0 - 2 or stacked(prev, b))
+                and (not (solid or re.search(r"[.?!:;”\")]$", ending)) or b.text[:1].islower())):
             if b.page == prev.page and b.y0 > prev.y0:
                 prev.y1 = b.y1
             prev.text = join_text([prev.text, b.text])
             prev.words = len(prev.text.split())
+            last = b
             continue
         out.append(b)
-        prev = b
+        prev = last = b
     return out
 
 
@@ -1678,10 +1890,16 @@ def reference_entries(b, prev):
     marks = [i for i, l in enumerate(ls) if REF_START.match(l.text)]
     if marks:
         starts = marks
-    elif any(l.x0 > left + 4 for l in ls) and sum(l.x0 <= left + 2 for l in ls) >= 2:
+    elif any(l.x0 > left + 4 for l in ls) and sum(l.x0 <= left + 2 for l in ls) >= (
+            # spaced out, a block can be one entry's tail and the next one's first line, the only flush one
+            1 if b.step and prev is not None and prev.type == "reference" and prev.lines[0].x0 <= left + 2 else 2):
         starts = [i for i, l in enumerate(ls) if l.x0 <= left + 2]
     else:
-        starts = [i for i in range(len(ls)) if i == 0 or ls[i].y0 - ls[i - 1].y1 > .3 * ls[i].size
+        # spaced-out entries have a gap under every line; only one wider than the entry's own counts
+        own = min((z.base - a.base for a, z in zip(ls, ls[1:]) if z.base - a.base > .8 * z.size), default=0)
+        apart = lambda a, z: (z.base - a.base > own + .3 * z.size if b.step and own
+                              else z.y0 - a.y1 > .3 * z.size)
+        starts = [i for i in range(len(ls)) if i == 0 or apart(ls[i - 1], ls[i])
                   or (ls[i - 1].x1 < right - 12 and ls[i - 1].text.endswith("."))]
     cuts = ([0] if starts[0] != 0 else []) + starts + [len(ls)]
     entries = []
@@ -1764,11 +1982,18 @@ def open_pdf(pdf_path):
         doc.close()
         raise PdfError(f"the PDF has {n} pages; the limit is {MAX_PAGES}")
     for i in range(doc.page_count):
+        drop_typed(doc, i)
         r = doc[i].rect
         if max(r.width, r.height) > MAX_PAGE_PT:
             doc.close()
             raise PdfError(f"page {i + 1} is {r.width:.0f} x {r.height:.0f} points; the limit is {MAX_PAGE_PT} on a side")
     return doc
+
+
+def drop_typed(doc, i):
+    """What a reader typed onto page `i` or into a form is not the paper: left out of the text and the pictures by
+    dropping the page's annotations (form fields are annotations too) from the copy in memory, never the file."""
+    doc.xref_set_key(doc.page_xref(i), "Annots", "null")
 
 
 def parse_pdf(pdf_path, out_dir, paper_id, progress=None, repair=None):
@@ -1829,6 +2054,7 @@ def _parse(doc, pdf_path, out, paper_id, progress, repair):
             for l in lines[i]:
                 r = pymupdf.Rect(l.x0, l.y0, l.x1, l.y1) * matrix
                 l.x0, l.y0, l.x1, l.y1 = r.normalize()
+                l.base = l.y1
                 l.b += 1 << 20                   # its block number must not collide with the turned page's
             lines[i] = kept + lines[i]
             rotated[i] = max(0, rot)
@@ -1839,8 +2065,10 @@ def _parse(doc, pdf_path, out, paper_id, progress, repair):
     for ls in lines:
         for l in ls:
             sizes[round(l.size * 2) / 2] += l.n
-    body = max(sizes.items(), key=lambda t: (t[1], t[0]))[0] if sizes else 10.0
-    ctx = {"body": body}
+    # at least 1: a hidden text layer in tiny type can outweigh the page, and sizes are divided by it
+    body = max(1.0, max(sizes.items(), key=lambda t: (t[1], t[0]))[0]) if sizes else 10.0
+    ctx = {"body": body, "spacing": usual_spacing([l for ls in lines for l in ls], body)[0],
+           "wider": [r for r in (clear_spacing(ls, body) for ls in lines) if r > LOOSE]}
 
     pages, flagged = [], {}
     for i in range(n):

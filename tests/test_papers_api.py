@@ -3,7 +3,6 @@ import http.client
 import json
 import socket
 import threading
-import time
 from http.server import ThreadingHTTPServer
 from urllib.error import URLError
 from urllib.parse import quote
@@ -11,7 +10,7 @@ from urllib.parse import quote
 import pytest
 
 import library
-from conftest import PAPER_ID, TEST_NOTES, FIX, Tutor, ask, make_package, make_pdf
+from conftest import FIX, Tutor, ask, make_package, make_pdf
 from fake_engine import call, say
 from test_library import Reply, net, wait_for  # noqa: F401  (net is a fixture)
 
@@ -82,7 +81,6 @@ def test_upload_returns_the_entry_and_the_paper_becomes_ready(server):
     assert wait_for(lambda: jget(server, "/api/papers")[1][0]["state"] == "ready")
     ready = jget(server, "/api/papers")[1][0]
     assert ready["pages"] == 1 and ready["error"] is None and ready["progress"] == {"done": 1, "total": 1}
-    assert ready["files"] == [{"name": "system.md", "status": "ok"}, {"name": "profile.md", "status": "missing"}]   # no notes entry of its own
     # the same bytes again: the existing paper, 200 and not 201
     status, _, body = upload(server, data, "other name.pdf")
     assert status == 200 and json.loads(body)["id"] == entry["id"] and len(jget(server, "/api/papers")[1]) == 1
@@ -353,15 +351,7 @@ def test_a_failed_paper_has_no_blocks_or_figures(files):
     make_package(files.lib.root, "failed-paper", None, state="failed", error="the PDF could not be read")
     assert api(files, "GET", "/api/papers/failed-paper/blocks")[0] == 404
     entry = next(p for p in jget(files, "/api/papers")[1] if p["id"] == "failed-paper")
-    assert entry["state"] == "failed" and entry["error"] == "the PDF could not be read" and "files" not in entry
-
-
-def test_the_list_carries_the_notes_files_of_ready_papers(files):
-    files.app.NOTES["ready-paper"] = TEST_NOTES
-    papers = {p["id"]: p for p in jget(files, "/api/papers")[1]}
-    got = {f["name"]: f["status"] for f in papers["ready-paper"]["files"]}
-    assert got["system.md"] == "ok" and got["profile.md"] == "missing" and got["main/map.md"] == "ok"
-    assert "files" not in papers["queued-paper"]
+    assert entry["state"] == "failed" and entry["error"] == "the PDF could not be read"
 
 
 # ---- path tricks -----------------------------------------------------------------------

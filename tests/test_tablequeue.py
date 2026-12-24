@@ -4,7 +4,6 @@ race a clock: a held read is released by the test."""
 import json
 import os
 import sqlite3
-import subprocess
 import sys
 import threading
 import time
@@ -128,7 +127,7 @@ def test_the_paper_text_changes_only_when_the_last_table_is_stored(rig, engine):
     engine.tables = [TableReply(text=markdown(corrected)), right(1), TableReply(text=markdown(rows_of(2)), gate=held)]
     rig.start()
     assert wait_for(lambda: len(rig.records("p")) == 2, LONG)
-    assert wait_for(lambda: engine.table_log.count("start") == 3 and rig.queue._holding, LONG)   # the third is in flight
+    assert wait_for(lambda: engine.table_log.count("start") == 3 and rig.queue._flights, LONG)   # the third is in flight
     s = rig.state("p")
     assert s["state"] == "reading" and (s["done"], s["total"]) == (2, 3) and s["replaced"] == 1 and s["same"] == 1
     assert table_text(rig, "p") == parser_rows and "Item Q" not in table_text(rig, "p")   # two stored, still the parser's text
@@ -160,10 +159,10 @@ def test_a_question_cuts_a_held_read_off_gets_the_lock_and_the_table_is_read_aga
     held = threading.Event()
     engine.tables = [TableReply(text=markdown(rows_of(0)), gate=held)]
     rig.start(idle=0.5)
-    assert wait_for(lambda: engine.table_log == ["start"] and rig.queue._holding, LONG)
-    assert rig.gate.locked() and rig.forgets == 1
-    assert rig.queue.yield_now() is True   # returns once the queue let go
-    assert rig.gate.acquire(blocking=False), "the lock was not free right after the queue gave way"
+    assert wait_for(lambda: engine.table_log == ["start"] and rig.queue._flights, LONG)
+    assert not rig.gate.locked() and rig.forgets == 1   # one slot shared with chat: the paper is no longer in it
+    assert rig.queue.yield_now() is True   # returns once the request has ended
+    assert not rig.queue._flights and rig.gate.acquire(blocking=False)
     rig.gate.release()
     assert wait_for(lambda: engine.table_log == ["start", "cut"], LONG)   # the engine saw the client go away
     assert rig.records("p") == {}
@@ -189,7 +188,7 @@ def test_stop_cuts_a_read_in_flight_off_and_ends_the_thread(rig, engine):
     rig.paper("p", 1)
     engine.tables = [TableReply(text=markdown(rows_of(0)), gate=threading.Event())]
     rig.start()
-    assert wait_for(lambda: rig.queue._holding, LONG)
+    assert wait_for(lambda: rig.queue._flights, LONG)
     t = rig.queue._thread
     rig.queue.stop()
     assert not t.is_alive() and not rig.gate.locked()
@@ -334,7 +333,7 @@ def test_a_question_cuts_a_streaming_read_off_in_the_middle_as_before(rig, engin
     reached, hold = threading.Event(), threading.Event()
     engine.tables = [TableReply(text=markdown(rows_of(0)), reached=reached, hold=hold)]
     rig.start(idle=0.5)
-    assert reached.wait(LONG) and rig.queue._holding   # the engine has sent the text and is still writing
+    assert reached.wait(LONG) and rig.queue._flights   # the engine has sent the text and is still writing
     assert rig.queue.yield_now() is True
     assert rig.gate.acquire(blocking=False), "the lock was not free right after the queue gave way"
     rig.gate.release()
@@ -349,7 +348,7 @@ def test_a_stream_that_ends_before_the_reading_is_complete_is_a_failure_to_try_a
     rig.paper("p", 1)
     seen = []
 
-    def stream_stub(body, stop):
+    def stream_stub(body, stop, progress):
         seen.append(body)
         raise tablequeue.ReadError("the engine's stream ended before the reading was complete")
     rig.start(post=stream_stub, retry_pause=60)
@@ -367,20 +366,6 @@ def test_a_reading_that_puts_values_under_the_wrong_names_is_kept_and_the_state_
     [r] = rig.records("p").values()
     assert (r["status"], r["reason"]) == ("kept", "shifted_columns") and "Item A" in table_text(rig, "p")
     assert rig.state("p")["kept_why"] == ["values sat under the wrong column names"]
-
-
-def test_a_reading_that_lost_header_words_is_kept_and_the_state_says_so(rig, engine, monkeypatch):
-    rig.paper("p", 1)
-    # the header check itself is tested on real geometry in test_tableread
-    monkeypatch.setattr(T, "CHECK_LOST_HEADER", True)
-    monkeypatch.setattr(T, "lost_header", lambda rows, words, spans: ["group"])
-    engine.tables = [TableReply(text=markdown(rows_of(0), head=["Item", "Set 1", "Set 2"]))]
-    rig.start()
-    assert wait_for(lambda: rig.marked("p"), LONG)
-    [r] = rig.records("p").values()
-    assert (r["status"], r["reason"]) == ("kept", "lost_header") and "Item A" in table_text(rig, "p")
-    s = counted(rig.state("p"))
-    assert s["kept"] == 1 and s["kept_why"] == ["words of the table's header were missing from the reading"]
 
 
 def test_a_reading_the_checks_reject_is_a_kept_record_not_a_failure(rig, engine):
@@ -507,7 +492,7 @@ def test_a_reading_that_comes_back_after_the_paper_was_deleted_is_dropped(rig, e
     held = threading.Event()
     engine.tables = [TableReply(text=markdown(rows_of(0)), gate=held), right(4)]
     rig.start()
-    assert wait_for(lambda: rig.queue._holding, LONG)
+    assert wait_for(lambda: rig.queue._flights, LONG)
     rig.lib.remove("gone")   # the delete went through while the engine was still working on this table
     rig.queue.discard("gone")
     held.set()   # ... and now the reading comes back
@@ -532,7 +517,7 @@ def test_a_half_read_paper_continues_where_it_stopped_after_a_restart(rig, engin
     held = threading.Event()
     engine.tables = [right(0), right(1), TableReply(text="", gate=held)]
     rig.start()
-    assert wait_for(lambda: len(rig.records("p")) == 2 and rig.queue._holding, LONG)
+    assert wait_for(lambda: len(rig.records("p")) == 2 and rig.queue._flights, LONG)
     rig.queue.stop()   # the app goes away mid-read
     assert len(rig.records("p")) == 2 and not rig.marked("p")
     assert wait_for(lambda: engine.table_log[-1:] == ["cut"], LONG)
@@ -559,7 +544,7 @@ def test_a_jobs_child_that_hangs_is_ended_by_its_limit_and_the_queue_goes_on(rig
     rig.paper("a", 1)
     rig.paper("b", 1, base=1)
     real = tablequeue.jobs_command
-    monkeypatch.setattr(tablequeue, "JOBS_LIMIT", 1)
+    monkeypatch.setattr(tablequeue, "JOBS_LIMIT", 20)   # the healthy paper's child starts a Python: seconds on a busy machine
     monkeypatch.setattr(tablequeue, "jobs_command", lambda pdf, blocks: HANG + ["x"] if "/a/" in str(pdf) else real(pdf, blocks))
     engine.tables = [right(1)]
     rig.start()
@@ -629,7 +614,7 @@ def test_a_reading_made_for_another_parse_is_read_again_and_the_paper_is_applied
     engine.table_log.clear()
     engine.tables = [TableReply(text=markdown(rows_of(0)), gate=held)]
     rig.start()
-    assert wait_for(lambda: rig.queue._holding, LONG)
+    assert wait_for(lambda: rig.queue._flights, LONG)
     assert not rig.marked("p") and rig.state("p")["done"] == 0      # pending again, and nothing stale is applied meanwhile
     held.set()
     assert wait_for(lambda: rig.marked("p"), LONG)
@@ -651,7 +636,7 @@ def test_a_paper_whose_readings_go_stale_tells_the_applied_hook_so_the_open_pape
     held = threading.Event()
     engine.tables = [TableReply(text=markdown(rows_of(0)), gate=held)]
     rig.start(applied=told.append)
-    assert wait_for(lambda: rig.queue._holding, LONG)
+    assert wait_for(lambda: rig.queue._flights, LONG)
     assert not rig.marked("p") and told == ["p", "p"]   # the paper's text went back to the parser's: the model's read of it is stale
     held.set()
     assert wait_for(lambda: rig.marked("p") and told == ["p", "p", "p"], LONG)
@@ -690,7 +675,7 @@ def test_opening_another_paper_mid_way_redirects_the_next_table_and_no_table_is_
     opened, held = [None], threading.Event()
     engine.tables = [TableReply(text=markdown(rows_of(0)), gate=held)] + [right(k) for k in (10, 11, 1, 5, 6)]
     rig.start(open_paper=lambda: opened[0])
-    assert wait_for(lambda: seen == ["10.5"] and rig.queue._holding, LONG)   # a's first table is in flight
+    assert wait_for(lambda: seen == ["10.5"] and rig.queue._flights, LONG)   # a's first table is in flight
     opened[0] = "c"
     held.set()
     assert wait_for(lambda: all(rig.marked(p) for p in "abc"), LONG)
@@ -738,7 +723,7 @@ def test_the_open_paper_that_finishes_is_applied_once_and_the_applied_hook_hears
 def test_a_failing_post_with_a_path_in_its_message_shows_a_fixed_phrase_and_logs_the_detail(rig, engine, capsys):
     rig.paper("p", 1)
 
-    def post(body, stop):
+    def post(body, stop, progress):
         raise OSError("[Errno 2] No such file or directory: '/Users/someone/data/secret.bin'")
     rig.start(post=post, retry_pause=60)
     assert wait_for(lambda: rig.state("p")["why"] == "the picture reader failed; trying again", LONG)
@@ -757,3 +742,262 @@ def test_a_cache_that_cannot_be_read_shows_a_fixed_phrase_and_logs_the_detail(ri
     s = rig.state("p")
     assert s["why"] == "the table cache could not be read" and "/Users" not in json.dumps(s)
     assert "/Users/someone/data/tables.db" in capsys.readouterr().err
+
+
+# ---- several slots: tables side by side (see the module's docstring) ------------------------------
+def by_picture(monkeypatch, rig, engine, **replies):
+    """Answer each table request with the reading of the table in its picture, whatever order they arrive in.
+    `replies`: {"t<k>": TableReply} for a first try of table k that is answered differently."""
+    import base64
+    pictures = {}
+    real = T.read_one
+
+    def spy(job, png, post):
+        k = int(next(w for w in job["words"] if w.endswith(".5")).split(".")[0]) // 10 - 1
+        pictures[png] = k
+        return real(job, png, post)
+    monkeypatch.setattr(T, "read_one", spy)
+    first = {int(name[1:]): r for name, r in replies.items()}
+
+    def answer(body):
+        url = body["messages"][0]["content"][0]["image_url"]["url"]
+        k = pictures[base64.b64decode(url.split(",", 1)[1])]
+        return first.pop(k, None) or right(k)
+    engine.table_default = answer
+
+
+def held(k):
+    """A reading under way: its picture is taken in (pieces have come) and it does not end until `hold` is set."""
+    return TableReply(text=markdown(rows_of(k)), hold=threading.Event())
+
+
+def several(rig, **kw):
+    return rig.make(slots=lambda: 4, pressure=lambda: 2, **kw)   # warning is this Mac's usual state: still four
+
+
+def flying(rig):
+    return len(rig.queue._flights)
+
+
+def test_four_tables_are_read_at_once_each_on_its_own_slot_and_the_paper_is_applied_once(rig, engine, monkeypatch):
+    rig.paper("p", 6)
+    replies = {f"t{k}": held(k) for k in range(4)}
+    by_picture(monkeypatch, rig, engine, **replies)
+    applied = []
+    several(rig, applied=applied.append).start()
+    assert wait_for(lambda: engine.table_log.count("start") == 4, LONG), engine.table_log
+    time.sleep(0.6)   # a few turns of the worker: no fifth one
+    assert flying(rig) == 4 and engine.table_log.count("start") == 4
+    assert sorted(engine.table_slots) == [1, 2, 3, 4] and rig.forgets == 0
+    assert not rig.gate.locked()   # no table takes the question lock
+    s = rig.state("p")
+    assert s["state"] == "reading" and (s["done"], s["total"]) == (0, 6)
+    for r in replies.values():
+        r.hold.set()
+    assert wait_for(lambda: rig.marked("p"), LONG)
+    assert len(rig.records("p")) == 6 and engine.table_log.count("start") == 6 and applied == ["p"]
+    assert {r["status"] for r in rig.records("p").values()} == {"same"}
+    assert wait_for(lambda: flying(rig) == 0, LONG)
+    erased = [r["path"] for r in engine.requests if "action=erase" in r["path"]]
+    assert len(erased) == 6 and set(erased) <= {f"/slots/{i}?action=erase" for i in (1, 2, 3, 4)}   # never the chat's slot 0
+
+
+def test_a_question_cuts_all_but_the_one_furthest_along_and_every_table_ends_with_one_record(rig, engine, monkeypatch):
+    rig.paper("p", 4)
+    ahead = TableReply(text=markdown(rows_of(2)), hold=threading.Event())   # has written its whole answer, not finished
+    behind = {f"t{k}": TableReply(text="|", hold=threading.Event()) for k in (0, 1, 3)}   # one piece in, no more
+    by_picture(monkeypatch, rig, engine, t2=ahead, **behind)
+    several(rig, idle=1.0).start()
+    assert wait_for(lambda: engine.table_log.count("start") == 4 and any(f.got for f in list(rig.queue._flights.values())), LONG)
+    with rig.gate:   # the question
+        assert rig.queue.yield_now() is True
+        assert flying(rig) == 1 and [f.got > 0 for f in rig.queue._flights.values()] == [True]
+        assert rig.queue.yield_now() is True and flying(rig) == 1   # asked again each turn of the wait: the same one stays
+        assert wait_for(lambda: engine.table_log.count("cut") == 3, LONG)
+        time.sleep(1.5)   # longer than the quiet time, but the answer is still being written
+        assert engine.table_log.count("start") == 4 and rig.records("p") == {}
+        ahead.hold.set()   # the one left finishes beside the answer
+        assert wait_for(lambda: len(rig.records("p")) == 1, LONG)
+        time.sleep(0.6)
+        assert engine.table_log.count("start") == 4   # and no other takes its place
+    assert rig.queue._failures == {} and rig.queue._pause_until == 0.0
+    assert wait_for(lambda: rig.marked("p"), LONG)
+    assert len(rig.records("p")) == 4 and engine.table_log.count("start") == 7 and engine.table_log.count("done") == 4
+
+
+def test_a_switch_cuts_every_table_and_a_delete_only_its_papers(rig, engine, monkeypatch):
+    rig.paper("a", 2, base=0, added="2026-01-01T00:00:00+00:00")
+    rig.paper("b", 2, base=2, added="2026-02-01T00:00:00+00:00")
+    by_picture(monkeypatch, rig, engine, **{f"t{k}": held(k) for k in range(4)})
+    several(rig, idle=3600).start()
+    rig.queue._last_activity = float("-inf")
+    assert wait_for(lambda: flying(rig) == 4, LONG)
+    assert rig.queue.yield_all("a") is True
+    assert sorted(pid for pid, _ in rig.queue._flights) == ["b", "b"]
+    assert rig.queue.yield_all() is True and flying(rig) == 0
+    assert wait_for(lambda: engine.table_log.count("cut") == 4, LONG) and rig.records("a") == rig.records("b") == {}
+
+
+def test_when_memory_is_short_tables_are_read_one_at_a_time(rig, engine, monkeypatch):
+    rig.paper("p", 3)
+    first = held(0)
+    by_picture(monkeypatch, rig, engine, t0=first)
+    rig.make(slots=lambda: 4, pressure=lambda: 4).start()
+    assert wait_for(lambda: engine.table_log == ["start"], LONG)
+    time.sleep(0.6)
+    assert engine.table_log == ["start"]
+    first.hold.set()
+    assert wait_for(lambda: rig.marked("p"), LONG)
+    assert engine.table_log == ["start", "done"] * 3
+
+
+def test_only_as_many_tables_as_fit_the_free_part_of_the_window_are_read_at_once(rig, engine, monkeypatch):
+    rig.paper("p", 4)
+    replies = {f"t{k}": held(k) for k in range(4)}
+    by_picture(monkeypatch, rig, engine, **replies)
+    monkeypatch.setattr(tablequeue, "table_tokens", lambda job: 1000)
+    several(rig, room=lambda: 2500).start()
+    assert wait_for(lambda: engine.table_log.count("start") == 2, LONG)
+    time.sleep(0.6)
+    assert engine.table_log.count("start") == 2
+    for r in replies.values():
+        r.hold.set()
+    assert wait_for(lambda: rig.marked("p"), LONG)
+
+
+def test_a_tables_share_of_the_window_counts_its_picture_its_prompt_and_its_answer_cap():
+    small = tablequeue.table_tokens({"box": [0, 0, 72, 72], "words": ["1"]})   # 300 x 300 px: 11 x 11 tiles of 28
+    assert small == 121 + 8 + tablequeue.PROMPT_TOKENS + T.request_body(b"", ["1"])["max_tokens"]
+    # the largest picture and the longest answer: two such tables still fit beside a full 40960 chat in 65536
+    largest = tablequeue.table_tokens({"box": [0, 0, 600, 800], "words": []})
+    assert 9000 < largest and 2 * largest <= 65536 - 40960
+
+
+def test_a_question_does_not_wait_for_a_cut_tables_slot_to_be_emptied_nor_keep_a_finished_one(rig, engine, monkeypatch):
+    rig.paper("p", 4)
+    emptying = threading.Event()   # the engine answers an erase only when it has let go of the picture
+    monkeypatch.setattr(tablequeue, "erase_slot", lambda url, slot: emptying.wait(LONG))
+    by_picture(monkeypatch, rig, engine, t1=held(1), t2=held(2), t3=held(3))   # table 0 finishes at once
+    several(rig, idle=3600).start()
+    assert wait_for(lambda: len(rig.records("p")) == 1 and flying(rig) == 4, LONG)   # the finished one still holds its slot
+    began = time.monotonic()
+    assert rig.queue.yield_now() is True
+    assert time.monotonic() - began < LONG / 2      # the erase would take LONG
+    left = [f.done for f in rig.queue._flights.values()]
+    assert sorted(left) == [False, True]   # one still reading goes on, beside the finished one
+    emptying.set()
+
+
+def test_no_table_starts_while_a_question_waits_for_the_cut_ones_to_end(rig, engine):
+    rig.paper("p", 6)
+    posts = []
+
+    def slow_to_end(body, stop, progress):
+        posts.append(body["id_slot"])
+        progress()   # its picture is taken in, so the next is sent
+        while not stop():
+            time.sleep(0.01)
+        time.sleep(1.0)   # longer than the quiet time
+        raise tablequeue.Aborted()
+    several(rig, idle=0.1, post=slow_to_end).start()
+    assert wait_for(lambda: len(posts) == 4, LONG)
+    with rig.gate:
+        assert rig.queue.yield_now() is True
+        assert len(posts) == 4 and flying(rig) == 1
+    rig.queue.stop()
+
+
+def test_the_last_table_beside_an_answer_changes_the_papers_text_only_after_the_answer(rig, engine, monkeypatch):
+    rig.paper("p", 1)
+    last = held(0)
+    by_picture(monkeypatch, rig, engine, t0=last)
+    several(rig).start()
+    assert wait_for(lambda: flying(rig) == 1, LONG)
+    before = table_text(rig, "p")
+    with rig.gate:   # a question: the one table goes on beside it, and is the paper's last
+        rig.queue.yield_now()
+        last.hold.set()
+        assert wait_for(lambda: len(rig.records("p")) == 1 and flying(rig) == 0, LONG)
+        time.sleep(1.5)
+        assert not rig.marked("p") and table_text(rig, "p") == before
+    assert wait_for(lambda: rig.marked("p"), LONG)
+
+
+def test_no_picture_is_made_while_an_answer_is_written(rig, engine, monkeypatch):
+    rig.paper("p", 2)
+    made, real = [], tablequeue.render_command
+    monkeypatch.setattr(tablequeue, "render_command", lambda *a: (made.append(1), real(*a))[1])
+    with rig.gate:
+        several(rig).start()
+        assert wait_for(lambda: rig.state("p")["why"] == "an answer is being written", LONG)
+        time.sleep(1.5)
+        assert made == []
+    assert wait_for(lambda: rig.marked("p"), LONG)
+
+
+def test_a_table_that_ends_every_request_on_the_server_does_not_give_up_its_neighbours(rig, engine, monkeypatch):
+    rig.paper("p", 4)
+    real = T.read_one
+    monkeypatch.setattr(T, "read_one", lambda job, png, post: real(job, png, lambda b: post({**b, "k": job["block"]})))
+    bad = "b3"
+    live, lock, down = set(), threading.Lock(), threading.Event()
+
+    def post(body, stop, progress):
+        k = body["k"]
+        with lock:
+            live.add(k)
+        try:
+            # the bad one ends the server's requests after 3 s: long enough for the others' pictures to be made
+            end = time.monotonic() + (3 if k == bad else 4)
+            while time.monotonic() < end and not down.is_set():
+                time.sleep(0.05)
+            if k == bad or down.is_set():
+                down.set()
+                time.sleep(0.3)
+                raise OSError("server error for every slot")
+            return {"choices": [{"finish_reason": "stop", "message": {"content": markdown(rows_of((int(k[1:]) - 3) // 4))}}]}
+        finally:
+            with lock:
+                live.discard(k)
+                if not live:
+                    down.clear()
+    monkeypatch.setattr(tablequeue, "erase_slot", lambda url, slot: None)
+    several(rig, post=post).start()
+    assert wait_for(lambda: rig.marked("p"), LONG)
+    reasons = {b: r["reason"] for b, r in rig.records("p").items()}
+    assert reasons.pop(bad) == "reader_failed" and "reader_failed" not in reasons.values()
+
+
+def test_a_reading_that_ends_after_a_new_parse_moved_the_blocks_goes_to_the_moved_block(rig, engine, monkeypatch):
+    data, tables = rig.paper("p", 2)
+    second = held(1)
+    by_picture(monkeypatch, rig, engine, t1=second)
+    several(rig, idle=0.0).start()
+    assert wait_for(lambda: len(rig.records("p")) == 1 and flying(rig) == 1, LONG)
+    new = json.loads(json.dumps(data))   # four more blocks in front: every id moves up
+    names = {b["id"]: f"b{int(b['id'][1:]) + 4}" for b in new["blocks"]}
+    for b in new["blocks"]:
+        b["id"], b["caption"] = names[b["id"]], names.get(b.get("caption"))
+    new["blocks"][:0] = [{**data["blocks"][0], "id": f"b{i + 1}", "type": "paragraph", "text": f"new words {i}",
+                          "bbox": [0, i, 5, i + 1], "caption": None} for i in range(4)]
+    out = rig.lib.root / library.REPARSE / "p"
+    out.mkdir(parents=True)
+    (out / "blocks.json").write_text(json.dumps(new))
+    rig.lib._swap_parse("p", out, new)
+    second.hold.set()
+    assert wait_for(lambda: rig.marked("p"), LONG)
+    records = rig.records("p")
+    assert {b: r["jobhash"] for b, r in records.items()} == {names[t]: rig.hash("p", names[t]) for t in tables}
+    assert engine.table_log.count("start") == 2
+
+
+def test_the_next_picture_is_sent_only_once_the_one_before_is_taken_in(rig, engine, monkeypatch):
+    rig.paper("p", 3)
+    first = TableReply(text=markdown(rows_of(0)), gate=threading.Event())   # held before its first piece: encoding
+    by_picture(monkeypatch, rig, engine, t0=first, t1=held(1), t2=held(2))
+    several(rig).start()
+    assert wait_for(lambda: flying(rig) == 1, LONG)
+    time.sleep(2)
+    assert engine.table_log == ["start"]
+    first.gate.set()
+    assert wait_for(lambda: flying(rig) == 2 and engine.table_log.count("start") == 3, LONG)

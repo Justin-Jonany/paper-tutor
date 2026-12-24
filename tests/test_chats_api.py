@@ -5,7 +5,6 @@ import json
 import re
 import sqlite3
 import threading
-import time
 
 import pytest
 
@@ -388,7 +387,7 @@ def test_tool_calls_usage_and_warnings_are_kept_with_the_answer(srv, engine):
     meta = ok(srv, "GET", f"/api/chats/{chat['id']}")["messages"][-1]["meta"]
     assert meta["tool_calls"][0]["name"] == "search" and meta["tool_calls"][0]["args"] == {"query": "plots per site"}
     assert meta["tool_calls"][0]["result"] and meta["usage"]["tool_calls"] == 1
-    assert {"kind": "unverified_numbers", "items": of(events, "done")[0]["unverified"]} in meta["warnings"]
+    assert meta["citations"] == of(events, "done")[0]["citations"] and meta["citations"]["uncited"][0]["numbers"] == ["99999"]
     final = ok(srv, "GET", f"/api/chats/{chat['id']}")["messages"][-1]["content"]
     assert final == "It is 99999 plots."   # the text before the tool call is not part of the answer
 
@@ -397,11 +396,11 @@ def test_tool_calls_usage_and_warnings_are_kept_with_the_answer(srv, engine):
 def test_quotes_and_regions_reach_the_model_as_delimited_passages(srv, engine):
     chat = new_chat(srv)
     image = ok(srv, "POST", f"/api/chats/{chat['id']}/images", raw=PNG, headers={"Content-Type": "image/png"}, status=201)["image"]
-    quote = {"type": "quote", "text": "relative error of 2.7% on the benchmark", "block_id": "b2", "page": 1}
+    quote = {"type": "quote", "text": "a sampling design that estimates", "block_id": "b2", "page": 1}
     region = {"type": "region", "page": 1, "box": [0, 90, 612, 140], "image": image, "text": "FORGED BY THE CLIENT"}
     events = ask_saved(srv, chat, "Explain these.", parent=None, attachments=[quote, region])
     prompt = engine.chat_requests()[-1]["body"]["messages"][-1]["content"]
-    assert '<quote n="1">\n(page 1, block b2)\nrelative error of 2.7% on the benchmark\n</quote>' in prompt
+    assert '<quote n="1">\n(page 1, block b2)\na sampling design that estimates\n</quote>' in prompt
     assert '<region n="2">' in prompt and "rectangular region of page 1" in prompt and "no picture" in prompt
     assert "[b2] We present Quadrat" in prompt and "FORGED" not in prompt   # the text under the box comes from the paper
     assert prompt.endswith("\n\nExplain these.") and prompt.index("</region>") < prompt.index("Explain these.")
@@ -543,11 +542,11 @@ def test_search_over_titles_and_messages(srv, engine):
 def test_highlights_crud(srv):
     base = f"/api/papers/{PAPER_ID}/highlights"
     assert ok(srv, "GET", base) == {"highlights": []}
-    h = ok(srv, "POST", base, {"page": 2, "rects": [[10, 20, 100, 40], [10, 42.5, 80, 60]], "text": "selected words",
-                               "block_id": "b4"}, status=201)
-    assert re.fullmatch(r"[0-9a-f]{16}", h["id"]) and h["colour"] == "yellow" and h["note"] == "" and h["block_id"] == "b4"
-    assert h["rects"] == [[10.0, 20.0, 100.0, 40.0], [10.0, 42.5, 80.0, 60.0]] and h["paper_id"] == PAPER_ID and h["page"] == 2
-    h2 = ok(srv, "POST", base, {"page": 1, "rects": [[0, 0, 5, 5]], "text": "earlier page", "colour": "#aabbcc", "note": "mine"}, status=201)
+    h = ok(srv, "POST", base, {"page": 2, "rects": [[80, 101, 200, 110], [80, 112.5, 180, 120]],
+                               "text": "Table 1 summarizes accuracy", "block_id": "b20"}, status=201)
+    assert re.fullmatch(r"[0-9a-f]{16}", h["id"]) and h["colour"] == "yellow" and h["note"] == "" and h["block_id"] == "b20"
+    assert h["rects"] == [[80.0, 101.0, 200.0, 110.0], [80.0, 112.5, 180.0, 120.0]] and h["paper_id"] == PAPER_ID and h["page"] == 2
+    h2 = ok(srv, "POST", base, {"page": 1, "rects": [[0, 0, 5, 5]], "text": "an earlier mark", "colour": "#aabbcc", "note": "mine"}, status=201)
     assert [x["id"] for x in ok(srv, "GET", base)["highlights"]] == [h2["id"], h["id"]]   # by page
     assert ok(srv, "GET", f"{base}/{h['id']}") == h
     upd = ok(srv, "PATCH", f"{base}/{h['id']}", {"colour": "green", "note": "why this matters"})
@@ -947,3 +946,82 @@ def test_a_failed_final_write_after_the_page_closed_still_ends_the_answer(srv, e
     engine.script(say("Next."))
     ask_saved(srv, chat, "again")   # not refused with 409
     assert path_texts(srv, chat)[-1] == "Next."
+
+
+def test_a_stopped_answer_is_stored_with_its_citations(srv, engine, monkeypatch):
+    monkeypatch.setattr(chats, "FLUSH_SECONDS", 0.0)
+    chat = new_chat(srv)
+    engine.script(Turn(text="Quadrat reaches a relative error of 2.7% with 3 field days. " + "and so on " * 60, delay=0.03))
+    c, r = srv.request("POST", "/api/chat", {"chat_id": chat["id"], "parent_id": None, "message": "long please"})
+    assert wait_for(lambda: "so on" in ok(srv, "GET", f"/api/chats/{chat['id']}")["messages"][-1]["content"], timeout=10)
+    r.close()
+    c.close()
+    assert wait_for(lambda: ok(srv, "GET", f"/api/chats/{chat['id']}")["messages"][-1]["status"] == "partial", timeout=10)
+    got = ok(srv, "GET", f"/api/chats/{chat['id']}")["messages"][-1]["meta"]["citations"]
+    assert got["items"][0]["page"] and got["blocks"]
+
+
+def test_a_paper_read_again_marks_old_answers_and_exports_their_stored_pages(srv, engine, app):
+    chat = new_chat(srv)
+    engine.script(say("Quadrat reaches a relative error of 2.7% with 3 field days."))
+    ask_saved(srv, chat, "Error?", parent=None)
+    before = ok(srv, "GET", f"/api/chats/{chat['id']}")["messages"][-1]["meta"]["citations"]
+    assert "stale" not in before
+    path = app.lib().blocks_path(PAPER_ID)
+    doc = json.loads(path.read_text())
+    for b in doc["blocks"]:
+        b["page"] += 7   # the same ids now name other places
+    path.write_text(json.dumps(doc))
+    got = ok(srv, "GET", f"/api/chats/{chat['id']}")["messages"][-1]["meta"]["citations"]
+    assert got["stale"] is True and got["items"] == before["items"]
+    text = req(srv, "GET", f"/api/chats/{chat['id']}/export.md")[1]
+    assert f"(p. {before['items'][0]['page']})" in text
+
+
+def test_a_block_id_from_a_page_left_open_across_a_new_parse_is_checked_against_the_text(app):
+    blocks = app.paper_blocks(PAPER_ID)
+    at = next(b for b in blocks if b["type"] == "paragraph" and len(b["text"].split()) > 5)
+    wrong = next(b["id"] for b in blocks if b["id"] != at["id"])
+    quote = {"type": "quote", "text": " ".join(at["text"].split()[:5]), "block_id": wrong, "page": at["page"]}
+    assert app.checked_quotes(PAPER_ID, [quote])[0]["block_id"] == at["id"]
+    assert app.checked_quotes(PAPER_ID, [{**quote, "text": "words no block has"}])[0]["block_id"] is None
+
+
+def test_after_a_new_parse_a_citation_points_at_the_block_that_holds_its_text(srv, engine, app):
+    chat = new_chat(srv)
+    engine.script(say("Quadrat reaches a relative error of 2.7% with 3 field days."))
+    ask_saved(srv, chat, "Error?", parent=None)
+    (before,) = ok(srv, "GET", f"/api/chats/{chat['id']}")["messages"][-1]["meta"]["citations"]["items"]
+    path = app.lib().blocks_path(PAPER_ID)
+    doc = json.loads(path.read_text())
+    for b in doc["blocks"]:
+        if b["id"] == before["id"]:
+            b["id"] = "b901"   # the same block under a new number
+    path.write_text(json.dumps(doc))
+    app.chat_store().remap_blocks(PAPER_ID, lambda page, text, old, rects: library.place_block(page, text,
+                                  doc["blocks"], rects), app.blocks_sha(PAPER_ID))
+    got = ok(srv, "GET", f"/api/chats/{chat['id']}")["messages"][-1]["meta"]["citations"]
+    assert got["items"][0]["id"] == "b901" and "stale" not in got
+
+
+@pytest.mark.parametrize("change, stale, moved", [("parser version", False, False), ("block renumbered", False, True),
+                                                  ("block rewritten", True, False)])
+def test_only_a_changed_text_counts_as_the_paper_read_again(srv, engine, app, change, stale, moved):
+    chat = new_chat(srv)
+    engine.script(say("Quadrat reaches a relative error of 2.7% with 3 field days."))
+    ask_saved(srv, chat, "Error?", parent=None)
+    (before,) = ok(srv, "GET", f"/api/chats/{chat['id']}")["messages"][-1]["meta"]["citations"]["items"]
+    path = app.lib().blocks_path(PAPER_ID)
+    doc = json.loads(path.read_text())
+    block = next(b for b in doc["blocks"] if b["id"] == before["id"])
+    if change == "parser version":
+        doc["parser"] = "pdfparse/next"
+    elif change == "block renumbered":
+        block["id"] = "b901"
+    else:
+        block["text"] = "Read differently."
+    path.write_text(json.dumps(doc, indent=1))
+    app.paper_reparsed(PAPER_ID)   # what the library calls once a new parse is in
+    got = ok(srv, "GET", f"/api/chats/{chat['id']}")["messages"][-1]["meta"]["citations"]
+    assert got.get("stale", False) is stale
+    assert got["items"][0]["id"] == ("b901" if moved else before["id"])

@@ -2,7 +2,7 @@
 
     uv run python evals/parse_quality.py [--papers papers] [--parser fast] [--out numbers.json] [--ids a b]
 
-For every <papers>/<id>.pdf that has a <papers>/<id>.json (made by ingest.py from the arXiv HTML),
+For every <papers>/<id>.pdf that has a <papers>/<id>.json (made by evals/ingest.py from the arXiv HTML),
 the PDF is parsed into a temporary folder and compared with the reference. The report is ids and
 numbers only: no titles and no text from the papers, so it can be shared and kept in the repo.
 

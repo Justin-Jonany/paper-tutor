@@ -51,7 +51,7 @@ def test_nothing_dropped_when_it_fits(app):
 
 def test_drops_are_visible_to_the_page_and_to_the_model(app, engine):
     total = full_fixed_tokens(app)
-    set_cfg(app, engine, fixed_limit=int(total * 0.8), ctx=12000, max_gen=100)
+    set_cfg(app, engine, context="whole", fixed_limit=int(total * 0.8), ctx=12000, max_gen=100)
     events = run_turn(app, ask("What is Quadrat?"))
     context = ev(events, "context")[0]
     assert context["dropped"], "the panel needs a list of what was dropped"
@@ -107,15 +107,13 @@ def test_missing_notes_are_reported_not_fatal(app, engine):
     set_cfg(app, engine, ctx=12000, max_gen=100)
     events = run_turn(app, ask("hi"))
     items = {i["name"]: i["status"] for i in ev(events, "context")[0]["items"]}
-    assert items["profile.md"] == "missing"            # listed in the test notes but not in the fixtures
-    assert items["main/map.md"] == "loaded" and items["main/absent.md"] == "missing"
-    assert items["main/qa.md"] == "search-only"
+    assert items["profile.md"] == "missing"            # in the tests' ALWAYS but not in the fixtures
     assert "profile.md" in sent_messages(engine)[0]["content"].split("=== LOADING NOTICE ===")[1]
     assert ev(events, "done")
 
 
 def test_impossible_fixed_limit_is_a_clear_error(app, engine):
-    set_cfg(app, engine, fixed_limit=20, ctx=12000, max_gen=100)
+    set_cfg(app, engine, context="whole", fixed_limit=20, ctx=12000, max_gen=100)
     events = run_turn(app, ask("hi"))
     assert ev(events, "error") and "fixed prompt is" in ev(events, "error")[0]["message"]
     assert engine.chat_requests() == []   # nothing was sent to the model
@@ -259,9 +257,9 @@ def test_four_small_parallel_results_fit(app, engine):
     assert engine.overflows == 0 and ev(events, "done")[0]["tool_calls"] == 4
 
 
-def test_app_runs_with_no_notes_as_shipped(engine, data_dir, tmp_path, monkeypatch):
-    # Every other test gives the paper a notes entry, so this is the only one that would catch
-    # a change that breaks a paper without one.
+def test_app_runs_with_the_shipped_instructions(engine, data_dir, tmp_path, monkeypatch):
+    # Every other test reads tests/fixtures/context, so this is the only one that would catch a shipped
+    # context/system.md that does not work.
     import tutor
     from collections import Counter
     from conftest import ROOT
@@ -273,10 +271,7 @@ def test_app_runs_with_no_notes_as_shipped(engine, data_dir, tmp_path, monkeypat
     monkeypatch.setattr(tutor, "_tok_cache", {})
     monkeypatch.setattr(tutor, "_lib", None)
     monkeypatch.setattr(tutor, "_index", {"sig": None, "docs": [], "df": Counter(), "avg": 1})
-    assert tutor.ALWAYS == ["system.md"] and tutor.NOTES == {}
-
-    entry = next(p for p in tutor.papers_info() if p["id"] == PAPER_ID)
-    assert entry["files"] == [{"name": "system.md", "status": "ok"}]
+    assert tutor.ALWAYS == ["system.md"]
 
     engine.script(say("Quadrat is a sampling frame."))
     events = run_turn(tutor, ask("What is Quadrat?"))

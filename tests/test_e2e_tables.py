@@ -1,7 +1,6 @@
 """Table reading in the real page: the library card follows the queue (reading i of n, then done), says why it waits,
 and the context panel has a line on the open paper's tables. Papers are synthetic (tests/tablepaper.py); the
 engine is the fake one (or the stand-in llama-server for the model-dependent text)."""
-import json
 import threading
 
 import pytest

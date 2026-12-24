@@ -2,9 +2,12 @@
 # Start the tutor app and open the browser. The app launches and owns the llama-server (engine.py): it starts the model
 # named here and the page's model menu can switch to another one.
 #   ./start.sh            9B (default)
-#   ./start.sh 27b        27B, with its draft model (multi-token-prediction speculative decoding); --no-mtp turns that off
-#   options: --no-mtp  --mtp (accepted for the 27B, where it is the default; an error for the 9B)  --no-open
+#   ./start.sh 27b        27B, with its draft model (multi-token-prediction speculative decoding)
+#   options: --no-draft (run the 27B without its draft model)  --no-open
+#            --no-meaning-search (search by words only; no second llama-server for the embedding model)
 #            --context-dir DIR  --fixed-limit N (token limit of the fixed prompt; the app's own default if omitted)
+#            --context whole|lean|auto (what is always in the prompt: the whole paper, a short overview
+#              with tools for the rest, or auto (default): whole, and lean only for a paper that does not fit)
 #            --engine-cache-mib N (MiB of llama-server's own prompt cache; default: 0 = off; the word `default` = llama-server's own default)
 # Env: LLAMA_PORT (8091)  TUTOR_PORT (8765)  CTX (40960)  FIXED_LIMIT (same as --fixed-limit)  ENGINE_CACHE_MIB (same as --engine-cache-mib)
 #      READY_TIMEOUT (300; seconds to wait for the model to load before giving up)
@@ -16,18 +19,20 @@ set -u
 cd "$(dirname "$0")"
 ROOT=$PWD
 
-MODEL=9b; MTP=""; OPEN=1; CONTEXT_DIR="$ROOT/context"; FIXED_LIMIT=${FIXED_LIMIT:-}
+MODEL=9b; DRAFT=1; OPEN=1; MEANING=on; CONTEXT_DIR="$ROOT/context"; FIXED_LIMIT=${FIXED_LIMIT:-}
 CACHE_MIB=${ENGINE_CACHE_MIB:-}
+CONTEXT=""
 while [ $# -gt 0 ]; do
   case "$1" in
     9b|27b) MODEL=$1 ;;
-    --mtp) MTP=1 ;;
-    --no-mtp) MTP=0 ;;
+    --no-draft) DRAFT=0 ;;
     --fixed-limit) shift; FIXED_LIMIT=${1:?--fixed-limit needs a number} ;;
     --engine-cache-mib) shift; CACHE_MIB=${1:?--engine-cache-mib needs a number} ;;
+    --context) shift; CONTEXT=${1:?--context needs whole, lean or auto} ;;
     --no-open) OPEN=0 ;;
     --context-dir) shift; CONTEXT_DIR=${1:?--context-dir needs a path} ;;
-    -h|--help) sed -n '2,13p' "$0"; exit 0 ;;
+    --no-meaning-search) MEANING=off ;;
+    -h|--help) sed -n '2,16p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1 (try ./start.sh --help)" >&2; exit 2 ;;
   esac
   shift
@@ -38,17 +43,15 @@ MODELS_DIR=${MODELS_DIR:-$ROOT/models}; DATA_DIR=${DATA_DIR:-$ROOT/data}; READY_
 [ -d "$CONTEXT_DIR" ] || { echo "--context-dir: no such folder: $CONTEXT_DIR" >&2; exit 1; }
 
 case $FIXED_LIMIT in *[!0-9]*) echo "--fixed-limit needs a whole number of tokens, not '$FIXED_LIMIT'" >&2; exit 2 ;; esac
+case $CONTEXT in ""|whole|lean|auto) ;; *) echo "--context needs whole, lean or auto, not '$CONTEXT'" >&2; exit 2 ;; esac
 case $CACHE_MIB in default) ;; *[!0-9]*) echo "--engine-cache-mib needs a whole number of MiB or 'default', not '$CACHE_MIB'" >&2; exit 2 ;; esac
-if [ "$MODEL" = 9b ]; then
-  [ "$MTP" = 1 ] && { echo "--mtp needs the 27B (there is no MTP file for the 9B)" >&2; exit 2; }
-  MTP=0
-else
-  MTP=${MTP:-1}   # the 27B runs with its draft model unless --no-mtp says otherwise
-fi
 TUTOR_ARGS=(--model "$MODEL" --llama-port "$LLAMA_PORT" --models-dir "$MODELS_DIR" --log-dir "$ROOT/logs")
-[ "$MTP" = 0 ] && [ "$MODEL" != 9b ] && TUTOR_ARGS+=(--no-draft)
+[ "$DRAFT" = 0 ] && [ "$MODEL" != 9b ] && TUTOR_ARGS+=(--no-draft)
+[ "$MODEL" = 9b ] && DRAFT=0   # the 9B has none, so none is expected of it
 [ -n "$FIXED_LIMIT" ] && TUTOR_ARGS+=(--fixed-limit "$FIXED_LIMIT")
+[ -n "$CONTEXT" ] && TUTOR_ARGS+=(--context "$CONTEXT")
 [ -n "$CACHE_MIB" ] && TUTOR_ARGS+=(--engine-cache-mib "$CACHE_MIB")
+[ "$MEANING" = off ] && TUTOR_ARGS+=(--meaning-search off)
 
 # The app launches it, so it must be findable from here.
 command -v llama-server >/dev/null || { echo "llama-server not found on PATH (brew install llama.cpp)" >&2; exit 1; }
@@ -78,7 +81,7 @@ cleanup() {
 trap 'cleanup; exit 130' INT TERM
 trap cleanup EXIT
 
-echo "starting the app with the $MODEL model (draft model asked for: $([ "$MTP" = 1 ] && echo yes || echo no)); it loads in the background (log logs/llama-$MODEL.log), and I wait for it"
+echo "starting the app with the $MODEL model (draft model asked for: $([ "$DRAFT" = 1 ] && echo yes || echo no)); it loads in the background (log logs/llama-$MODEL.log), and I wait for it"
 uv run --locked --no-dev python "$ROOT/tutor.py" --port "$TUTOR_PORT" --ctx "$CTX" \
   --context-dir "$CONTEXT_DIR" --data-dir "$DATA_DIR" "${TUTOR_ARGS[@]}" --quiet >"$ROOT/logs/tutor.log" 2>&1 &
 PID=$!
@@ -110,8 +113,10 @@ m = by_id[d["loaded"]]; f = m["features"]
 draft = "on" if f["draft"]["on"] else "off"
 pictures = "on" if f["vision"]["on"] else "off"
 print("loaded: " + m["label"] + "; draft model: " + draft + "; pictures: " + pictures)
+s = d.get("search") or {}
+print("search by meaning: " + s.get("meaning", "off") + (" (" + s["why"] + ")" if s.get("why") else ""))
 if asked_draft and not f["draft"]["on"]:
-    print("WARNING: the draft model was asked for but is NOT used, so answers will be slower. " + (f["draft"]["note"] or "The app gave no reason."))' "$MODEL" "$MTP"; }
+    print("WARNING: the draft model was asked for but is NOT used, so answers will be slower. " + (f["draft"]["note"] or "The app gave no reason."))' "$MODEL" "$DRAFT"; }
 
 T0=$SECONDS; body=""
 while :; do

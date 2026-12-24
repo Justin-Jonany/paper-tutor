@@ -10,7 +10,7 @@ import time
 import pytest
 
 import tableread as T
-from conftest import PAPER_ID, ask, free_port, run_turn
+from conftest import PAPER_ID, ask, run_turn
 from standin import wait_for
 from tablepaper import make_table_paper, markdown, rows_of
 from test_chats_api import ask_saved, new_chat, of, ok, req, srv  # noqa: F401  (fixture)
@@ -90,8 +90,9 @@ def test_the_state_says_why_it_waits_for_each_reason(tapi):
     tapi.app.TABLEQ.idle = 0.0
     assert wait_for(lambda: tables_of(tapi)["state"] == "done", LONG)
     # a second paper whose tables need reading, with the 27B loading and then loaded
+    tapi.app.TABLEQ.idle = 0.3   # with none at all, a table can go to the engine while it is being switched
+    reading(tapi, rows_of(3), hold=True)   # before the paper exists: the queue takes it up at once
     make_table_paper(tapi.dir / "library", "tp-2", 1, tapi.dir / "work", base=3, added="2999-01-01T00:00:00+00:00")
-    reading(tapi, rows_of(3), hold=True)
     assert wait_for(lambda: tlog(tapi) == ["start", "done", "start"], LONG)
     assert req(tapi, "POST", "/api/models/select", {"id": "27b"})[0] == 202   # accepted although a table was being read
     assert wait_for(lambda: tables_of(tapi, "tp-2")["why"] == "waiting while a model is loading", LONG), tables_of(tapi, "tp-2")
@@ -129,7 +130,7 @@ def test_the_reading_model_is_named_by_its_registry_label(tapi):
 
 # ---- e. chat always wins -------------------------------------------------------------------------
 @pytest.mark.parametrize("form", ["saved", "stateless"])
-def test_a_question_during_a_held_table_read_starts_at_once_and_the_table_is_read_again_and_stored_once(tapi, form):
+def test_a_question_during_a_held_table_read_is_answered_at_once_and_the_table_goes_on_beside_it(tapi, form):
     reading(tapi, rows_of(0), hold=True)
     tapi.start_queue(idle=0.3)
     assert wait_for(lambda: tlog(tapi) == ["start"], LONG)
@@ -139,11 +140,10 @@ def test_a_question_during_a_held_table_read_starts_at_once_and_the_table_is_rea
         status, events = tapi.chat({**ask("What is in the first table?"), "paper": TP})
         assert status == 200, events
     assert of(events, "done") and not of(events, "error"), events   # an answer, not the "busy" refusal
-    assert wait_for(lambda: tlog(tapi) == ["start", "cut"], LONG)
-    assert tapi.app.table_store().get(TP, tapi.app.TABLEQ._version) == {}
-    reading(tapi, rows_of(0))   # no longer held
+    assert tlog(tapi) == ["start"]   # the only table in flight is the one that stays, on a slot of its own
+    (tapi.rig.ctl / f"{F9}.table_release").write_text("")
     assert wait_for(lambda: marked(tapi), LONG)
-    assert tlog(tapi) == ["start", "cut", "start", "done"]
+    assert tlog(tapi) == ["start", "done"]
     assert len(tapi.app.table_store().get(TP, tapi.app.TABLEQ._version)) == 1
 
 
@@ -185,8 +185,22 @@ def test_deleting_a_paper_removes_its_readings(tapi):
     assert tapi.app.table_store().get(TP, version) == {}
 
 
-# ---- d. the saved paper state is restored after a table read ----------------------------------------
-def test_after_a_table_read_the_next_question_restores_the_saved_state(tapi):
+def test_the_managed_app_reads_two_tables_at_once_and_a_switch_cuts_both_before_the_model_stops(tapi):
+    make_table_paper(tapi.dir / "library", "tp-2", 1, tapi.dir / "work", base=5, added="2026-12-31T00:00:00+00:00")
+    reading(tapi, rows_of(0), hold=True)
+    tapi.rig.mode(F27, "gate")
+    tapi.start_queue(idle=0.3)
+    tapi.app.MODELS.before_stop = tapi.app.TABLEQ.yield_all   # as main() wires it
+    assert wait_for(lambda: tlog(tapi) == ["start", "start"], LONG)
+    assert req(tapi, "POST", "/api/models/select", {"id": "27b"})[0] == 202
+    assert wait_for(lambda: not tapi.app.TABLEQ._flights, LONG)
+    tapi.rig.go(F27)
+    wait_loaded(tapi.models, "27b")
+    assert tapi.app.TABLEQ._failures == {}
+
+
+# ---- d. a table is read on another slot than the paper's -------------------------------------------
+def test_a_table_read_leaves_the_paper_in_the_chats_slot(tapi):
     chat = new_chat(tapi, paper=TP)
     first = ask_saved(tapi, chat, "What is in the first table?")
     assert of(first, "done")[0]["paper_cache"]["saved"] is True
@@ -198,9 +212,9 @@ def test_after_a_table_read_the_next_question_restores_the_saved_state(tapi):
     before = calls()
     second = ask_saved(tapi, chat, "And the second?")
     info = of(second, "context")[0]["paper_cache"]
-    assert info["restored"] is True, info
-    assert calls() == before + ["restore"]
-    assert of(second, "done")[0]["paper_cache"]["used"] is True   # the engine really reused it
+    assert info["restored"] is False and "already holds this paper" in info["reason"], info
+    assert calls() == before   # nothing is restored: the table had a slot of its own
+    assert of(second, "done")[0]["paper_cache"]["tokens_reused"] >= of(second, "context")[0]["fixed_tokens"] > 0   # the whole paper
 
 
 # ---- g. the prompt the model gets, on the fake engine --------------------------------------------------
@@ -215,7 +229,7 @@ def test_the_model_sees_the_parsers_rows_until_the_last_table_is_stored_and_the_
     q = app.TABLEQ = app.make_table_queue("on", 0.0)
     q.start()
     try:
-        assert wait_for(lambda: engine.table_log.count("start") == 2 and q._holding, LONG)   # the second is in flight, the first stored
+        assert wait_for(lambda: engine.table_log.count("start") == 2 and q._flights, LONG)   # the second is in flight, the first stored
 
         def system_prompt():
             run_turn(app, {"paper": TP, "messages": [{"role": "user", "content": "What is in the tables?"}]})
@@ -311,6 +325,9 @@ class WorkerInTheWindow:
         self.gate, self.left = gate, times
         self.calls = 0
 
+    def yield_all(self, paper=None, timeout=0):
+        self.yield_now(timeout)
+
     def yield_now(self, timeout=0):
         self.calls += 1
         if self.left:
@@ -352,3 +369,27 @@ def test_with_no_queue_a_held_lock_is_still_refused_at_once(tapi):
         assert s == 409 and d["code"] == "busy"
     finally:
         tapi.app.busy.release()
+
+
+def test_no_table_starts_between_the_cut_for_a_model_switch_and_the_switch(app, engine, tmp_path, monkeypatch):
+    monkeypatch.setitem(app.CFG, "data_dir", str(tmp_path))
+    monkeypatch.setattr(app, "_lib", None)
+    monkeypatch.setattr(app, "_tables", None)
+    make_table_paper(tmp_path / "library", "tp", 2, tmp_path / "w")
+    engine.table_default = TableReply(text=markdown(rows_of(0)), gate=threading.Event())
+    monkeypatch.setattr(app, "TABLEQ", app.make_table_queue("on", 0.0))
+    seen = []
+
+    def select(mid):   # the switch takes a moment to begin; the queue, with no quiet time, looks again meanwhile
+        before = engine.table_log.count("start")
+        time.sleep(1.5)
+        seen.append(engine.table_log.count("start") - before)
+        return True
+    monkeypatch.setattr(app.MODELS, "select", select)
+    app.TABLEQ.start()
+    try:
+        assert wait_for(lambda: engine.table_log == ["start"], 60)
+        assert app.switch_model("other") is True and seen == [0]
+    finally:
+        engine.table_default.gate.set()
+        app.TABLEQ.stop()

@@ -109,6 +109,14 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 .msg img{max-width:100%}
 .chip{display:inline-block;font-size:12px;color:var(--mut);border:1px solid var(--line);border-radius:10px;padding:1px 8px;margin:0 4px 6px 0}
 u.unv{text-decoration:underline wavy var(--bad);text-underline-offset:3px}
+u.unv.asked{text-decoration:underline dotted var(--mut)}
+.cite{display:inline;font:inherit;font-size:11px;line-height:1.4;vertical-align:baseline;color:var(--acc);background:var(--card);border:1px solid var(--line);border-radius:8px;padding:0 6px;margin:0 1px;white-space:nowrap}
+button.cite{cursor:pointer}
+button.cite:hover{background:var(--hover)}
+.cite:focus-visible{outline:2px solid var(--acc);outline-offset:1px}
+.cite.stale{color:var(--mut);border-style:dotted}
+.cite.computed{border-style:dotted}
+.vh{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 .cut{color:var(--warn);font-size:12px}
 #form{display:flex;gap:8px;padding:8px 12px 10px;border-top:1px solid var(--line);align-items:flex-end}
 .qwrap{flex:1;min-width:0;position:relative}
@@ -118,7 +126,7 @@ u.unv{text-decoration:underline wavy var(--bad);text-underline-offset:3px}
 #panel h2{font-size:14px;margin:0 0 6px}#panel h3{font-size:13px;margin:14px 0 4px}
 table.f{width:100%;border-collapse:collapse}table.f td{padding:2px 4px;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
 td.n{text-align:right;font-variant-numeric:tabular-nums}
-.missing{color:var(--bad);font-weight:600}.dropped{color:var(--warn)}.so{color:var(--mut)}
+.missing{color:var(--bad);font-weight:600}.dropped{color:var(--warn)}
 .bar{height:8px;background:var(--line);border-radius:4px;overflow:hidden;margin:3px 0}.bar i{display:block;height:100%;background:var(--acc)}
 .bar.over i{background:var(--bad)}
 details{border:1px solid var(--line);border-radius:6px;padding:4px 8px;margin:4px 0}
@@ -195,6 +203,9 @@ details pre{white-space:pre-wrap;max-height:260px;overflow:auto;margin:6px 0 2px
 @keyframes hlflash{50%{outline-color:transparent;filter:brightness(.6)}}
 #region-cap{position:absolute;inset:0;z-index:20;cursor:crosshair;background:rgba(44,93,143,.06)}
 #region-box{position:absolute;border:2px dashed var(--acc);background:rgba(44,93,143,.15);pointer-events:none}
+.cite-layer{position:absolute;inset:0;pointer-events:none;mix-blend-mode:multiply;z-index:3}
+.cite-mark{position:absolute;border-radius:2px;background:rgba(255,140,0,.28);outline:2px dashed #c2560c;outline-offset:1px;animation:hlflash .5s ease-in-out 3}
+@media (prefers-reduced-motion:reduce){.cite-mark{animation:none}}
 .hl-item{border:1px solid var(--line);border-radius:8px;background:var(--bg);padding:4px 6px}
 .hgo{display:flex;gap:6px;align-items:baseline;width:100%;text-align:left;border:0;background:transparent;padding:2px}
 .hdot{flex:0 0 auto;width:10px;height:10px;border-radius:50%;border:1px solid var(--line);display:inline-block}
@@ -210,3 +221,20 @@ details pre{white-space:pre-wrap;max-height:260px;overflow:auto;margin:6px 0 2px
 .paper.renaming{padding:0}
 #health-note{padding:4px 14px;font-size:12px;border-bottom:1px solid var(--line)}
 .paper .open{padding-right:52px}
+
+/* preparing a paper, and reading what was prepared */
+.prepare{display:flex;flex-wrap:wrap;gap:4px 6px;align-items:center;padding:0 10px 7px}
+.prepare span{flex-basis:100%;overflow-wrap:anywhere}
+.prepare button{font-size:12px;padding:1px 7px}
+.prepare .pread{background:var(--acc);border-color:var(--acc);color:#fff;font-weight:600}.prepare .pread:hover:not(:disabled){background:var(--acc);filter:brightness(1.1)}
+#packview{display:flex;flex-direction:column;gap:6px;overflow-wrap:anywhere}
+#packview .pback{position:sticky;top:0;z-index:1;background:var(--card);border-color:var(--acc)}   /* the lists are long */
+#packview h3{margin:0;font-size:14px}
+#packview p{margin:4px 0}
+#packview .pback{align-self:flex-start}
+.pitem{display:flex;flex-wrap:wrap;gap:2px 6px;align-items:baseline;padding:5px 0;border-bottom:1px solid var(--line)}
+.pitem pre{flex-basis:100%;margin:0;white-space:pre-wrap;font-size:11px}
+.pjump{font-size:11px;padding:0 5px}
+#papers[hidden]{display:none}
+.pstatus{font-size:12px;color:var(--mut)}
+.pstatus.pwarn{color:var(--warn)}

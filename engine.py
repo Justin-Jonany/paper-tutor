@@ -4,7 +4,8 @@
 stops only the child process it launched (it remembers the pid; it never kills by name or by port), keeps one model
 loaded at a time, and reports every model's state for the picker (`describe`). `External` stands in when the app is
 pointed at an engine that is already running: nothing is started or stopped, and the picker shows one fixed entry.
-Standard library only.
+`EmbedServer` is the second, small llama-server that search by meaning runs on (on the CPU, its own port and log), and
+`ExternalEmbed` its stand-in for one that is already running. Standard library only.
 """
 import http.client
 import json
@@ -13,6 +14,7 @@ import shutil
 import socket
 import struct
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -24,22 +26,33 @@ TIGHT = 2 * GB     # a model that fits with less than this to spare loads with a
 # What start.sh passed to llama-server before the app took that over (evals/bench_speed.py copies the same flags).
 BASE_FLAGS = ["-np", "1", "--reasoning", "off", "--jinja"]
 
-# dir: "cache" (~/.cache/klavis-models) or "models" (the models folder). draft and vision are optional files:
-# draft_default / vision_default say whether they are used when present. ctx_memory is an allowance, in bytes, for
+# dir: "cache" (~/.cache/klavis-models) or "models" (the models folder). draft and vision are optional files.
+# draft_default says whether a draft is used when present. ctx_memory is an allowance, in bytes, for
 # the context window's cache on top of the files.
+# ctx is what one conversation may use. slots > 1: the server runs that many side by side on one shared cache of
+# `window` tokens (slot 0 is the chat's, the others read tables); no slot may pass ctx, and window - ctx is what the
+# table slots can count on beside a full chat.
 REGISTRY = [
     {"id": "9b", "label": "Fast (9B)", "default": True,
      "description": "Answers quickly and needs less memory. Good for most questions.",
      "dir": "cache", "file": "Qwen3.5-9B-Q4_K_M.gguf", "draft": None, "vision": "mmproj-Qwen3.5-9B-F16.gguf",
-     "draft_default": False, "vision_default": True, "draft_flags": [],
-     "ctx": 40960, "ctx_memory": 2_500_000_000, "flags": BASE_FLAGS},
+     "draft_default": False, "draft_flags": [],
+     "ctx": 40960, "slots": 5, "window": 65536, "ctx_memory": 4_500_000_000, "flags": BASE_FLAGS},
     {"id": "27b", "label": "Slower, better (27B)",
      "description": "Takes longer to load and to answer and needs much more memory, but is more accurate on hard questions.",
      "dir": "models", "file": "Qwen3.8-27B-UD-IQ3_S.gguf", "draft": "mtp-Qwen3.8-27B-Q4_0.gguf",
-     "vision": "mmproj-Qwen3.8-27B-F16.gguf", "draft_default": True, "vision_default": False,
+     "vision": None, "draft_default": True,
      "draft_flags": ["--spec-type", "draft-mtp"],   # the draft file itself follows as `-md FILE`
      "ctx": 40960, "ctx_memory": 4_000_000_000, "flags": BASE_FLAGS},
 ]
+
+
+# The embedding model of search by meaning (retrieval.py), in the models folder. Optional: without it search works on
+# words alone. -ngl 0 and --device none keep it off the GPU; without the larger -ub an input over 512 tokens is refused.
+EMBED_FILE = "embeddinggemma-300M-Q8_0.gguf"
+EMBED_FLAGS = ["--embedding", "-c", "2048", "-np", "1", "-b", "2048", "-ub", "2048", "--cache-ram", "0",
+               "--device", "none", "-ngl", "0"]
+EMBED_MEMORY = 800_000_000   # bytes; measured 0.41-0.45 GB footprint and up to 0.75 GB resident (the file included)
 
 
 class Refused(Exception):
@@ -151,6 +164,31 @@ def port_busy(port, host="127.0.0.1"):
         return s.connect_ex((host, port)) == 0
 
 
+def healthy(host, port):
+    c = http.client.HTTPConnection(host, port, timeout=2)
+    try:
+        c.request("GET", "/health")
+        return c.getresponse().status == 200
+    except (OSError, http.client.HTTPException):
+        return False
+    finally:
+        c.close()
+
+
+def props(host, port):
+    """What the server at this address says of itself (/props), or {} when it does not."""
+    c = http.client.HTTPConnection(host, port, timeout=5)
+    try:
+        c.request("GET", "/props")
+        r = c.getresponse()
+        said = json.loads(r.read()) if r.status == 200 else None
+    except (OSError, http.client.HTTPException, ValueError):
+        return {}
+    finally:
+        c.close()
+    return said if isinstance(said, dict) else {}
+
+
 def log_tail(path, n=15):
     try:
         with open(path, "rb") as f:
@@ -189,14 +227,16 @@ class ModelManager:
 
     def __init__(self, registry, *, dirs, port, data_dir, log_dir, ctx=None, binary="llama-server", gate=None,
                  memory=physical_memory, reserve=RESERVE, use_draft=None, health_timeout=240.0, stop_timeout=10.0,
-                 poll=0.5, host="127.0.0.1", cache_mib=0):
+                 poll=0.5, host="127.0.0.1", cache_mib=0, beside=lambda: 0):
         """dirs maps a registry `dir` to a folder; `ctx` overrides every model's context size; `gate` is the
         lock an answer being written holds (a switch is refused while it is held); `memory` returns the physical
         memory in bytes (injected by tests); use_draft=False turns every draft model off; cache_mib is
         passed as llama-server's --cache-ram (its own in-memory prompt cache): 0 (the default) turns it off, N limits it
         to N MiB, "default" or None passes nothing. Off because the saved paper states (papercache.py) already do its
-        work, and with it on the server grew to about 11 GB instead of 3."""
+        work, and with it on the server grew to about 11 GB instead of 3. `beside` returns the bytes the app's other
+        model server needs (EmbedServer.memory); they count in every model's fit."""
         cache_mib = check_cache_mib(cache_mib)
+        self.beside = beside
         self.registry = {m["id"]: m for m in registry}
         self.dirs, self.port, self.host = {k: Path(v) for k, v in dirs.items()}, port, host
         self.slot_dir = Path(data_dir) / "slots"   # llama-server's --slot-save-path: the saved processed prompts (papercache.py)
@@ -214,6 +254,7 @@ class ModelManager:
         self._closing = False
         self._procs = []         # every child launched and not yet reaped, so shutdown can end one a load thread still holds
         self._thread = None
+        self.before_stop = None  # called before a switch stops the loaded model's program (tutor.py: the table queue)
         self._checks = {}        # (path, size, mtime) -> gguf_problem, so polling does not re-read headers
         self._ident = None       # what a saved processed prompt of the loaded model depends on (see state_identity)
         self._starts = 0         # how many times a llama-server has been launched; a new one starts with an empty slot
@@ -239,7 +280,15 @@ class ModelManager:
 
     def _plan(self, m):
         """What loading `m` would run with: the flags, which optional files are used, and why one is not."""
-        flags = list(m["flags"]) + ["-c", str(self.ctx or m["ctx"])]
+        flags, ctx, slots = list(m["flags"]), self.ctx or m["ctx"], m.get("slots", 1)
+        if slots > 1:
+            flags[flags.index("-np") + 1] = str(slots)
+            # Unified: every slot draws on one cache instead of getting an equal share. Idle slots are not moved out
+            # to the RAM cache (with --engine-cache-mib that would take the paper out of slot 0).
+            flags += ["--kv-unified", "--kv-unified-per-slot", str(ctx), "--no-cache-idle-slots",
+                      "-c", str(ctx + m["window"] - m["ctx"])]
+        else:
+            flags += ["-c", str(ctx)]
         files, notes, on = [self._path(m, "file")], [], {"draft": False, "vision": False}
         if m.get("draft") and m["draft_default"] and self.use_draft is not False:
             p = self._path(m, "draft")
@@ -250,7 +299,7 @@ class ModelManager:
                 flags += [*m["draft_flags"], "-md", str(p)]
                 files.append(p)
                 on["draft"] = True
-        if m.get("vision") and m["vision_default"]:
+        if m.get("vision"):
             p = self._path(m, "vision")
             reason = self._problem(p)
             if reason:
@@ -265,11 +314,13 @@ class ModelManager:
         """Whether the files plus the context allowance fit the memory left after the reserve."""
         phys = self.memory()
         sizes = sum(p.stat().st_size for p in plan["files"] if p.exists())
-        need = sizes + m["ctx_memory"]
+        beside = self.beside()
+        need = sizes + m["ctx_memory"] + beside
         if not phys:
             return {"status": "unknown", "need": need, "available": None, "message": ""}
         avail = phys - self.reserve
-        base = (f"{m['label']} needs about {_gb(need)} (files {_gb(sizes)}, context {_gb(m['ctx_memory'])}); "
+        base = (f"{m['label']} needs about {_gb(need)} (files {_gb(sizes)}, context {_gb(m['ctx_memory'])}"
+                + (f", search by meaning {_gb(beside)}" if beside else "") + "); "
                 f"this machine has {_gb(phys)}, of which {_gb(self.reserve)} stay free for the system, "
                 f"so {_gb(max(avail, 0))} can be used")
         if need > avail:
@@ -330,6 +381,17 @@ class ModelManager:
     def loaded_has_vision(self):
         with self._lock:
             return bool(self._loaded and self._plan_on["vision"])
+
+    def table_slots(self):
+        """How many slots of the loaded model are free for tables, beside slot 0 (the chat's)."""
+        with self._lock:
+            return self.registry[self._loaded].get("slots", 1) - 1 if self._loaded else 0
+
+    def table_room(self):
+        """The tokens of the shared window that stay free when the chat slot is full, or None with one slot."""
+        with self._lock:
+            m = self.registry[self._loaded] if self._loaded else {}
+            return m["window"] - m["ctx"] if m.get("slots", 1) > 1 else None
 
     def state_identity(self):
         """What makes a saved processed prompt valid for the loaded model, or None when none is loaded: its files
@@ -417,6 +479,8 @@ class ModelManager:
 
     def _run_switch(self, target, prev):
         try:
+            if self.before_stop is not None:
+                self.before_stop()   # requests still in flight on the old model end before it is stopped
             self._stop_child()
             with self._lock:
                 if self._closing:   # the stop that ended the old child may have been the app's own
@@ -482,7 +546,7 @@ class ModelManager:
             code = child.poll()
             if code is not None:
                 return fail(f"{self.binary} stopped with exit code {code} before it was ready")
-            if self._healthy():
+            if healthy(self.host, self.port):
                 break
             if time.monotonic() > deadline:
                 return fail(f"not ready after {self.health_timeout:g} s")
@@ -503,28 +567,10 @@ class ModelManager:
             self._warning = fit["message"] if fit["status"] == "tight" else ""
         return True
 
-    def _healthy(self):
-        c = http.client.HTTPConnection(self.host, self.port, timeout=2)
-        try:
-            c.request("GET", "/health")
-            return c.getresponse().status == 200
-        except (OSError, http.client.HTTPException):
-            return False
-        finally:
-            c.close()
-
     def _build(self):
         """The build string llama-server reports in /props, or None when it does not say (it is then left out of
         what a saved state depends on)."""
-        c = http.client.HTTPConnection(self.host, self.port, timeout=5)
-        try:
-            c.request("GET", "/props")
-            r = c.getresponse()
-            build = json.loads(r.read()).get("build_info") if r.status == 200 else None
-        except (OSError, http.client.HTTPException, ValueError, AttributeError):
-            return None
-        finally:
-            c.close()
+        build = props(self.host, self.port).get("build_info")
         return build if isinstance(build, str) and build else None
 
     def _stop_child(self):
@@ -566,6 +612,152 @@ class ModelManager:
                 child.wait()
 
 
+# ---- the embedding server ---------------------------------------------------
+def free_port(host="127.0.0.1"):
+    with socket.socket() as s:
+        s.bind((host, 0))
+        return s.getsockname()[1]
+
+
+class EmbedServer:
+    """The llama-server that search by meaning runs on: started once, on a port that is free, and stopped only by the
+    app, through its own Popen (its pid). Nothing about it is an error for the reader: when it cannot run, `status`
+    says why, the log says so once, and search works on words alone."""
+
+    def __init__(self, path, log_dir, *, binary="llama-server", health_timeout=60.0, stop_timeout=10.0, poll=0.2,
+                 host="127.0.0.1"):
+        self.path, self.log_path = Path(path), Path(log_dir) / "llama-search.log"
+        self.name = self.path.name   # decides how queries are worded and names the vector cache
+        self.binary, self.host = binary, host
+        self.health_timeout, self.stop_timeout, self.poll = health_timeout, stop_timeout, poll
+        self._lock = threading.RLock()
+        self._child, self._port, self._thread, self._closing = None, None, None, False
+        self._state, self._why = "off", "not started"
+
+    def _off(self, why):
+        with self._lock:
+            if self._closing or (self._state, self._why) == ("off", why):
+                return
+            self._state, self._why = "off", why
+        print(f"[search] search by meaning is off, so search works on words alone: {why}", file=sys.stderr, flush=True)
+
+    def start(self):
+        """Begin in the background and return at once."""
+        bad = gguf_problem(self.path)
+        if bad:
+            return self._off(bad)
+        with self._lock:
+            self._state, self._why = "starting", ""
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+
+    def _run(self):
+        exe = shutil.which(self.binary)
+        if not exe:
+            return self._off(f"{self.binary} was not found on PATH")
+        # Twice: another program can take the free port between finding it and the server listening on it.
+        why, again = self._launch(exe)
+        if again and not self._closing:
+            self._end()
+            why, again = self._launch(exe)
+        if why:
+            self._off(why)
+            self._end()
+
+    def _launch(self, exe):
+        """Start the program on a free port and wait for it. (None, False) when it is on or the app is stopping, else
+        why not and whether another port could help."""
+        try:
+            self.log_path.parent.mkdir(parents=True, exist_ok=True)
+            port = free_port(self.host)
+            with open(self.log_path, "wb") as log, self._lock:   # as for the chat model: a stop sees every child
+                if self._closing:
+                    return None, False
+                child = subprocess.Popen(
+                    [exe, "-m", str(self.path), "--host", self.host, "--port", str(port), *EMBED_FLAGS],
+                    stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
+                self._child, self._port = child, port
+        except OSError as e:
+            return f"{self.binary} could not be started: {e}", False
+        deadline = time.monotonic() + self.health_timeout
+        while not self._closing:
+            code = child.poll()
+            if code is not None:
+                return f"its program stopped with exit code {code} before it was ready (log {self.log_path})", True
+            if healthy(self.host, port):
+                # Paper text goes to this address: it must be our model that answers, not whatever got the port first.
+                said = props(self.host, port).get("model_path")
+                if not isinstance(said, str) or os.path.realpath(said) != os.path.realpath(self.path):
+                    return f"another program answers on the port it was given (log {self.log_path})", True
+                with self._lock:
+                    if not self._closing:
+                        self._state = "on"
+                return None, False
+            if time.monotonic() > deadline:
+                return f"not ready after {self.health_timeout:g} s (log {self.log_path})", False
+            time.sleep(self.poll)
+        return None, False
+
+    def status(self):
+        with self._lock:
+            child, state = self._child, self._state
+        if state == "on" and child is not None and child.poll() is not None:
+            self._off(f"its program stopped by itself with exit code {child.returncode} (log {self.log_path})")
+        with self._lock:
+            return {"meaning": self._state, "why": self._why}
+
+    def url(self):
+        """Where to ask for vectors, or None when it cannot be asked now."""
+        return f"http://{self.host}:{self._port}" if self.status()["meaning"] == "on" else None
+
+    def memory(self):
+        """The bytes it takes, or will take, beside the chat model."""
+        return EMBED_MEMORY if self.status()["meaning"] != "off" else 0
+
+    def _end(self):
+        with self._lock:
+            child, self._child = self._child, None
+        if child is None or child.poll() is not None:
+            return
+        child.terminate()
+        try:
+            child.wait(self.stop_timeout)
+        except subprocess.TimeoutExpired:
+            child.kill()
+            child.wait()
+
+    def shutdown(self):
+        """The app is ending. When this returns the child is gone."""
+        with self._lock:
+            self._closing = True
+            self._state, self._why = "off", "the app is stopping"
+        self._end()
+        if self._thread is not None:
+            self._thread.join(self.stop_timeout + 5)   # it may be the one ending a child
+
+
+class ExternalEmbed:
+    """An embedding server that is already running (`--embed-url`), or none: used as it is, never started or stopped."""
+
+    def __init__(self, url=None, name=EMBED_FILE, why="no embedding server was given"):
+        self._url, self.name, self._why = url and url.rstrip("/"), name, why
+
+    def start(self):
+        pass
+
+    def status(self):
+        return {"meaning": "on", "why": ""} if self._url else {"meaning": "off", "why": self._why}
+
+    def url(self):
+        return self._url
+
+    def memory(self):
+        return 0
+
+    def shutdown(self):
+        pass
+
+
 # ---- an engine the app did not start ----------------------------------------
 class External:
     """The app was pointed at an engine that is already running: it is used as it is, never started or stopped."""
@@ -594,6 +786,12 @@ class External:
 
     def loaded_has_vision(self):
         return False
+
+    def table_slots(self):
+        return 0   # its slots are not known: tables are read one at a time, never beside a question
+
+    def table_room(self):
+        return None
 
     def state_identity(self):
         return None   # the engine's save folder is not known, so nothing can be saved or restored

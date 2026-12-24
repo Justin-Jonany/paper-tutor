@@ -41,7 +41,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-START_SH = HERE.parent / "start.sh"
 DEFAULT_MODEL = "~/.cache/klavis-models/Qwen3.5-9B-Q4_K_M.gguf"
 FORBIDDEN_PORTS = {8080, 8091, 8765}
 # Copied from engine.py's BASE_FLAGS, which the app launches llama-server with (tests/test_bench_speed.py checks the two are in step).
@@ -190,7 +189,7 @@ def complete(base, tokens, n_predict):
     body = {"prompt": tokens, "n_predict": n_predict, "stream": True, "cache_prompt": True,
             "temperature": 0.7, "ignore_eos": True}
     t0 = time.monotonic()
-    first, timings, n_events = None, None, 0
+    first, timings = None, None
     try:
         conn.request("POST", "/completion", json.dumps(body), {"Content-Type": "application/json"})
         r = conn.getresponse()
@@ -203,7 +202,6 @@ def complete(base, tokens, n_predict):
             if first is None:
                 first = time.monotonic() - t0
             ev = json.loads(line[5:])
-            n_events += 1
             if ev.get("timings"):
                 timings = ev["timings"]
     finally:
@@ -380,6 +378,7 @@ def run_bench(server, a, slot_dir, log, save=lambda res: None):
         res["load_seconds"] = server.start()
         res["command"] = server.cmd
         res["port"] = server.port
+        sampler.sample()   # a short run can end before the thread has taken a reading of its own
         sampler.start()
         log(f"  loaded in {res['load_seconds']:.1f} s; port {server.port}")
         status, props = http_json(server.base, "GET", "/props")

@@ -10,7 +10,7 @@ from playwright.sync_api import expect
 
 import regionpic
 from conftest import PAPER_ID
-from test_e2e_selection import SEL_ID, drag_region, make_selection_package, open_pdf
+from test_e2e_selection import drag_region, make_selection_package, open_pdf
 from test_models import F9, F27, app_proc, rig  # noqa: F401  (fixtures)
 
 pytestmark = pytest.mark.e2e

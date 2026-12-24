@@ -5,7 +5,6 @@ with deterministic timings (500 prompt tokens/s, 100 generated tokens/s) and a o
 """
 import argparse
 import json
-import sys
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path

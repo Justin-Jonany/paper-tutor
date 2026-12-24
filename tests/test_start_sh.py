@@ -57,7 +57,10 @@ def rig(tmp_path):
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     uv_log = tmp_path / "uv.json"
-    for name, body in (("llama-server", FAKE_LLAMA), ("uv", FAKE_UV.replace("LOG", repr(str(uv_log))))):
+    # pgrep too: start.sh prints what it finds, and another process's command line (with any word in it) must not
+    # end up in the output these tests read.
+    for name, body in (("llama-server", FAKE_LLAMA), ("uv", FAKE_UV.replace("LOG", repr(str(uv_log)))),
+                       ("pgrep", "#!/bin/sh\nexit 1\n")):
         f = bin_dir / name
         f.write_text(body)
         f.chmod(0o755)
@@ -109,17 +112,13 @@ def test_the_app_is_started_with_the_model_the_ports_and_the_folders(rig):
 def test_the_27b_keeps_its_draft_model_unless_told_not_to(rig):
     _, uv = rig("27b")
     assert "--no-draft" not in uv
-    _, uv = rig("27b", "--mtp")   # still accepted
-    assert "--no-draft" not in uv
-    _, uv = rig("27b", "--no-mtp")
+    _, uv = rig("27b", "--no-draft")
     assert "--no-draft" in uv
 
 
-def test_the_9b_has_no_draft_model_and_asking_for_one_is_an_error(rig):
-    _, uv = rig("--no-mtp")   # nothing to turn off, not an error
+def test_no_draft_with_the_9b_is_not_an_error_and_is_not_passed_on(rig):
+    _, uv = rig("--no-draft")   # the 9B has no draft model, so there is nothing to turn off
     assert uv is not None and "--no-draft" not in uv
-    r, uv = rig("--mtp")
-    assert r.returncode == 2 and "--mtp needs the 27B" in r.stderr and uv is None
 
 
 def test_the_fixed_prompt_limit_is_passed_to_the_app_by_flag_or_env(rig):
@@ -131,6 +130,15 @@ def test_the_fixed_prompt_limit_is_passed_to_the_app_by_flag_or_env(rig):
     assert flag(uv, "--fixed-limit") == "6000"   # the flag wins
     _, uv = rig()
     assert "--fixed-limit" not in uv   # the app's own default
+
+
+def test_the_context_mode_is_passed_to_the_app_and_a_wrong_one_is_refused(rig):
+    _, uv = rig("--context", "auto")
+    assert flag(uv, "--context") == "auto"
+    _, uv = rig()
+    assert "--context" not in uv   # the app's own default
+    r, uv = rig("--context", "short")
+    assert r.returncode == 2 and "--context needs" in r.stderr and uv is None
 
 
 def test_the_engine_cache_limit_is_passed_to_the_app_by_flag_or_env(rig):
@@ -175,7 +183,7 @@ def test_without_llama_server_on_the_path_it_says_how_to_get_it(rig, tmp_path):
 
 def test_help_lists_the_options():
     r = subprocess.run(["bash", str(START), "--help"], capture_output=True, text=True)
-    assert r.returncode == 0 and "--no-mtp" in r.stdout and "--fixed-limit N" in r.stdout and "--engine-cache-mib N" in r.stdout and "model menu" in r.stdout
+    assert r.returncode == 0 and "--no-draft" in r.stdout and "--fixed-limit N" in r.stdout and "--engine-cache-mib N" in r.stdout and "model menu" in r.stdout
 
 
 # ---- the context folder ---------------------------------------------------------------------
@@ -183,6 +191,16 @@ def test_a_context_dir_that_does_not_exist_is_refused_before_anything_starts(rig
     r, uv = rig("--context-dir", str(tmp_path / "nowhere"))
     assert r.returncode == 1 and "no such folder" in r.stderr and str(tmp_path / "nowhere") in r.stderr
     assert uv is None, "uv was run although the context folder is missing"
+
+
+def test_search_by_meaning_can_be_turned_off_and_is_reported(rig):
+    _, uv = rig()
+    assert "--meaning-search" not in uv   # on is the app's own default
+    _, uv = rig("--no-meaning-search")
+    assert flag(uv, "--meaning-search") == "off"
+    body = {**models_body(loaded="27b"), "search": {"meaning": "off", "why": "missing: a file"}}
+    r, _ = rig("27b", extra_env=rig.canned(body))
+    assert "search by meaning: off (missing: a file)" in r.stdout
 
 
 # ---- "ready" means the model is loaded ----------------------------------------------------------
@@ -221,5 +239,5 @@ def test_a_draft_model_that_was_asked_for_but_is_off_is_said_plainly(rig):
     assert r.returncode == 0
     assert "draft model: off" in r.stdout and "pictures: on" in r.stdout and "draft model: on" not in r.stdout
     assert "WARNING: the draft model was asked for but is NOT used" in r.stdout and "missing: /models/mtp.gguf" in r.stdout
-    r, _ = rig("27b", "--no-mtp", extra_env=rig.canned(models_body(loaded="27b")))
+    r, _ = rig("27b", "--no-draft", extra_env=rig.canned(models_body(loaded="27b")))
     assert "draft model: off" in r.stdout and "WARNING" not in r.stdout   # not asked for, nothing to warn about

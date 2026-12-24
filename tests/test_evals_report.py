@@ -2,12 +2,9 @@
 import json
 import sys
 
-import pytest
-
 from conftest import ROOT
 
 sys.path.insert(0, str(ROOT / "evals"))
-import common  # noqa: E402
 import report  # noqa: E402
 
 CATS = ["table_lookup", "single_fact", "not_in_paper", "method_why"]

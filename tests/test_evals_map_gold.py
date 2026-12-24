@@ -2,8 +2,6 @@
 import json
 import sys
 
-import pytest
-
 from conftest import ROOT, FIX
 
 sys.path.insert(0, str(ROOT / "evals"))
@@ -144,7 +142,7 @@ def test_a_better_later_pair_beats_an_earlier_pair(monkeypatch):
     text = lambda n: f"the estimate scales m{n} plot counts here"
     d = doc(blk(1, text(1)), blk(2, text(2)), blk(3, text(3)))
 
-    def ratio(q, t):   # single blocks 0.80; the pair (1, 2) 0.84; the pair (2, 3) 0.88
+    def ratio(q, t, floor=0.0):   # single blocks 0.80; the pair (1, 2) 0.84; the pair (2, 3) 0.88
         marks = {m for m in ("m1", "m2", "m3") if m in t.split()}
         return {frozenset({"m1"}): 0.80, frozenset({"m2"}): 0.80, frozenset({"m3"}): 0.80,
                 frozenset({"m1", "m2"}): 0.84, frozenset({"m2", "m3"}): 0.88}[frozenset(marks)]
@@ -158,7 +156,7 @@ def test_a_pair_that_only_ties_a_single_block_does_not_win(monkeypatch):
     d = doc(blk(1, text(1)), blk(2, text(2)))
     scores = {frozenset({"m1"}): 0.90, frozenset({"m2"}): 0.89, frozenset({"m1", "m2"}): 0.91}
     monkeypatch.setattr(map_gold, "window_ratio",
-                        lambda q, t: scores[frozenset(m for m in ("m1", "m2") if m in t.split())])
+                        lambda q, t, floor=0.0: scores[frozenset(m for m in ("m1", "m2") if m in t.split())])
     e = one(d, loc("The estimate scales the plot counts for the whole reach."))
     assert e["blocks"] == ["b1"]       # 0.91 is less than 0.02 above the best single block, 0.90
 
@@ -343,3 +341,10 @@ def test_a_table_row_whose_first_cells_lost_their_column_names_still_matches():
 def test_a_nameless_cell_is_kept_only_when_parsing_a_table_line():
     assert map_gold.parse_row("- Method X; 4.1; Set P = 7.7") is None
     assert map_gold.parse_row("- Method X; 4.1; Set P = 7.7", lenient=True) == [("", "Method X; 4.1"), ("set p", "7.7")]
+
+
+def test_a_floor_only_skips_windows_that_cannot_beat_it():
+    q, text = "the estimate scales the plot counts", "here the estimate scales plot counts for each reach and more"
+    true = map_gold.window_ratio(q, text)
+    assert map_gold.window_ratio(q, text, true - 0.1) == true
+    assert map_gold.window_ratio(q, text, true) == true and map_gold.window_ratio(q, text, 0.99) == 0.99

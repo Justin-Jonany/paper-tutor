@@ -11,10 +11,10 @@ import pytest
 
 import tablequeue
 import warmup
-from conftest import FIX, PAPER_ID, make_package
+from conftest import PAPER_ID
 from standin import alive, wait_for
 from tablequeue import Aborted
-from tablepaper import make_table_paper, markdown, rows_of
+from tablepaper import make_table_paper, rows_of
 from test_chats_api import ask_saved, new_chat, of, ok, req, srv  # noqa: F401  (srv is a fixture)
 from test_models import F9, F27, api, app_proc, idle, make, models_of, rig, wait_app_loaded, wait_loaded  # noqa: F401  (fixtures and helpers)
 from test_paper_cache import add_paper, ask_paper, load, pc, slot_calls, slot_files
@@ -299,6 +299,7 @@ def test_a_warmed_paper_answers_its_first_question_on_the_fast_path(api, warm, m
     assert slot_calls(api) == [{"action": "save", "filename": f.name, "active": 0}]
     # one request, with the same system text and tools a question sends, a one-token answer, and nothing written anywhere
     (body,) = sent
+    assert body["id_slot"] == 0   # the chat's slot, never one a table reads on
     assert body["max_tokens"] == 1 and body["tools"] == api.app.TOOLS and body["messages"][0] == {
         "role": "system", "content": api.app.build_fixed(PAPER_ID)[0]}
     assert ok(api, "GET", "/api/chats") == {"chats": []}
@@ -457,22 +458,21 @@ def test_the_table_queue_starts_no_read_while_a_warm_up_is_pending_and_goes_on_a
         w.stop()
 
 
-def test_opening_a_paper_cuts_a_table_read_in_progress_and_the_table_is_read_after(tapi, monkeypatch):
+def test_a_paper_is_warmed_beside_the_one_table_in_flight_which_is_not_cut(tapi, monkeypatch):
     app = tapi.app
     monkeypatch.setattr(app, "WARM", None)
     reading(tapi, rows_of(0), hold=True)
     tapi.start_queue(idle=0.3)
     assert wait_for(lambda: tlog(tapi) == ["start"], LONG)
-    reading(tapi, rows_of(0))   # the read in flight stays held; the next is not
     w = app.WARM = app.make_warmup(0.3)
     w.start()
     try:
         w.request(TP)
-        assert wait_for(lambda: tlog(tapi)[:2] == ["start", "cut"], LONG)
-        assert wait_for(lambda: marked(tapi), LONG)
-        assert tlog(tapi) == ["start", "cut", "start", "done"]
         ready(w)
-        assert [c["action"] for c in slot_calls(tapi)][0] == "save" and idle(app)
+        assert [c["action"] for c in slot_calls(tapi)] == ["save"] and tlog(tapi) == ["start"]
+        (tapi.rig.ctl / f"{F9}.table_release").write_text("")
+        assert wait_for(lambda: marked(tapi), LONG)
+        assert tlog(tapi) == ["start", "done"] and idle(app)
     finally:
         w.stop()
 
@@ -509,7 +509,7 @@ def test_a_warm_up_that_takes_the_lock_just_after_the_questions_yield_is_cut_and
     monkeypatch.setenv("STAND_IN_ANSWER_HOLD", "1")
     load(api, "9b")
     w = warm(idle=3600)   # a cut one is armed for much later: only the first start is in play
-    app, real, fired = api.app, api.app.yield_tables, []
+    app, real, fired, reading = api.app, api.app.yield_tables, [], []
     chat = new_chat(api) if form == "saved" else None
 
     def yield_then_warm():
@@ -518,12 +518,13 @@ def test_a_warm_up_that_takes_the_lock_just_after_the_questions_yield_is_cut_and
             fired.append(1)
             w.request(PAPER_ID)
             assert wait_for(lambda: w.state()["state"] == "reading", LONG)   # it has the lock and is reading
+            reading.append(1)
     monkeypatch.setattr(app, "yield_tables", yield_then_warm)
     answered = []
     ask = (lambda: ask_paper(api)) if form == "stateless" else (lambda: ask_saved(api, chat, "first"))
     t = threading.Thread(target=lambda: answered.append(ask()))
     t.start()
-    assert wait_for(lambda: fired and w.state()["state"] != "reading", LONG)   # the question's next turn cut the read
+    assert wait_for(lambda: reading and w.state()["state"] != "reading", LONG)   # the question's next turn cut the read
     api.rig.release(F9)   # the question's own answer is held too
     t.join(LONG)
     assert len(answered) == 1 and of(answered[0], "done")
@@ -603,6 +604,7 @@ def test_with_the_warm_up_off_the_open_paper_is_still_known_to_the_table_queue_a
     assert app.OPEN_PAPER is None
     assert ok(tapi, "POST", "/api/warm", {"paper": "tp-2"})["enabled"] is False and app.OPEN_PAPER == "tp-2"
     reading(tapi, rows_of(5), hold=True)
+    monkeypatch.setattr(tapi.models, "table_slots", lambda: 1)   # one at a time, so the order shows
     tapi.start_queue(idle=0.0)
     assert wait_for(lambda: tlog(tapi) == ["start"], LONG)
     assert app.TABLEQ.paper_state("tp-2")["state"] == "reading" and app.TABLEQ.paper_state(TP)["state"] == "waiting"

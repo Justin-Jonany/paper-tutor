@@ -1,6 +1,7 @@
 """A scripted stand-in for llama-server, speaking only what tutor.py uses:
-GET /health, GET /props, GET /v1/models, POST /tokenize, POST /detokenize and a streaming
-POST /v1/chat/completions. Tests queue Turns; each chat request consumes one.
+GET /health, GET /props, GET /v1/models, POST /tokenize, POST /detokenize, a streaming
+POST /v1/chat/completions, and POST /v1/embeddings (the embedding server of search by meaning: a text's vector counts
+its words, so texts that share words are near each other; `embed_delay` makes it slow). Tests queue Turns; each chat request consumes one.
 
 A chat request that carries an image and no system message is a table reading (tableread.py): it is answered, not streamed, from `tables`
 (a queue of TableReply, or callables taking the request body) or else `table_default`. A reply with a `gate` is held
@@ -22,6 +23,10 @@ Like llama-server with one slot it remembers the tokens of the last prompt it wa
 prompt's leading tokens it already held as `timings.cache_n`, and with `slot_dir` set (llama-server's
 `--slot-save-path`) saves that memory to a file and restores it (POST /slots/0?action=save|restore). Without
 `slot_dir` the slot calls answer 501, as llama-server does without the flag.
+
+It has several slots, as llama-server with `-np`: a request's `id_slot` says which one it uses (0 when it names none),
+`slots[i]` is what each holds, `slot_tokens` is slot 0's, and `POST /slots/<i>?action=erase` empties one.
+`table_slots` records the id_slot of every table request.
 """
 import base64
 import hashlib
@@ -33,6 +38,7 @@ import socket
 import threading
 import time
 import urllib.parse
+import zlib
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -108,6 +114,8 @@ def calls(*pairs):
 
 
 class FakeEngine:
+    slot_tokens = property(lambda self: self.slots.get(0, []), lambda self, v: self.slots.__setitem__(0, v))
+
     def __init__(self, n_ctx=40960):
         self.default_ctx = n_ctx
         self.vocab, self.pieces = {}, []
@@ -131,7 +139,8 @@ class FakeEngine:
             self.models_delays = []                       # seconds to hold the next /v1/models answers, one entry per request
             self.disconnects = 0
             self.overflows = 0
-            self.slot_tokens = []                         # what the one slot holds: the token ids of the last prompt
+            self.slots = {}                               # what each slot holds: the token ids of its last prompt
+            self.table_slots = []
             self.slot_fault = None                        # callable(action) -> error message or None, to make a slot call fail
             self.slot_log = None                          # a file that gets one JSON line per slot call
             self.active_chats = 0                         # chat requests being answered right now
@@ -140,6 +149,8 @@ class FakeEngine:
             self.table_default = TableReply(text="| Item | Value |\n| --- | --- |\n| Item A | 1 |")
             self.table_log, self.table_log_file = [], None
             self.chat_log_file = None                     # a file that gets one JSON line per question
+            self.embed_delay = 0
+            self.model_path = None                        # what /props says the model file is (llama-server does)
 
     def script(self, *turns):
         with self._lock:
@@ -237,7 +248,8 @@ class _Handler(BaseHTTPRequestHandler):
             return self._json(e.health_status, {"status": "ok" if e.health_status == 200 else "loading model"})
         if self.path == "/props":
             return self._json(200, {"default_generation_settings": {"n_ctx": e.n_ctx},
-                                    **({"build_info": e.build_info} if e.build_info else {})})
+                                    **({"build_info": e.build_info} if e.build_info else {}),
+                                    **({"model_path": e.model_path} if e.model_path else {})})
         if self.path == "/v1/models":
             if e.models_delays:
                 time.sleep(e.models_delays.pop(0))
@@ -254,41 +266,55 @@ class _Handler(BaseHTTPRequestHandler):
             return self._json(200, {"content": e.detokenize(body["tokens"])})
         if self.path == "/v1/chat/completions":
             return self._chat(body)
+        if self.path == "/v1/embeddings":
+            time.sleep(e.embed_delay)
+            data = []
+            for i, text in enumerate(body["input"]):
+                vector = [0.01] * 32
+                for word in re.findall(r"[a-z]+", text.lower()):
+                    vector[zlib.crc32(word.encode()) % 32] += 1
+                data.append({"index": i, "embedding": vector})
+            return self._json(200, {"data": data})
         url = urllib.parse.urlparse(self.path)
-        if url.path == "/slots/0":
-            return self._slot(urllib.parse.parse_qs(url.query).get("action", [""])[0], body)
+        m = re.fullmatch(r"/slots/([0-9]+)", url.path)
+        if m:
+            return self._slot(int(m[1]), urllib.parse.parse_qs(url.query).get("action", [""])[0], body)
         self._json(404, {"error": "not found"})
 
-    def _slot(self, action, body):
+    def _slot(self, slot, action, body):
         e = self.engine
         err = lambda code, msg: self._json(code, {"error": {"code": code, "message": msg, "type": "invalid_request_error"}})
         if e.slot_dir is None:
             return err(501, "This server does not support slots action. Start it with `--slot-save-path`")
+        if action == "erase":
+            n = len(e.slots.pop(slot, []))
+            return self._json(200, {"id_slot": slot, "n_erased": n})
         name = body.get("filename")
         if action not in ("save", "restore") or not isinstance(name, str) or not name or "/" in name or ".." in name:
             return err(400, "Invalid slot action or filename")
         with e._lock:
             if e.slot_log:
                 with open(e.slot_log, "a") as f:
-                    f.write(json.dumps({"action": action, "filename": name, "active": e.active_chats}) + "\n")
+                    f.write(json.dumps({"action": action, "filename": name, "active": e.active_chats,
+                                        **({"slot": slot} if slot else {})}) + "\n")
         why = e.slot_fault(action) if e.slot_fault else None
         if why:
             return err(500, why)
         path = Path(e.slot_dir) / name
         if action == "save":
             try:
-                path.write_text(json.dumps({"tokens": e.slot_tokens}))
+                path.write_text(json.dumps({"tokens": e.slots.get(slot, [])}))
             except OSError as ex:
                 return err(500, f"failed to write {name}: {ex}")
-            return self._json(200, {"id_slot": 0, "filename": name, "n_saved": len(e.slot_tokens),
+            return self._json(200, {"id_slot": slot, "filename": name, "n_saved": len(e.slots.get(slot, [])),
                                     "n_written": path.stat().st_size, "timings": {"save_ms": 1.0}})
         try:
             tokens = json.loads(path.read_text())["tokens"]
             assert isinstance(tokens, list)
         except (OSError, ValueError, KeyError, TypeError, AssertionError):
             return err(400, f"failed to restore slot from {name}")
-        e.slot_tokens = tokens
-        return self._json(200, {"id_slot": 0, "filename": name, "n_restored": len(tokens),
+        e.slots[slot] = tokens
+        return self._json(200, {"id_slot": slot, "filename": name, "n_restored": len(tokens),
                                 "n_read": path.stat().st_size, "timings": {"restore_ms": 1.0}})
 
     def _gone(self):
@@ -314,7 +340,8 @@ class _Handler(BaseHTTPRequestHandler):
         if callable(reply):
             reply = reply(body)
         log("start")
-        e.slot_tokens = ["<table>"]   # the picture replaced what the one slot held
+        e.table_slots.append(body.get("id_slot"))
+        e.slots[body.get("id_slot") or 0] = ["<table>"]   # the picture replaced what that slot held
         if reply.gate is not None:
             end = time.monotonic() + 60
             while time.monotonic() < end and not reply.gate.wait(0.02):
@@ -384,11 +411,12 @@ class _Handler(BaseHTTPRequestHandler):
         if turn.status != 200:
             return self._json(turn.status, {"error": turn.body or "scripted failure"})
         ids = e.prompt_ids(body)
-        held = 0
-        while held < min(len(ids), len(e.slot_tokens)) and ids[held] == e.slot_tokens[held]:
+        slot, held = body.get("id_slot") or 0, 0
+        before = e.slots.get(slot, [])
+        while held < min(len(ids), len(before)) and ids[held] == before[held]:
             held += 1
         timings = {"cache_n": held, "prompt_n": len(ids) - held}
-        e.slot_tokens = ids   # the prompt is in the slot from here on, whether or not the answer is finished
+        e.slots[slot] = ids   # the prompt is in the slot from here on, whether or not the answer is finished
         with e._lock:
             e.active_chats += 1
         counted = [True]

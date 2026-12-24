@@ -37,8 +37,9 @@ class SlotError(Exception):
 
 class Use:
     """What the cache did for one question; `info` is what the page and the stored answer carry."""
-    def __init__(self, key=None, start=None, fixed_tokens=None):
+    def __init__(self, key=None, start=None, fixed_tokens=None, paper=None):
         self.key, self.start, self.fixed_tokens, self.notes = key, start, fixed_tokens, []
+        self.paper = paper   # the paper's id, noted beside a saved file so deleting the paper finds it
         self.held = False   # `before` found the engine already holding this prompt: nothing to restore or read
         self.info = {"used": False, "restored": False, "saved": False, "seconds": None, "tokens_reused": None, "reason": ""}
 
@@ -54,6 +55,30 @@ def off(reason):
     return u
 
 
+def _side(f):
+    return f.with_suffix(".json")
+
+
+def delete_paper(folder, paper):
+    """Remove the saved states noted as this paper's. A state from before the note was written stays until the size
+    cap removes it. A file that cannot be removed is logged, never raised."""
+    try:
+        sides = list(Path(folder).glob("*.json"))
+    except OSError:
+        return
+    for side in sides:
+        state = side.with_suffix(".bin")
+        if not NAME.match(state.name):
+            continue
+        try:
+            if json.loads(side.read_text(encoding="utf-8")).get("paper") != paper:
+                continue
+            state.unlink(missing_ok=True)
+            side.unlink(missing_ok=True)
+        except (OSError, ValueError, AttributeError) as e:
+            print(f"[papercache] could not remove a saved paper state: {e}", file=sys.stderr, flush=True)
+
+
 class PaperCache:
     def __init__(self, folder, cap_bytes, identity, post, extra=""):
         """`identity()` is the model manager's state_identity (None: nothing to key on); `post(path, payload)` sends
@@ -66,9 +91,9 @@ class PaperCache:
         self.last_problem = ""   # the last failure of either call, for the model list
 
     # -- keys and files ---------------------------------------------------------
-    def key(self, ident, prompt):
+    def key(self, ident, prompt, tools=None):
         state = {k: v for k, v in ident.items() if k != "start" and v is not None}   # no build string: left out, not "None"
-        text = json.dumps({"v": 1, "state": state, "tools": self._extra, "prompt": prompt}, sort_keys=True)
+        text = json.dumps({"v": 1, "state": state, "tools": self._extra if tools is None else tools, "prompt": prompt}, sort_keys=True)
         return hashlib.sha256(text.encode()).hexdigest()
 
     def _file(self, key):
@@ -95,6 +120,7 @@ class PaperCache:
         the file is gone."""
         try:
             p.unlink(missing_ok=True)
+            _side(p).unlink(missing_ok=True)
             return True
         except OSError as e:
             self.last_problem = f"could not remove a saved paper state: {e}"
@@ -134,13 +160,14 @@ class PaperCache:
             self._held = None
 
     # -- one question -----------------------------------------------------------
-    def before(self, prompt, fixed_tokens=None):
+    def before(self, prompt, fixed_tokens=None, paper=None, tools=None):
         """Restore the saved state for `prompt` when the slot does not hold it already. `fixed_tokens` is the
-        prompt's size in tokens, what `after` judges the reuse against. Returns a Use."""
+        prompt's size in tokens, what `after` judges the reuse against; `tools` stands for `extra` when this prompt
+        goes with other tool definitions than the usual ones. Returns a Use."""
         ident = self._identity()
         if ident is None:
             return off("off: no model state to key on")
-        use = Use(self.key(ident, prompt), ident["start"], fixed_tokens)
+        use = Use(self.key(ident, prompt, tools), ident["start"], fixed_tokens, paper)
         with self._lock:
             held, self._held = self._held, (use.start, use.key)   # the request that follows puts this prompt in the slot
         if held == (use.start, use.key):
@@ -213,6 +240,14 @@ class PaperCache:
         if earlier:
             use.note(f"not saved: an earlier save failed ({earlier})")
             return
+        if use.paper is not None:
+            try:   # before the save: a state must never be on disk without the note that lets a delete find it
+                fd = os.open(_side(f), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                with os.fdopen(fd, "w", encoding="utf-8") as out:
+                    json.dump({"paper": use.paper}, out)
+            except OSError as e:
+                self._give_up(use, f"saving the state failed: its note could not be written: {e}")
+                return
         t0 = time.monotonic()
         try:
             self._post("/slots/0?action=save", {"filename": f.name})

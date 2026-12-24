@@ -19,6 +19,11 @@ ROWS = [["Item A", "12.5", "1,234"], ["Item B", "7.25", "88%"], ["Item C", "-3.1
 XS = [72, 200, 300]
 
 
+def cut_words(words, box):
+    """The words a box cuts through (part of the word inside); the final boxes must have none."""
+    return [w[4] for w in words if T._area(w[:4]) > 0 and 0.02 < T._area(T._inter(w[:4], box)) / T._area(w[:4]) < 0.98]
+
+
 def make_pdf(path, rotate=0, caption="Table 1: Items per group.", table=True, spin=0, below=PROSE):
     """A page with a paragraph, a caption, a table of words laid out at known places, a paragraph below.
     spin 90/270 draws all of it turned on an unrotated page; rotate sets the page's /Rotate."""
@@ -98,9 +103,9 @@ def test_a_word_the_box_cuts_is_taken_whole(pdf):
     box = displayed_box(pdf, TABLE_WORDS, 0)
     box[2] = w[0] + 0.6 * (w[2] - w[0]) - T.MARGIN        # the margin box ends 60% into the word
     blocks = paper_blocks(pdf, table_bbox=box)
-    assert "1,234" in T.cut_words(words, T._table_box(blocks[2], blocks[1]))   # the plain rule cuts it
+    assert "1,234" in cut_words(words, T._table_box(blocks[2], blocks[1]))   # the plain rule cuts it
     job = job_for(pdf, blocks)
-    assert T.cut_words(words, job["box"]) == [] and "1,234" in job["words"]
+    assert cut_words(words, job["box"]) == [] and "1,234" in job["words"]
 
 
 def test_a_word_touching_the_edge_on_a_line_inside_is_taken(pdf):
@@ -112,7 +117,7 @@ def test_a_word_touching_the_edge_on_a_line_inside_is_taken(pdf):
     blocks = paper_blocks(pdf, table_bbox=box)
     assert T._snap(words, T._table_box(blocks[2], blocks[1])) != T._table_box(blocks[2], blocks[1])
     job = job_for(pdf, blocks)
-    assert "40.0" in job["words"] and T.cut_words(words, job["box"]) == []
+    assert "40.0" in job["words"] and cut_words(words, job["box"]) == []
 
 
 def test_the_edge_rule_alone_matters(pdf):
@@ -124,8 +129,8 @@ def test_the_edge_rule_alone_matters(pdf):
     box[2] = w[0] + 0.3 * (w[2] - w[0])
     near = [w2 for w2 in words if 0.5 <= T._area(T._inter(w2[:4], box)) / max(T._area(w2[:4]), 1e-9) < 1]
     assert near == []                                       # nothing at least half inside is cut
-    assert "40.0" in T.cut_words(words, box)
-    assert T.cut_words(words, T._snap(words, box)) == []
+    assert "40.0" in cut_words(words, box)
+    assert cut_words(words, T._snap(words, box)) == []
 
 
 def test_the_caption_is_never_in_the_box(pdf):
@@ -1228,93 +1233,6 @@ def test_a_reading_is_not_rejected_for_writing_values_without_the_names_the_pars
     assert not hasattr(T, "unnamed_values")
 
 
-# ---- the header check ---------------------------------------------------------------
-def head_layer(header, nrows=4):
-    """words and spans of a layer: `header` is a list of lines of (text, centre x), then nrows rows of three numbers with
-    a label word, 12 points apart; column centres COLS, labels at 40."""
-    placed = list(header) + [[(f"r{r}", 40)] + plain(r) for r in range(nrows)]
-    return grid(placed)
-
-
-def md_head(head, nrows=4, second=None):
-    lines = ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
-    if second:
-        lines.append("| " + " | ".join(second) + " |")
-    return "\n".join(lines + ["| " + " | ".join([f"r{r}"] + values(r)) + " |" for r in range(nrows)])
-
-
-def lost(header, markdown, nrows=4, **kw):
-    words, spans = head_layer(header, nrows)
-    return T.lost_header(T.parse_reading(reply(markdown))[0], words, spans, **kw)
-
-
-GROUPED = [[("Seen", 150), ("Unseen", 250)], [("Model", 40), ("Score", 100), ("Score", 200), ("Score", 300)]]
-
-
-def test_a_reading_that_leaves_out_the_group_names_has_lost_header_words():
-    dropped = md_head(["Model", "Score", "Score", "Score"])
-    assert lost(GROUPED, dropped) == ["seen", "unseen"]
-    assert lost(GROUPED, md_head(["Model", "Score", "Seen Score", "Unseen Score"])) == []
-    assert lost(GROUPED, md_head(["", "Seen", "", "Unseen"], second=["Model", "Score", "Score", "Score"])) == []   # a header row of its own
-
-
-def test_a_dropped_group_name_makes_a_reading_kept_with_its_own_reason_(monkeypatch):
-    monkeypatch.setattr(T, "CHECK_LOST_HEADER", True)
-    words, spans = head_layer(GROUPED)
-    job = {"block": "b1", "page": 1, "box": [0, 0, 1, 1], "words": words, "spans": spans, "text": "- old", "fallback": False}
-    rec = T.read_one(job, b"png", lambda b: reply(md_head(["Model", "Score", "Score", "Score"])))
-    assert (rec["status"], rec["reason"], rec["text"]) == ("kept", "lost_header", "- old")
-    rec = T.read_one(job, b"png", lambda b: reply(md_head(["Model", "Seen Score", "Unseen Score", "Score"])))
-    assert rec["status"] == "replaced"
-    monkeypatch.setattr(T, "CHECK_LOST_HEADER", False)
-    rec = T.read_one(job, b"png", lambda b: reply(md_head(["Model", "Score", "Score", "Score"])))
-    assert (rec["status"], rec["reason"]) == ("replaced", None)
-
-
-def test_by_default_a_reading_lacking_a_header_word_is_not_rejected():
-    assert T.CHECK_LOST_HEADER is False
-    words, spans = head_layer(GROUPED)
-    job = {"block": "b1", "page": 1, "box": [0, 0, 1, 1], "words": words, "spans": spans, "text": "- old", "fallback": False}
-    rec = T.read_one(job, b"png", lambda b: reply(md_head(["Model", "Score", "Score", "Score"])))
-    assert (rec["status"], rec["reason"]) == ("replaced", None)
-
-
-def test_a_word_of_the_header_is_looked_for_in_the_rows_above_the_first_data_row_only():
-    # the group names written as the first cells of the data rows (every value then sits one column off) are not header words
-    md = "| Model | Score | Score | Score |\n|---|---|---|---|\n| Seen | r0 | 0.1 | 0.2 |"
-    assert lost(GROUPED, md_head(["Model", "Score", "Score", "Score"])) == ["seen", "unseen"]
-    stray = md_head(["Model", "Score", "Score", "Score"]).replace("| r0 |", "| Seen Unseen r0 |")
-    assert lost(GROUPED, stray) == ["seen", "unseen"] and lost(GROUPED, stray, anywhere=True) == []
-
-
-def test_what_the_check_allows_for():
-    header = [[("Model", 40), ("Performance", 150), ("ﬁnal", 250), ("Éèêë", 300), ("of", 340), ("N", 360)]]
-    ok = md_head(["Model", "Performance", "final", "x"])
-    assert lost(header, ok) == []                                                         # a ligature, words under three letters, a garbled word
-    assert lost(header, md_head(["Model", "Performanse", "final", "x"])) == []          # a character different in a word of eight letters
-    assert lost(header, md_head(["Model", "Performanxe", "final", "x"])) == []
-    assert lost(header, md_head(["Model", "Perfoxmanxe", "final", "x"])) == []          # two, in a word of eleven
-    assert lost(header, md_head(["Model", "Perfxxmanxe", "final", "x"])) == ["performance"]   # three
-    assert lost([[("Model", 40), ("Acc", 150), ("Seen", 250)]], md_head(["Model", "Ace", "Seem", "x"])) == ["acc"]   # three letters: no slack; four: one
-
-
-def test_a_word_hyphenated_at_the_end_of_a_line_is_the_joined_word():
-    header = [[("Model", 40), ("Perfor-", 150)], [("mance", 150), ("Score", 250)]]
-    assert lost(header, md_head(["Model", "Performance", "Score", "x"])) == []
-    assert lost(header, md_head(["Model", "Score", "x", "y"])) == ["performance"]
-    assert lost([[("Model", 40), ("Perfor-", 150)]], md_head(["Model", "Performance", "x", "y"])) == []   # no continuation: its start is looked for
-    assert lost([[("Model", 40), ("Perfor-", 150)]], md_head(["Model", "Score", "x", "y"])) == ["perfor"]
-
-
-def test_no_evidence_is_no_lost_header():
-    words, spans = head_layer(GROUPED)
-    rows = T.parse_reading(reply(md_head(["Model", "Score", "Score", "Score"])))[0]
-    assert T.lost_header(rows, words, []) == [] and T.lost_header(rows, [], []) == []
-    other = T.parse_reading(reply("| Model | A | B | C |\n|---|---|---|---|\n| r | 91.5 | 92.5 | 93.5 |\n| r | 94.5 | 95.5 | 96.5 |"))[0]   # no number of it is in the layer
-    assert T.lost_header(other, words, spans) == []
-    assert T.lost_header([["a", "b"], ["c", "d"]], ["Seen", "Unseen"], [[0, 0, 5, 5], [6, 0, 9, 5]]) == []
-
-
 def test_a_page_set_sideways_is_checked_along_the_rows_of_the_table(tmp_path):
     # the table's text runs upward: its columns are bands of y on the page, and the rows run left to right in
     # reading order, so x of the upright frame is -y
@@ -1625,3 +1543,19 @@ def test_block_hash_follows_text_page_and_box_only():
     h = T.block_hash(b)
     assert h == T.block_hash({**b, "id": "other", "bbox": [10.02, 20, 30, 40]})   # a hundredth of a point is not a change
     assert len({h, T.block_hash({**b, "text": "- a = 2"}), T.block_hash({**b, "page": 3}), T.block_hash({**b, "bbox": [11, 20, 30, 40]})}) == 4
+
+
+def test_a_note_typed_over_a_table_is_neither_in_its_words_nor_in_its_picture(tmp_path):
+    clean = tmp_path / "clean.pdf"
+    make_pdf(clean)
+    blocks = parse_pdf(clean, tmp_path / "pkg", "p")["blocks"]
+    doc = pymupdf.open(clean)
+    table = next(b for b in blocks if b["type"] == "table")
+    x0, y0, x1, y1 = table["bbox"]
+    doc[table["page"] - 1].add_freetext_annot(pymupdf.Rect(x0 + 5, y0 + 5, x1 - 5, y1 - 5), "TYPEDNOTE 123456",
+                                              fill_color=(1, 0, 0))
+    typed = tmp_path / "typed.pdf"
+    doc.save(typed)
+    [job], [same] = T.table_jobs(typed, blocks), T.table_jobs(clean, blocks)
+    assert job["words"] == same["words"] and "TYPEDNOTE" not in job["words"]
+    assert T.render(typed, job) == T.render(clean, same)
