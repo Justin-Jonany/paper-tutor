@@ -1225,29 +1225,26 @@ def pb(i, text, y=0, page=1, type="paragraph"):
     return {"id": i, "type": type, "text": text, "page": page, "bbox": [0, y, 9, y + 9]}
 
 
-def test_an_id_is_kept_only_where_the_block_still_holds_the_quoted_text():
+def test_only_the_block_that_holds_the_quoted_text_is_named():
     at = library.place_block
     blocks = [pb("b1", "Alpha beta, gam-ma."), pb("b2", "delta"), pb("b3", "delta", 20), pb("b4", "Results", page=9)]
-    assert at(1, "beta gamma", "b1", blocks) == "b1"          # letters and digits only
-    assert at(1, "beta gamma", "b2", blocks) == "b1"          # another block has that id now: the one that holds it
-    assert at(1, "delta", "b3", blocks, [[0, 22, 5, 25]]) == "b3"
-    assert at(1, "delta", "b9", blocks) is None               # two hold it
-    assert at(1, "delta", "b9", blocks, [[0, 22, 5, 25]]) == "b3"   # where the highlight is tells them apart
-    assert at(1, "not there", "b1", blocks) is None
-    assert at(1, "delta", "b2", blocks) is None              # nothing tells them apart, so not the old one either
-    assert at(1, "", "b1", blocks) is None and at(1, "= + \u2264", "b1", [pb("b1", "unrelated")]) is None
+    assert at(1, "beta gamma", blocks) == "b1"          # letters and digits only
+    assert at(1, "delta", blocks) is None               # two hold it
+    assert at(1, "delta", blocks, [[0, 22, 5, 25]]) == "b3"   # where the highlight is tells them apart
+    assert at(1, "not there", blocks) is None
+    assert at(1, "", blocks) is None and at(1, "= + \u2264", [pb("b1", "unrelated")]) is None
     numbers = [pb("b1", "at 1600 degrees, 1.6 h"), pb("b2", "cone (6)", 20)]
-    assert at(1, "6", "b1", numbers) == "b2" and at(1, "160", "b1", numbers) is None
-    assert at(1, "1.6 h", "b9", numbers) == "b1" and at(1, "con", "b2", numbers) is None
+    assert at(1, "6", numbers) == "b2" and at(1, "160", numbers) is None
+    assert at(1, "1.6 h", numbers) == "b1" and at(1, "con", numbers) is None
     # the three wrong matches: a picture that is gone, a heading dropped here and added elsewhere, a twin gone
-    assert at(3, "a label", "b1", [pb("b4", "", 600, 3, "figure")]) is None
-    assert at(3, "Results", "b1", blocks) is None
+    assert at(3, "a label", [pb("b4", "", 600, 3, "figure")]) is None
+    assert at(3, "Results", blocks) is None
     twins = [pb("b1", "x = 1", 300), pb("b2", "x = 1", 700)]
-    assert at(1, "x = 1", "b1", twins, [[0, 100, 9, 109]]) is None
-    assert at(1, "x = 1", "b1", twins, [[0, 701, 9, 705]]) == "b2"
+    assert at(1, "x = 1", twins, [[0, 100, 9, 109]]) is None
+    assert at(1, "x = 1", twins, [[0, 701, 9, 705]]) == "b2"
     # a table's text is rows that name their columns: the words of the quoted row are all in it
     table = [pb("b5", "- Item = P; Score = 12.5\n- Item = Q; Score = 13.0", type="table")]
-    assert at(1, "Q 13.0", "b5", table) == "b5" and at(1, "Q 14.0", "b5", table) is None
+    assert at(1, "Q 13.0", table) == "b5" and at(1, "Q 14.0", table) is None
 
 
 def test_the_swap_waits_for_the_question_lock_and_the_parse_does_not(tmp_path, monkeypatch):
