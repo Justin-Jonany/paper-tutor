@@ -32,7 +32,7 @@ class StandIn:
         prog.chmod(0o755)
         for name in ("Qwen3.5-9B-Q4_K_M.gguf", "mmproj-Qwen3.5-9B-F16.gguf"):
             tiny_gguf(self.cache / name)
-        for name in ("Qwen3.8-27B-UD-IQ3_S.gguf", "mtp-Qwen3.8-27B-Q4_0.gguf", "mmproj-Qwen3.8-27B-F16.gguf"):
+        for name in ("Qwen3.8-27B-UD-IQ3_S.gguf", "mtp-Qwen3.8-27B-Q4_0.gguf"):
             tiny_gguf(self.models / name)
         self.processes = []
 

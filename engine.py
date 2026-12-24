@@ -26,8 +26,8 @@ TIGHT = 2 * GB     # a model that fits with less than this to spare loads with a
 # What start.sh passed to llama-server before the app took that over (evals/bench_speed.py copies the same flags).
 BASE_FLAGS = ["-np", "1", "--reasoning", "off", "--jinja"]
 
-# dir: "cache" (~/.cache/klavis-models) or "models" (the models folder). draft and vision are optional files:
-# draft_default / vision_default say whether they are used when present. ctx_memory is an allowance, in bytes, for
+# dir: "cache" (~/.cache/klavis-models) or "models" (the models folder). draft and vision are optional files.
+# draft_default says whether a draft is used when present. ctx_memory is an allowance, in bytes, for
 # the context window's cache on top of the files.
 # ctx is what one conversation may use. slots > 1: the server runs that many side by side on one shared cache of
 # `window` tokens (slot 0 is the chat's, the others read tables); no slot may pass ctx, and window - ctx is what the
@@ -36,12 +36,12 @@ REGISTRY = [
     {"id": "9b", "label": "Fast (9B)", "default": True,
      "description": "Answers quickly and needs less memory. Good for most questions.",
      "dir": "cache", "file": "Qwen3.5-9B-Q4_K_M.gguf", "draft": None, "vision": "mmproj-Qwen3.5-9B-F16.gguf",
-     "draft_default": False, "vision_default": True, "draft_flags": [],
+     "draft_default": False, "draft_flags": [],
      "ctx": 40960, "slots": 5, "window": 65536, "ctx_memory": 4_500_000_000, "flags": BASE_FLAGS},
     {"id": "27b", "label": "Slower, better (27B)",
      "description": "Takes longer to load and to answer and needs much more memory, but is more accurate on hard questions.",
      "dir": "models", "file": "Qwen3.8-27B-UD-IQ3_S.gguf", "draft": "mtp-Qwen3.8-27B-Q4_0.gguf",
-     "vision": "mmproj-Qwen3.8-27B-F16.gguf", "draft_default": True, "vision_default": False,
+     "vision": None, "draft_default": True,
      "draft_flags": ["--spec-type", "draft-mtp"],   # the draft file itself follows as `-md FILE`
      "ctx": 40960, "ctx_memory": 4_000_000_000, "flags": BASE_FLAGS},
 ]
@@ -299,7 +299,7 @@ class ModelManager:
                 flags += [*m["draft_flags"], "-md", str(p)]
                 files.append(p)
                 on["draft"] = True
-        if m.get("vision") and m["vision_default"]:
+        if m.get("vision"):
             p = self._path(m, "vision")
             reason = self._problem(p)
             if reason:

@@ -20,7 +20,7 @@ from fake_engine import FakeEngine
 from standin import StandIn, alive, tiny_gguf, wait_for
 from test_chats_api import ask_saved, new_chat, of, ok, req, srv  # noqa: F401  (srv is a fixture)
 
-F9, F27, D27, V27 = "Qwen3.5-9B-Q4_K_M.gguf", "Qwen3.8-27B-UD-IQ3_S.gguf", "mtp-Qwen3.8-27B-Q4_0.gguf", "mmproj-Qwen3.8-27B-F16.gguf"
+F9, F27, D27 = "Qwen3.5-9B-Q4_K_M.gguf", "Qwen3.8-27B-UD-IQ3_S.gguf", "mtp-Qwen3.8-27B-Q4_0.gguf"
 V9 = "mmproj-Qwen3.5-9B-F16.gguf"
 
 
@@ -133,7 +133,7 @@ def test_the_flags_are_the_ones_start_sh_used_and_the_files_each_model_has(rig, 
     assert a[a.index("--spec-type") + 1] == "draft-mtp" and a[a.index("-md") + 1] == str(rig.models / D27)
     assert a[a.index("-np") + 1] == "1" and a[a.index("-c") + 1] == "30000" and "--kv-unified" not in a
     assert m.table_slots() == 0 and m.table_room() is None
-    assert "--mmproj" not in a, "the 27B's vision file is not loaded by default"
+    assert "--mmproj" not in a, "the 27B is text-only"
     assert not m.loaded_has_vision() and entry(m, "27b")["features"] == {"draft": {"on": True, "note": ""}, "vision": {"on": False, "note": ""}}
 
 
