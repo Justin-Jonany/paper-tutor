@@ -46,8 +46,6 @@ def test_papers_endpoint_lists_the_library(tutor_server):
     assert p["state"] == "ready" and p["title"] == "Quadrat: Estimating Mussel Density With Few Plots"
     assert p["pages"] == 4 and p["low_quality"] is False and p["flagged_pages"] == 0 and p["error"] is None
     assert p["source"] == "upload" and p["added"] and "progress" in p
-    files = {f["name"]: f["status"] for f in p["files"]}
-    assert files["system.md"] == "ok" and files["profile.md"] == "missing" and files["main/map.md"] == "ok"
 
 
 def test_health_reports_the_engine(tutor_server, engine):

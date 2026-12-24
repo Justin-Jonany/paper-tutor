@@ -170,8 +170,8 @@ function drawPanel() {
     if (x.pictures?.regions) html += `<div class="mut" id="pictures-state">${esc(picturesLine(x.pictures))}</div>`;
     html += `<h3>Files and text loaded, in order</h3><table class="f">`;
     for (const it of x.items) {
-      const cls = it.status === "missing" || it.status === "error" ? "missing" : it.status === "dropped" ? "dropped" : it.status === "search-only" ? "so" : "";
-      const label = it.status === "error" ? "UNREADABLE: " + esc(it.reason || "") : it.status === "missing" ? "MISSING" : it.status === "search-only" ? "search only" : it.status === "dropped" ? "dropped" : "loaded";
+      const cls = it.status === "missing" || it.status === "error" ? "missing" : it.status === "dropped" ? "dropped" : "";
+      const label = it.status === "error" ? "UNREADABLE: " + esc(it.reason || "") : it.status === "missing" ? "MISSING" : it.status === "dropped" ? "dropped" : "loaded";
       html += `<tr class="${cls}"><td>${esc(it.name)}</td><td>${label}</td><td class="n">${it.status === "loaded" || it.status === "dropped" ? fmt(it.tokens) : ""}</td></tr>`;
     }
     html += `</table>`;

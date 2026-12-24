@@ -126,7 +126,7 @@ button.cite:hover{background:var(--hover)}
 #panel h2{font-size:14px;margin:0 0 6px}#panel h3{font-size:13px;margin:14px 0 4px}
 table.f{width:100%;border-collapse:collapse}table.f td{padding:2px 4px;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
 td.n{text-align:right;font-variant-numeric:tabular-nums}
-.missing{color:var(--bad);font-weight:600}.dropped{color:var(--warn)}.so{color:var(--mut)}
+.missing{color:var(--bad);font-weight:600}.dropped{color:var(--warn)}
 .bar{height:8px;background:var(--line);border-radius:4px;overflow:hidden;margin:3px 0}.bar i{display:block;height:100%;background:var(--acc)}
 .bar.over i{background:var(--bad)}
 details{border:1px solid var(--line);border-radius:6px;padding:4px 8px;margin:4px 0}

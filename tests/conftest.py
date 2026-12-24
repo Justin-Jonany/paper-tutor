@@ -28,11 +28,8 @@ expect.set_options(timeout=20_000)
 PAPER_ID = "2608.26762"
 
 
-# No notes ship, so the tests give tutor.py a notes entry that matches
-# tests/fixtures/context: profile.md and absent.md do not exist, to exercise the
-# missing-file notices; qa.md is search-only.
+# profile.md does not exist in tests/fixtures/context, to exercise the missing-file notices.
 TEST_ALWAYS = ["system.md", "profile.md"]
-TEST_NOTES = {"dir": "main", "loaded": ["map.md", "numbers.md", "absent.md"], "search_only": ["qa.md"]}
 
 # A 1x1 PNG, the stand-in for a figure crop.
 PNG = bytes.fromhex("89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c6360f8cfc000"
@@ -143,7 +140,6 @@ def app(engine, data_dir, context_dir, monkeypatch):
     monkeypatch.setattr(tutor, "CFG", {**tutor.CFG, "engine": engine.url, "data_dir": data_dir,
                                        "context_dir": context_dir})
     monkeypatch.setattr(tutor, "ALWAYS", TEST_ALWAYS)
-    monkeypatch.setattr(tutor, "NOTES", {PAPER_ID: TEST_NOTES})
     monkeypatch.setattr(tutor, "_tok_cache", {})
     monkeypatch.setattr(tutor, "_lib", None)
     monkeypatch.setattr(tutor, "_index", {"sig": None, "docs": [], "df": Counter(), "avg": 1})
@@ -200,14 +196,12 @@ def ask(question, history=()):
     return {"paper": PAPER_ID, "messages": [*history, {"role": "user", "content": question}]}
 
 
-# Runs tutor.py's main() with the fixture notes, since a separate process cannot be monkeypatched.
+# Runs tutor.py's main() with the fixture files, since a separate process cannot be monkeypatched.
 LAUNCH = """
 import json, sys
 sys.path.insert(0, sys.argv[1])
 import tutor
-always, pid, notes = json.loads(sys.argv[2])
-tutor.ALWAYS[:] = always
-tutor.NOTES[pid] = notes
+tutor.ALWAYS[:] = json.loads(sys.argv[2])
 sys.argv = ["tutor.py", *sys.argv[3:]]
 tutor.main()
 """
@@ -227,7 +221,7 @@ def start_tutor(engine, data_dir, context_dir):
         for attempt in range(port_tries):
             port = free_port()
             proc = subprocess.Popen(
-                [sys.executable, "-c", LAUNCH, str(ROOT), json.dumps([TEST_ALWAYS, PAPER_ID, TEST_NOTES]),
+                [sys.executable, "-c", LAUNCH, str(ROOT), json.dumps(TEST_ALWAYS),
                  *([] if managed else ["--engine", engine_url or engine.url]), "--port", str(port),
                  "--data-dir", str(data or data_dir), "--context-dir", str(context_dir), "--quiet", *extra],
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env)

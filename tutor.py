@@ -62,12 +62,9 @@ CFG = {
     "paper_cache_bytes": 20 * 1000 ** 3,   # cap on the saved processed papers (disk; decimal GB as macOS shows disk); 0 turns it off
 }
 
-# Notes files are optional: a path listed here that does not exist is reported
-# as MISSING. NOTES maps a paper id to {"dir": ..., "loaded": [...], "search_only": [...]};
-# a paper without an entry has no notes, and none ship. system.md is always loaded.
+# A file listed here that does not exist is reported as MISSING.
 ALWAYS = ["system.md"]
 LEAN_ALWAYS = ["lean.md"]   # the lean prompt's instructions take the place of ALWAYS
-NOTES = {}
 # Sections dropped first when the fixed prompt is over its limit, in this order.
 DROP_ORDER = [
     ("related work", re.compile(r"related work|prior work|literature", re.I)),
@@ -562,12 +559,9 @@ SEARCH = make_search(EMBED)
 # ---- fixed prompt -----------------------------------------------------------
 def build_fixed(pid):
     """Return (text, items, dropped, notices). Items are the panel rows."""
-    spec = NOTES.get(pid, {})
     parts = []   # dicts: name, kind, text|None, status
     for f in ALWAYS:
         parts.append({"name": f, "kind": "file", "rel": f})
-    for f in spec.get("loaded", []):
-        parts.append({"name": f"{spec['dir']}/{f}", "kind": "file", "rel": f"{spec['dir']}/{f}"})
     paper = load_paper(pid)
     if paper is None:
         raise EngineError(f"paper {pid!r} is not ready")
@@ -670,10 +664,6 @@ def build_fixed(pid):
                       **({"reason": p["reason"]} if p["status"] == "error" else {})})
     if notice:
         items.append({"name": notice["name"], "status": "loaded", "tokens": notice["tokens"]})
-    for f in spec.get("search_only", []):
-        st = note_state(f"{spec['dir']}/{f}")[0]
-        items.append({"name": f"{spec['dir']}/{f}", "tokens": 0,
-                      "status": {"ok": "search-only"}.get(st, st)})
     return text, items, dropped, measured
 
 
@@ -687,10 +677,8 @@ def build_lean(pid):
     paper = load_paper(pid)
     if paper is None:
         raise EngineError(f"paper {pid!r} is not ready")
-    spec = NOTES.get(pid, {})
-    files = LEAN_ALWAYS + [f"{spec['dir']}/{f}" for f in spec.get("loaded", [])]
     texts, items = [], []
-    for rel in files:
+    for rel in LEAN_ALWAYS:
         state, body = note_state(rel)
         if state == "ok":
             texts.append(f"=== FILE: {rel} ===\n{body.strip()}")
@@ -875,9 +863,8 @@ def tool_search(args, pid):
         return Rejected("search needs a query.")
     scope = args.get("scope") or "selected"
     ix = get_index()
-    notedir = NOTES.get(pid, {}).get("dir")
     if scope == "selected":
-        docs = [d for d in ix["docs"] if d["paper"] == pid or (notedir and d["notedir"] == notedir)]
+        docs = [d for d in ix["docs"] if d["paper"] == pid]
     elif scope == "notes":
         docs = [d for d in ix["docs"] if d["notedir"]]
     elif scope == "papers":
@@ -2625,7 +2612,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def paper_entry(meta, counts=None):
-    """What the page needs to know about one paper; notes file states only matter once it is ready. `chats` and
+    """What the page needs to know about one paper. `chats` and
     `highlights` say what deleting the paper would remove (null when saved chats are unavailable)."""
     entry = {k: meta.get(k) for k in ENTRY_KEYS}
     entry["title_custom"] = bool(meta.get("title_custom"))
@@ -2637,11 +2624,6 @@ def paper_entry(meta, counts=None):
     entry["tables"] = tables_info(meta["id"]) if meta.get("state") == "ready" else None
     if meta.get("state") == "ready":
         entry["prepare"] = PREP.state(meta["id"]) if PREP is not None else None
-        spec = NOTES.get(meta["id"], {})
-        files = [{"name": f, "status": note_state(f)[0]} for f in ALWAYS]
-        files += [{"name": f"{spec['dir']}/{f}", "status": note_state(f"{spec['dir']}/{f}")[0]}
-                  for f in spec.get("loaded", []) + spec.get("search_only", [])]
-        entry["files"] = files
     return entry
 
 
