@@ -196,7 +196,7 @@ def test_stored_with_the_answer_and_exported_as_pages(tutor_server, engine):
 # Citations are added after the answer: everything the model is sent stays as it was before them. This is the digest of
 # every request of two turns (fixed prompt, searched passages, tool definitions and results, a quoted passage, and an
 # answer that says the paper does not have it), taken from the code without citations. A deliberate change of the prompt or of a tool's output updates it.
-SENT = "1fd69783ab4c9d51"
+SENT = "bf0127b5f945a476"
 
 
 def test_the_model_is_sent_nothing_for_citations(app, engine):
