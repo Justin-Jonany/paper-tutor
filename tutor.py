@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Local paper tutor: a small web app in front of an OpenAI-compatible engine
 (llama-server). Its papers are the ready ones in the library (library.py, which
-needs PyMuPDF; the rest is standard library). The only outside request is an
-arXiv download the user asks for.
+needs PyMuPDF; the rest is standard library). What leaves the machine is
+what the reader asks for: an arXiv download, and a paper sent to Claude by Prepare.
 
     python3 tutor.py --port 8765 --model 9b                          # launches llama-server itself (engine.py)
     python3 tutor.py --engine http://127.0.0.1:8080 --port 8765      # uses an engine that is already running

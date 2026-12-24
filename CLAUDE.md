@@ -4,7 +4,7 @@ A local research-paper reader: a PDF viewer beside a chat, local models served b
 
 ## Where code lives
 
-- `tutor.py`: the HTTP server, the fixed prompt and its budget, search, tools and the chat turn. It never takes a path or file name from a request.
+- `tutor.py`: the HTTP server, the fixed prompt and its budget, search, tools and the chat turn. A name from a request is used only after a strict pattern check, or inside `web/`.
 - `engine.py`: the model manager (`REGISTRY`) and the embedding server. It stops only the programs it started, never by name or port.
 - `library.py`: one folder per paper, parsed in child processes; turns `blocks.json` into what `tutor.py` reads. A paper id is never joined into a path unchecked.
 - `pdfparse.py`: PDF to `blocks.json` and figure crops, rules only. Never decides anything from a paper's topic.
@@ -12,7 +12,7 @@ A local research-paper reader: a PDF viewer beside a chat, local models served b
 - `retrieval.py`: search over one paper, by words and by meaning. A result is always a place in the paper, never a pack's note.
 - `citations.py`: picks the passage that fits each sentence of an answer, after it is written. The model is never asked to cite.
 - `chats.py`: saved chats and highlights in `data/chats.db`. Never deletes a branch or an unreadable file.
-- `regionpic.py`: the picture of a region the reader dragged. The page sends a box, never image bytes or a path.
+- `regionpic.py`: the picture of a region the reader dragged. The model's picture is rendered here from the library's PDF, from a page and a box only; the crop the page uploads is for display.
 - `papercache.py`: saved processed papers in `data/slots`. A failure never fails an answer.
 - `tableread.py`: reads a table from its picture and checks every number against the PDF. A reading that fails the check is not used.
 - `tablequeue.py`: reads tables in the background, giving way to questions. Never loads or switches a model.
@@ -27,6 +27,7 @@ A local research-paper reader: a PDF viewer beside a chat, local models served b
 
 ## Which doc to open
 
+- `README.md`: purpose, flow, techniques, evaluation and set-up, for a reader new to the project.
 - `DECISIONS.md`: settled decisions and the status log, in this repo.
 - `~/Handoffs/paper-tutor-product.md`: the plan still under discussion (outside the repo; it moves into the repo once settled).
 

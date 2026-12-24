@@ -270,7 +270,8 @@ class Library:
 
     def _pack_tables(self, pid, data):
         """{block id: rows} of the corrected tables in the paper's pack (prepare.py checked each against the PDF's
-        text layer before storing it), when the pack was made by Claude from these very blocks."""
+        text layer before storing it), when the pack was made by Claude from these very blocks. The only part of
+        a pack that a paper loaded whole uses."""
         pack = self.current_pack(pid, data)
         if not pack or pack.get("by") != "claude":
             return {}

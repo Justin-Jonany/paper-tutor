@@ -284,9 +284,6 @@ export function closePdf() {
   $("vempty").hidden = false;
 }
 
-// For tests and later stages: the viewer's parts.
-
-
 // What the selection, highlight and region code needs: which paper is open, where a page is on screen and at what scale.
 const rendered = new Set();
 export const onPageRendered = (fn) => rendered.add(fn);   // called with the page number each time a page has been drawn
