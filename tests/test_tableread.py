@@ -19,6 +19,11 @@ ROWS = [["Item A", "12.5", "1,234"], ["Item B", "7.25", "88%"], ["Item C", "-3.1
 XS = [72, 200, 300]
 
 
+def cut_words(words, box):
+    """The words a box cuts through (part of the word inside); the final boxes must have none."""
+    return [w[4] for w in words if T._area(w[:4]) > 0 and 0.02 < T._area(T._inter(w[:4], box)) / T._area(w[:4]) < 0.98]
+
+
 def make_pdf(path, rotate=0, caption="Table 1: Items per group.", table=True, spin=0, below=PROSE):
     """A page with a paragraph, a caption, a table of words laid out at known places, a paragraph below.
     spin 90/270 draws all of it turned on an unrotated page; rotate sets the page's /Rotate."""
@@ -98,9 +103,9 @@ def test_a_word_the_box_cuts_is_taken_whole(pdf):
     box = displayed_box(pdf, TABLE_WORDS, 0)
     box[2] = w[0] + 0.6 * (w[2] - w[0]) - T.MARGIN        # the margin box ends 60% into the word
     blocks = paper_blocks(pdf, table_bbox=box)
-    assert "1,234" in T.cut_words(words, T._table_box(blocks[2], blocks[1]))   # the plain rule cuts it
+    assert "1,234" in cut_words(words, T._table_box(blocks[2], blocks[1]))   # the plain rule cuts it
     job = job_for(pdf, blocks)
-    assert T.cut_words(words, job["box"]) == [] and "1,234" in job["words"]
+    assert cut_words(words, job["box"]) == [] and "1,234" in job["words"]
 
 
 def test_a_word_touching_the_edge_on_a_line_inside_is_taken(pdf):
@@ -112,7 +117,7 @@ def test_a_word_touching_the_edge_on_a_line_inside_is_taken(pdf):
     blocks = paper_blocks(pdf, table_bbox=box)
     assert T._snap(words, T._table_box(blocks[2], blocks[1])) != T._table_box(blocks[2], blocks[1])
     job = job_for(pdf, blocks)
-    assert "40.0" in job["words"] and T.cut_words(words, job["box"]) == []
+    assert "40.0" in job["words"] and cut_words(words, job["box"]) == []
 
 
 def test_the_edge_rule_alone_matters(pdf):
@@ -124,8 +129,8 @@ def test_the_edge_rule_alone_matters(pdf):
     box[2] = w[0] + 0.3 * (w[2] - w[0])
     near = [w2 for w2 in words if 0.5 <= T._area(T._inter(w2[:4], box)) / max(T._area(w2[:4]), 1e-9) < 1]
     assert near == []                                       # nothing at least half inside is cut
-    assert "40.0" in T.cut_words(words, box)
-    assert T.cut_words(words, T._snap(words, box)) == []
+    assert "40.0" in cut_words(words, box)
+    assert cut_words(words, T._snap(words, box)) == []
 
 
 def test_the_caption_is_never_in_the_box(pdf):

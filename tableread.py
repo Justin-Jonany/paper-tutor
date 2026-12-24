@@ -120,11 +120,6 @@ def _snap(words, box):
     return [x0, y0, x1, y1]
 
 
-def cut_words(words, box):
-    """The words a box cuts through (part of the word inside); the final boxes must have none."""
-    return [w[4] for w in words if _area(w[:4]) > 0 and 0.02 < _area(_inter(w[:4], box)) / _area(w[:4]) < 0.98]
-
-
 def _table_box(tb, cap):
     """The parser's table box plus a margin, never reaching into its caption block."""
     r = tb["bbox"]
