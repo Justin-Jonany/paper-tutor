@@ -216,6 +216,11 @@ For the long paper, add its PDF too and pass `--set long` to `run.py` (and its g
 - Scanned pages without a text layer are flagged, not read.
 - Table labels can still come out wrong even when every number is right.
 
+## Future work
+
+- **Questions about figures.** The final test had only two, about one paper, and both were wrong in all six runs. The 27B gets no pictures, so it could only say it could not tell. The 9B can see pictures but opened the figure in two of its six answers, and misread it both times. A first step to try: attach the figure whenever a question is about one, instead of leaving it to the model to ask.
+- **A new held-out set** to measure that fairly, with more figure questions and more long papers, and several runs per setup. The current one is used up.
+
 ## Map of the code
 
 - `tutor.py`: web server, prompt, tools and chat turn. `engine.py`: starts and switches the model servers.
