@@ -78,7 +78,6 @@ HELD_WHY = "waiting while Claude prepares this paper"
 KEPT_WHY = {"unverified_numbers": "a number did not match the PDF", "lost_numbers": "numbers were missing from the reading",
             "length": "the reading ran too long", "degenerate": "the reading ran on with empty or repeated rows", "empty": "the reading was empty", "not_a_table": "the reading was not a table",
             "ragged": "the reading was not a clean table", "shifted_columns": "values sat under the wrong column names",
-            "lost_header": "words of the table's header were missing from the reading",
             "reader_failed": "the reader failed",
             "render_failed": "the picture could not be made", "too_large": "the table was too large to read",
             "unknown": "no reason was kept"}
