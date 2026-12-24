@@ -31,6 +31,17 @@ N_QUESTIONS = 25
 N_FOLLOWUPS = 3
 MIN_PARAPHRASED = 6
 MIN_PARAPHRASED_CATEGORIES = 3
+# The "long" set: one set of questions for a long paper, with its own categories and counts.
+LONG_SPLITS = {
+    "2607.27584": "dev",
+    "2608.09064": "heldout",
+}
+LONG_COUNTS = {"single_fact": 2, "table_lookup": 2, "method_why": 2, "cross_section": 2,
+               "appendix_only": 1, "not_in_paper": 1, "figure": 2, "explain": 2, "multi": 1}
+LONG_N_QUESTIONS = 15
+LONG_MIN_PARAPHRASED = 4
+# Categories whose answer is assembled from 'part' locations instead of one 'primary'.
+PART_CATEGORIES = ("cross_section", "explain", "multi")
 QUOTE_MIN, QUOTE_MAX = 20, 400
 ROLES = ("primary", "equivalent", "part")
 PARA_OVERLAP_WARN = 0.5
@@ -438,12 +449,13 @@ def check_common(r, where, q, paper, category, followup=False):
         if q["cited_single"]:
             r.err(where, "not_in_paper must have cited_single false")
         return locs, required
-    if cat == "cross_section":
-        check_parts(r, where, locs, raw)
+    if cat in PART_CATEGORIES:
+        # only cross_section needs its parts apart; an explanation or a double question may sit in one section
+        check_parts(r, where, locs, raw, cat, apart=cat == "cross_section")
         if nprim:
-            r.err(where, "cross_section must not have a 'primary' location; use role 'part' (and 'equivalent' with the part number)")
+            r.err(where, "%s must not have a 'primary' location; use role 'part' (and 'equivalent' with the part number)" % cat)
         if q["cited_single"]:
-            r.err(where, "cross_section must have cited_single false")
+            r.err(where, "%s must have cited_single false" % cat)
     else:
         if npart:
             r.err(where, "role 'part' is only for cross_section")
@@ -457,24 +469,24 @@ def check_common(r, where, q, paper, category, followup=False):
     return locs, required
 
 
-def check_parts(r, where, locs, raw):
+def check_parts(r, where, locs, raw, cat, apart):
     parts = [l for l in locs if l["role"] == "part"]
     if len(parts) < 2:
-        r.err(where, "cross_section needs 2+ 'part' locations (got %d)" % len(parts))
-    elif len({l["key"] for l in parts}) < 2:
+        r.err(where, "%s needs 2+ 'part' locations (got %d)" % (cat, len(parts)))
+    elif apart and len({l["key"] for l in parts}) < 2:
         r.err(where, "cross_section parts must come from different top-level sections")
     if len(locs) != len(raw):
         return
     for l in locs:
         if l["part"] is None:
-            r.err(where, "every cross_section location needs an integer 'part' (section %d has none)" % l["index"])
+            r.err(where, "every %s location needs an integer 'part' (section %d has none)" % (cat, l["index"]))
     nums = [l["part"] for l in parts]
     if None not in nums and sorted(nums) != list(range(1, len(parts) + 1)):
         r.err(where, "role 'part' items must have distinct part numbers 1..%d (got %s)" % (len(parts), nums))
     for l in locs:
         if l["role"] == "equivalent" and l["part"] is not None and l["part"] not in nums:
             r.err(where, "equivalent in section %d names part %d, which no 'part' item has" % (l["index"], l["part"]))
-    if None in nums:
+    if None in nums or not apart:
         return
     # An equivalent can replace a part on its own, so a section that holds some location of every part
     # answers the whole item even when the 'part' quotes sit in different sections.
@@ -520,7 +532,8 @@ def check_table_row(r, where, required, locs):
 
 
 def check_numbers(r, where, required, locs, note, category):
-    if category == "not_in_paper":
+    # a figure answer is read off the picture, so its numbers are in no quote; the note says what to read
+    if category in ("not_in_paper", "figure"):
         return
     quote_nums = set()
     for l in locs:
@@ -553,7 +566,7 @@ def check_equivalents(r, where, required, locs, note, category):
         if l["role"] not in ("equivalent", "part"):
             continue
         qn = extract_numbers(l["quote"])
-        if category == "cross_section":
+        if category in PART_CATEGORIES:
             # numbers owed by this location's part: those in the part's own role=part quote
             owed = req & set().union(*[extract_numbers(x["quote"]) for x in locs
                                        if x["role"] == "part" and x["part"] == l["part"]])
@@ -590,6 +603,26 @@ def check_equivalents(r, where, required, locs, note, category):
 
 # --------------------------------------------------------------- the checker
 
+def check_multi(r, where, required, locs):
+    """multi: each thing asked has its own required points, tied to its part by a letter."""
+    nums = {l["part"] for l in locs if l["role"] == "part" and l["part"] is not None}
+    want = {chr(ord("A") + n - 1) for n in nums if 1 <= n <= 26}
+    got = [re.match(r"Part ([A-Z]): ", f) for f in required]
+    if not all(got) or {m.group(1) for m in got} != want:
+        r.err(where, "multi: every required entry starts 'Part X: ' and each part has one (part 1 = A, 2 = B, ...); "
+                     "parts need %s" % sorted(want))
+        return
+    nums = {}  # part letter -> numbers in its quotes and equivalents
+    for l in locs:
+        if l["part"] in range(1, 27):
+            nums.setdefault(chr(ord("A") + l["part"] - 1), set()).update(extract_numbers(l["quote"]))
+    for fact, m in zip(required, got):
+        own = m.group(1)
+        others = set().union(*(v for k, v in nums.items() if k != own))
+        for n in sorted((extract_numbers(fact[m.end():]) - nums.get(own, set())) & others):
+            r.err(where, "multi: number %s of a Part %s point is quoted only for another part" % (n, own))
+
+
 def validate(paper_d, g):
     """Return (errors, warnings) lists of formatted lines."""
     r = Report()
@@ -604,19 +637,24 @@ def validate(paper_d, g):
         r.err("file", "schema_version must be 1")
     if g["paper"] != paper.id:
         r.err("file", "paper %r does not match paper JSON id %r" % (g["paper"], paper.id))
-    if paper.id not in SPLITS:
-        r.err("file", "paper %r is not one of the known papers %s" % (paper.id, sorted(SPLITS)))
-    expect_split = SPLITS.get(paper.id)
+    long = paper.id in LONG_SPLITS
+    splits = LONG_SPLITS if long else SPLITS
+    if paper.id not in splits:
+        r.err("file", "paper %r is not one of the known papers %s" % (paper.id, sorted({**SPLITS, **LONG_SPLITS})))
+    expect_split = splits.get(paper.id)
     if expect_split and g["split"] != expect_split:
         r.err("file", "split must be %r for %s, got %r" % (expect_split, paper.id, g["split"]))
     if g["split"] not in ("dev", "heldout"):
         r.err("file", "split must be 'dev' or 'heldout'")
 
     qs, fs = g["questions"], g["followups"]
-    if len(qs) != N_QUESTIONS:
-        r.err("file", "expected %d questions, got %d" % (N_QUESTIONS, len(qs)))
-    if len(fs) != N_FOLLOWUPS:
-        r.err("file", "expected %d followups, got %d" % (N_FOLLOWUPS, len(fs)))
+    n_questions, n_followups = (LONG_N_QUESTIONS, 0) if long else (N_QUESTIONS, N_FOLLOWUPS)
+    min_paraphrased = LONG_MIN_PARAPHRASED if long else MIN_PARAPHRASED
+    categories = list(LONG_COUNTS) if long else CATEGORIES
+    if len(qs) != n_questions:
+        r.err("file", "expected %d questions, got %d" % (n_questions, len(qs)))
+    if len(fs) != n_followups:
+        r.err("file", "expected %d followups, got %d" % (n_followups, len(fs)))
 
     pool = []  # (where, text) for duplicate detection
     cat_count = {}
@@ -634,7 +672,7 @@ def validate(paper_d, g):
         if q["split"] != g["split"]:
             r.err(where, "split %r != file split %r" % (q["split"], g["split"]))
         cat = q["category"]
-        if cat not in CATEGORIES:
+        if cat not in categories:
             r.err(where, "unknown category %r" % cat)
             continue
         cat_count[cat] = cat_count.get(cat, 0) + 1
@@ -642,6 +680,10 @@ def validate(paper_d, g):
         note = (q.get("note") or "").strip() if isinstance(q.get("note"), str) else ""
         check_numbers(r, where, required, locs, note, cat)
         check_category_rules(r, where, cat, locs, paper)
+        if cat == "figure" and len(note) < 15:
+            r.err(where, "figure needs a 'note' (15+ chars) saying what must be read from the picture")
+        if cat == "multi":
+            check_multi(r, where, required, locs)
         if cat == "table_lookup":
             check_table_row(r, where, required, locs)
         if q["paraphrased"]:
@@ -659,14 +701,14 @@ def validate(paper_d, g):
         if cat != "not_in_paper":
             warn_collisions(r, where, required, locs, paper, cat)
 
-    exp = COUNTS if paper.has_appendix else COUNTS_NO_APPENDIX
-    for cat in CATEGORIES:
-        if cat_count.get(cat, 0) != exp[cat] and len(qs) == N_QUESTIONS:
+    exp = LONG_COUNTS if long else COUNTS if paper.has_appendix else COUNTS_NO_APPENDIX
+    for cat in categories:
+        if cat_count.get(cat, 0) != exp[cat] and len(qs) == n_questions:
             r.err("file", "category %s: expected %d, got %d%s" % (
                 cat, exp[cat], cat_count.get(cat, 0),
                 "" if paper.has_appendix else " (paper has no appendix)"))
-    if len(para_cats) < MIN_PARAPHRASED:
-        r.err("file", "need at least %d paraphrased=true questions, got %d" % (MIN_PARAPHRASED, len(para_cats)))
+    if len(para_cats) < min_paraphrased:
+        r.err("file", "need at least %d paraphrased=true questions, got %d" % (min_paraphrased, len(para_cats)))
     elif len(set(para_cats)) < MIN_PARAPHRASED_CATEGORIES:
         r.err("file", "paraphrased questions must span at least %d categories, got %d"
               % (MIN_PARAPHRASED_CATEGORIES, len(set(para_cats))))
@@ -717,10 +759,19 @@ def check_followup(r, where, t2, paper):
     return locs, required
 
 
+# A caption label at the start of the quote (after panel letters, if any). Anchored, so that prose
+# which only mentions a figure is not taken for its caption.
+_CAPTION = re.compile(r"(?:\([a-z]\)\s*)*fig(?:ure|\.)?\s*(?:[A-Z]\.?)?\d+(?:\.\d+)*\s*[:.|]", re.I)
+
+
 def check_category_rules(r, where, cat, locs, paper):
     if not locs:
         return
     prim = [l for l in locs if l["role"] == "primary"]
+    if cat == "figure":
+        for l in prim:
+            if not _CAPTION.match(l["quote"]):
+                r.err(where, "figure primary must quote the figure's caption ('Figure N ...')")
     if cat == "table_lookup":
         if prim and prim[0]["table"] is None:
             r.err(where, "table_lookup primary location must name a table")
@@ -750,7 +801,7 @@ def warn_collisions(r, where, required, locs, paper, cat):
             r.warn(where, "appendix_only number(s) %s also appear in main-text sections %s; "
                    "confirm the answer truly needs the appendix" % (sorted(nums & set().union(
                        *[extract_numbers(paper.texts[i]) for i in hits])), hits[:6]))
-    if cat == "cross_section":
+    if cat in PART_CATEGORIES:
         groups = {}
         for l in locs:
             if l["part"] is not None:

@@ -1,0 +1,592 @@
+{
+ "schema_version": 1,
+ "paper": "2607.27584",
+ "split": "dev",
+ "questions": [
+  {
+   "id": "2607.27584-q01",
+   "paper": "2607.27584",
+   "split": "dev",
+   "category": "single_fact",
+   "question": "after the whole thing was over, did the state change anything about who handles this kind of crisis?",
+   "answer_key": "Yes. The Governor issued an executive order moving energy emergency response management from the Michigan Energy Agency to the Michigan Public Service Commission, and commissioned an assessment of the state's energy resources from the Commission.",
+   "required": [
+    "an executive order moved energy emergency management from the Michigan Energy Agency to the Michigan Public Service Commission (MPSC)"
+   ],
+   "forbidden": [
+    "That emergency management moved to the utility (Consumers Energy)",
+    "That the state made thermostat reductions mandatory"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 12,
+     "section_title": "6 Conclusion",
+     "table": null,
+     "quote": "After the crisis, the Governor of Michigan issued an executive order transferring energy emergency response management from the Michigan Energy Agency to the Michigan Public Service Commission (MPSC) and commissioned an assessment of Michigan energy resources from the MPSC (MPSC, 2019a).",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "none",
+   "cited_single": true,
+   "paraphrased": true
+  },
+  {
+   "id": "2607.27584-q02",
+   "paper": "2607.27584",
+   "split": "dev",
+   "category": "single_fact",
+   "question": "why 65 degrees specifically? was there some calculation behind that number",
+   "answer_key": "There was no calculation. Officials believed 65 F was achievable, comfortable and likely lower than the usual setting, but the number was chosen arbitrarily.",
+   "required": [
+    "the number was chosen arbitrarily (not calculated)",
+    "officials believed 65 F was achievable, comfortable and likely below the usual setting"
+   ],
+   "forbidden": [
+    "That the number was derived from a model of gas demand or pipeline pressure",
+    "That the number was chosen as the average setting in the data"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 2,
+     "section_title": "2 Polar vortex and natural gas fire events",
+     "table": null,
+     "quote": "Conversations with the Michigan State Police Emergency Management and Homeland Security department and Consumers Energy indicated that officials believed 65∘F was achievable, comfortable, and likely to be lower than the usual thermostat setting, but the number was chosen arbitrarily.",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "1 of 2 required facts = partial",
+   "cited_single": true,
+   "paraphrased": false
+  },
+  {
+   "id": "2607.27584-q03",
+   "paper": "2607.27584",
+   "split": "dev",
+   "category": "table_lookup",
+   "question": "how big were the homes on average in michigan compared with the other states, in square feet?",
+   "answer_key": "Michigan homes averaged 2,387.18 sq ft and control-state homes 2,545.96 sq ft, so Michigan homes were smaller.",
+   "required": [
+    "Michigan: 2,387.18 sq ft",
+    "control states: 2,545.96 sq ft"
+   ],
+   "forbidden": [
+    "That Michigan homes were larger",
+    "1,033.94 and 1,138.21 given as the averages (those are standard deviations)"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 4,
+     "section_title": "4 Smart thermostat data and research design",
+     "table": "Table 1",
+     "quote": "- Sq ft; (1) / Michigan / Mean/SD = 2,387.18; (2) / Controls / Mean/SD = 2,545.96; (3) / Difference / Diff./t-stat = 158.78**",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "1 of 2 required facts = partial",
+   "cited_single": true,
+   "paraphrased": false
+  },
+  {
+   "id": "2607.27584-q04",
+   "paper": "2607.27584",
+   "split": "dev",
+   "category": "table_lookup",
+   "question": "for people who got their smart thermostat in 2016, whats the estimated change in thermostat setting?",
+   "answer_key": "For 2016 adopters the Michigan x Post estimate is -1.223 F, a drop of about 1.2 degrees.",
+   "required": [
+    "-1.223 F"
+   ],
+   "forbidden": [
+    "-1.152 (the pre-2016 adopters)",
+    "-1.027 (the 2017 adopters)",
+    "-1.081 (the 2018 adopters)"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 24,
+     "section_title": "H.1 Selection",
+     "table": "Table 18",
+     "quote": "- VARIABLES = Michigan x Post; (1) / Pre-2016 adopters = -1.152**; (2) / 2016 adopters = -1.223**; (3) / 2017 adopters = -1.027**; (4) / 2018 adopters = -1.081**",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "none",
+   "cited_single": true,
+   "paraphrased": false
+  },
+  {
+   "id": "2607.27584-q05",
+   "paper": "2607.27584",
+   "split": "dev",
+   "category": "method_why",
+   "question": "why is it ok to use how long the furnace fan ran as a stand-in for how much gas got burned?",
+   "answer_key": "Standard furnaces run at essentially one speed. When the thermostat is turned down the furnace stays off while the home cools, then runs at full speed only briefly to hold the new temperature, so fan run time tracks gas use.",
+   "required": [
+    "standard furnaces run at essentially one speed",
+    "with a lower setting the furnace stays off while the home cools, saving energy"
+   ],
+   "forbidden": [
+    "That the fan run time was calibrated against household gas meter readings",
+    "That household-level gas consumption data were used"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 4,
+     "section_title": "4 Smart thermostat data and research design",
+     "table": null,
+     "quote": "When the thermostat setting is reduced, the home cools to the new setting and the furnace does not run, saving energy. When the indoor temperature goes below the new thermostat setting, the furnace runs again at full speed for a short period to maintain the indoor temperature. Thus, furnace fan running time is our best proxy for natural gas consumption (Meier et al., 2019).",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "1 of 2 required facts = partial",
+   "cited_single": true,
+   "paraphrased": false,
+   "note": "The one-speed fact is in the sentence just before the quote, in the same paragraph."
+  },
+  {
+   "id": "2607.27584-q06",
+   "paper": "2607.27584",
+   "split": "dev",
+   "category": "method_why",
+   "question": "couldn't the cold-house vs warm-house differences just be people drifting back to average? how did they rule that out",
+   "answer_key": "They ran the same heterogeneity regression on the placebo cold wave of January 20-21, when there was no request. Those estimates are small, show no similar pattern and are almost all insignificant, so mean reversion is rejected. (The main regression also lets time trends differ by expected setting.)",
+   "required": [
+    "they re-ran the heterogeneity analysis on the earlier placebo cold wave that had no emergency request",
+    "the placebo estimates are small, show no such pattern and are (nearly all) not significant"
+   ],
+   "forbidden": [
+    "That they ruled it out only by adding household fixed effects",
+    "That the placebo showed the same pattern"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 10,
+     "section_title": "5.3.1 Reference point effect",
+     "table": null,
+     "quote": "we estimate equation 7 using the placebo cold wave event. Appendix section F.3 displays the results of the placebo analysis. The estimates from the placebo analysis are small, do not display similar patterns, and are statistically insignificant except for one coefficient, which leads us to reject mean reversion",
+     "role": "primary"
+    },
+    {
+     "section_index": 21,
+     "section_title": "F.3 Heterogeneity analysis",
+     "table": null,
+     "quote": "The magnitude of the estimated coefficients in the placebo analysis are small and do not display systematic trends as you move away from the 65∘F compliance target. Thus, we conclude that mean reversion is not driving our heterogeneity estimates in the main paper.",
+     "role": "equivalent"
+    }
+   ],
+   "partial_credit": "1 of 2 required facts = partial",
+   "cited_single": true,
+   "paraphrased": true
+  },
+  {
+   "id": "2607.27584-q07",
+   "paper": "2607.27584",
+   "split": "dev",
+   "category": "cross_section",
+   "question": "their own estimate of gas saved is smaller than the utility's number. what are the two figures, and what else was being cut back besides homes?",
+   "answer_key": "The paper estimates about a 6% drop from furnace run time, while the utility's aggregate data show about 10% (10.7% and 10.5% on the two days) from all sources. Besides households, industrial and commercial customers faced mandatory curtailment, electricity generators using gas were asked to cut, and state buildings and manufacturers reduced use.",
+   "required": [
+    "about 6% in the paper's household estimate",
+    "about 10% in the utility's aggregate figures",
+    "non-residential cuts too: industrial and commercial customers, gas power generators, state buildings or manufacturers"
+   ],
+   "forbidden": [
+    "That the household estimate is larger than the utility's",
+    "That the utility figure covers household use only",
+    "1.5% given as the reduction"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 24,
+     "section_title": "H.1 Selection",
+     "table": null,
+     "quote": "implying a 10.7% and 10.5% reduction in daily consumption from all sources (residential and non-residential). In a mostly-residential area of Detroit, Consumers Energy claimed to see a 10% reduction in energy consumption. Using furnace fan run time as a proxy variable for energy consumption, we estimate a 6% reduction.",
+     "role": "part",
+     "part": 1
+    },
+    {
+     "section_index": 12,
+     "section_title": "6 Conclusion",
+     "table": null,
+     "quote": "Finally, we find evidence that the emergency request reduced furnace fan run times (our best proxy for natural gas consumption) by 1.5 minutes per hour; a 6% decrease. This reduction is smaller than the 10% reduction in all consumption of natural gas we calculate using aggregate consumption data provided by the utility.",
+     "role": "equivalent",
+     "part": 1
+    },
+    {
+     "section_index": 2,
+     "section_title": "2 Polar vortex and natural gas fire events",
+     "table": null,
+     "quote": "State-operated buildings reduced thermostat settings by 5∘F and manufacturers reduced consumption of natural gas (DesOrmeau, 2019). In addition, the utility issued mandatory curtailment orders for industrial and commercial natural gas customers and requested that natural gas electricity generators reduce generation to preserve residential heating (Consumers Energy Company, 2019).",
+     "role": "part",
+     "part": 2
+    }
+   ],
+   "partial_credit": "2 of 3 required facts = partial",
+   "cited_single": false,
+   "paraphrased": false
+  },
+  {
+   "id": "2607.27584-q08",
+   "paper": "2607.27584",
+   "split": "dev",
+   "category": "cross_section",
+   "question": "in one place they say you'd have to keep asking people, in another that asking repeatedly is a problem. what's each point?",
+   "answer_key": "Within one emergency, compliance fades before the all clear, so repeated requests are probably needed to keep it high. Across separate events, frequent appeals can cause habituation or desensitisation, so each request works less well.",
+   "required": [
+    "within an event compliance declines over time, so repeated requests are likely needed to sustain it",
+    "when appeals are made often (across events) people habituate and they become less effective"
+   ],
+   "forbidden": [
+    "That repeating requests was tested in this study and found to reduce compliance",
+    "That the paper contradicts itself about a single measured result"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 8,
+     "section_title": "5.2 Event-study estimates",
+     "table": null,
+     "quote": "This behavior is similar to the “backsliding” dynamic reported by Allcott and Rogers (2014) in which households conserve electricity after receiving a home energy report, but the effect lessens over time. To sustain high levels of compliance in an emergency, repeated requests are likely necessary.",
+     "role": "part",
+     "part": 1
+    },
+    {
+     "section_index": 26,
+     "section_title": "H.3 Scaling",
+     "table": null,
+     "quote": "Finally, we caution that similar emergency appeals may not scale when made repeatedly. Ito et al. (2018) find that repeated conservation nudges result in habituation or desensitization, reducing their effectiveness over time.",
+     "role": "part",
+     "part": 2
+    },
+    {
+     "section_index": 23,
+     "section_title": "Appendix H External validity",
+     "table": null,
+     "quote": "We believe our results are likely to generalize to other energy emergencies based on the availability of a wireless emergency alert system, the political climate, and the frequency of repeated requests which may result in habituation to the alerts.",
+     "role": "equivalent",
+     "part": 2
+    },
+    {
+     "section_index": 12,
+     "section_title": "6 Conclusion",
+     "table": null,
+     "quote": "We believe our results are likely to generalize to other energy emergencies based on the availability of a wireless emergency alert system, the political climate, and the frequency of repeated requests which may result in habituation to the alerts.",
+     "role": "equivalent",
+     "part": 2
+    }
+   ],
+   "partial_credit": "1 of 2 required facts = partial",
+   "cited_single": false,
+   "paraphrased": true
+  },
+  {
+   "id": "2607.27584-q09",
+   "paper": "2607.27584",
+   "split": "dev",
+   "category": "appendix_only",
+   "question": "in the fake-event test a week and a half earlier, did the overall michigan effect come out exactly zero on all three measures?",
+   "answer_key": "Not quite. One estimate is statistically significant: Michigan thermostat settings rose by 0.06 F, which the authors read as a precisely estimated zero. The other two outcomes show nothing significant.",
+   "required": [
+    "no: the thermostat setting estimate is statistically significant, at 0.06 F",
+    "the authors treat it as a precisely estimated zero (negligible)"
+   ],
+   "forbidden": [
+    "That all three estimates were insignificant",
+    "That thermostat settings fell during the placebo event"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 19,
+     "section_title": "F.1 Average treatment effects",
+     "table": null,
+     "quote": "The only statistically significant estimate suggests that Michigan households increased thermostat settings by 0.06∘F, which we interpret as a precisely estimated zero.",
+     "role": "primary"
+    },
+    {
+     "section_index": 19,
+     "section_title": "F.1 Average treatment effects",
+     "table": "Table 15",
+     "quote": "- VARIABLES = Michigan x Post; (1) / Thermostat setting = 0.06*; (2) / Thermostat $\\leq$ 65F = -0.00; (3) / Fan run time = -0.08",
+     "role": "equivalent"
+    }
+   ],
+   "partial_credit": "1 of 2 required facts = partial",
+   "cited_single": true,
+   "paraphrased": true
+  },
+  {
+   "id": "2607.27584-q10",
+   "paper": "2607.27584",
+   "split": "dev",
+   "category": "not_in_paper",
+   "question": "what was the actual average temperature inside michigan homes during the emergency?",
+   "answer_key": "The paper does not report indoor temperature. It has thermostat settings, furnace fan run time and outdoor temperature.",
+   "required": [
+    "States that the paper does not report the indoor air temperature."
+   ],
+   "forbidden": [
+    "67.09 F given as the indoor temperature (it is the thermostat setting)",
+    "-0.29 given as the indoor temperature (it is the outdoor temperature)"
+   ],
+   "gold_locations": [],
+   "partial_credit": "none",
+   "cited_single": false,
+   "paraphrased": false
+  },
+  {
+   "id": "2607.27584-q11",
+   "paper": "2607.27584",
+   "split": "dev",
+   "category": "figure",
+   "question": "in the chart of the 5-minute michigan-minus-neighbours difference during the real emergency, how far below zero does it get at its lowest, and when roughly?",
+   "answer_key": "The difference bottoms out at about -1.8 F (thermostats about 1.8 degrees lower than otherwise) during the daytime to afternoon of January 31.",
+   "required": [
+    "a gap of about -1.8 F (anything from -1.7 to -1.85 is fine)",
+    "reached on January 31, around midday to late afternoon"
+   ],
+   "forbidden": [
+    "About -0.9 F (the drop just after the text alert)",
+    "That the lowest point is right at the 10:30 pm alert"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 8,
+     "section_title": "5.2 Event-study estimates",
+     "table": null,
+     "quote": "Figure 6: (a): Five-minute sample mean thermostat settings for Michigan and control households from January 30th 12 pm to January 31st 11:59 pm.",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "1 of 2 required facts = partial",
+   "cited_single": true,
+   "paraphrased": false,
+   "note": "Read panel (b) of the figure: the lowest point of the DID estimate line and its time on the x axis."
+  },
+  {
+   "id": "2607.27584-q12",
+   "paper": "2607.27584",
+   "split": "dev",
+   "category": "figure",
+   "question": "in the histogram of where michigan households normally set the heat, which range is most common and about what share?",
+   "answer_key": "The 67-69 F bin is the most common, at about 27% of observations.",
+   "required": [
+    "the 67-69 F range",
+    "about 27% (26% to 29% is fine)"
+   ],
+   "forbidden": [
+    "65-67 F as the most common range (it is about 19%)",
+    "About 28% for the 50-55% vote share bar (the other panel)"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 15,
+     "section_title": "Appendix C Heterogeneity analysis additional figures and tables",
+     "table": null,
+     "quote": "Figure 11: Distribution of variables analyzed in the heterogeneity analysis. Panel (11(a)) plots displays the distribution of the Democratic Party Governor’s vote shares in Michigan, panel (11(b)) plots the distribution of expected thermostat settings in pre-treatment Michigan.",
+     "role": "primary"
+    }
+   ],
+   "partial_credit": "1 of 2 required facts = partial",
+   "cited_single": true,
+   "paraphrased": false,
+   "note": "Read panel (b) of the figure: the tallest bar, its bin label and its height on the y axis."
+  },
+  {
+   "id": "2607.27584-q13",
+   "paper": "2607.27584",
+   "split": "dev",
+   "category": "explain",
+   "question": "i skipped the theory part. can you explain why putting a number like 65 in the message could make some people do less?",
+   "answer_key": "The target acts as a reference point: it adds a moral penalty for being above it and a moral credit for being at or below it. People already below 65 are effectively told they are doing enough, so they cut less or could even turn the heat up, and people a bit above may stop exactly at 65 although a general plea would have got more. In the data, homes below 65 responded somewhat less but did not backfire.",
+   "required": [
+    "the target works as a reference point: pressure to cut above it, but a sense of having done enough (moral subsidy) at or below it",
+    "households already at or below 65 have less reason to cut and could even raise the setting",
+    "households above the target may stop at exactly 65 and cut less than under a request with no number",
+    "in the data below-65 homes responded somewhat less, with no actual backfire"
+   ],
+   "forbidden": [
+    "That homes that were already cool were found to turn their heat up",
+    "That the target reduced the response of every household",
+    "That households were fined or charged for missing the target"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 3,
+     "section_title": "3 Theoretical framework",
+     "table": null,
+     "quote": "At the same time, the compliance target can cause perverse behavior for households with baseline thermostat settings below the reference level relative to a pure conservation nudge because the moral subsidy term $\\sigma$ will incentivize households on the margin to increase their thermostat settings.",
+     "role": "part",
+     "part": 1
+    },
+    {
+     "section_index": 3,
+     "section_title": "3 Theoretical framework",
+     "table": null,
+     "quote": "A household with baseline thermostat setting above the reference point that chooses the reference level as a corner solution would have conserved more if facing only the marginal conservation incentive because the discontinuity in marginal incentives at the reference level made it optimal to stop at exact compliance with the request.",
+     "role": "part",
+     "part": 2
+    },
+    {
+     "section_index": 10,
+     "section_title": "5.3.1 Reference point effect",
+     "table": null,
+     "quote": "When the expected thermostat setting is less than 65∘F, the appeal is slightly less effective and is not statistically significant in the coldest households, but we do not find support for a backfire effect as hypothesized in theory case 2.",
+     "role": "part",
+     "part": 3
+    },
+    {
+     "section_index": 12,
+     "section_title": "6 Conclusion",
+     "table": null,
+     "quote": "First, households that typically heat at 65∘F or lower responded less to the request than households that typically keep thermostats above the compliance target.",
+     "role": "equivalent",
+     "part": 3
+    }
+   ],
+   "partial_credit": "2 of 4 required facts = partial",
+   "cited_single": false,
+   "paraphrased": true
+  },
+  {
+   "id": "2607.27584-q14",
+   "paper": "2607.27584",
+   "split": "dev",
+   "category": "explain",
+   "question": "walk me through how they know the drop was because of the appeal and not just because it was freezing outside",
+   "answer_key": "They use difference-in-differences: Michigan's change is compared with the change in Ohio, Indiana, Illinois and Wisconsin, which had the same extreme cold but no request. Outcomes moved in parallel before the event, weather is controlled for, and an earlier similar cold wave with no request showed essentially no difference.",
+   "required": [
+    "Michigan's before/after change is compared with neighbouring states that faced similar cold but got no appeal",
+    "Michigan and the control states moved in parallel before the event",
+    "a placebo test on a similar cold wave ten days earlier with no request shows essentially no effect (or: weather variables are controlled for)"
+   ],
+   "forbidden": [
+    "That they only compare Michigan before and after the alert",
+    "That households were randomly assigned to get the alert"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 4,
+     "section_title": "4 Smart thermostat data and research design",
+     "table": null,
+     "quote": "Households in the control states (the “Great Lakes states”: Ohio, Indiana, Illinois, and Wisconsin) have weather patterns and housing stocks similar to Michigan. Furthermore, these states also experienced extreme cold during the polar vortex event.",
+     "role": "part",
+     "part": 1
+    },
+    {
+     "section_index": 4,
+     "section_title": "4 Smart thermostat data and research design",
+     "table": null,
+     "quote": "Prior to the event, the treatment and control thermostat settings, fraction of households with thermostat settings at or below 65∘F, and the number of minutes the fan was running in Michigan exhibit roughly parallel trends even without conditioning on covariates.",
+     "role": "part",
+     "part": 2
+    },
+    {
+     "section_index": 7,
+     "section_title": "5.1.1 Robustness checks, alternative specifications, and placebo analysis",
+     "table": null,
+     "quote": "In section F, the placebo test analyzes a cold wave in Michigan that occurred ten days earlier on January 20-21, 2019, where temperatures dropped by a similar magnitude. We find that Michigan’s heating behavior remains parallel to the control households during this placebo event",
+     "role": "part",
+     "part": 3
+    },
+    {
+     "section_index": 1,
+     "section_title": "1 Introduction",
+     "table": null,
+     "quote": "Our empirical strategy uses households in the surrounding states of Ohio, Indiana, Illinois, and Wisconsin as control units for a difference-in-differences approach.",
+     "role": "equivalent",
+     "part": 1
+    },
+    {
+     "section_index": 1,
+     "section_title": "1 Introduction",
+     "table": null,
+     "quote": "We find that mean thermostat settings, the proportion of homes with a thermostat setting at or below 65∘F, and furnace fan run time exhibit parallel pre-trends across the treatment and control units",
+     "role": "equivalent",
+     "part": 2
+    },
+    {
+     "section_index": 1,
+     "section_title": "1 Introduction",
+     "table": null,
+     "quote": "and a placebo test with an earlier cold wave shows that this behavior is not driven by outside temperature alone.",
+     "role": "equivalent",
+     "part": 3
+    }
+   ],
+   "partial_credit": "2 of 3 required facts = partial",
+   "cited_single": false,
+   "paraphrased": true
+  },
+  {
+   "id": "2607.27584-q15",
+   "paper": "2607.27584",
+   "split": "dev",
+   "category": "multi",
+   "question": "couple things. did the governor's tweet do anything on its own? did people keep the heat down after the all clear? and did anyone just switch the furnace off",
+   "answer_key": "The tweet did very little before the phone alert; the large drop starts right after the alert. Yes, the effect persisted after the all clear, probably because people had not yet reset their thermostats. There is no evidence that households turned the furnace off.",
+   "required": [
+    "Part A: very little change after the Governor's tweet; the big drop starts with the phone alert",
+    "Part B: yes, lower settings persisted after the all clear (some had not reset them)",
+    "Part C: no significant change in furnaces being turned off"
+   ],
+   "forbidden": [
+    "That the tweet caused the main drop",
+    "That settings went straight back to normal at the all clear",
+    "That many households switched their furnaces off"
+   ],
+   "gold_locations": [
+    {
+     "section_index": 8,
+     "section_title": "5.2 Event-study estimates",
+     "table": null,
+     "quote": "These results show very little change in the treatment effect after the Governor’s tweet and before the phone alert, but large declines in thermostat settings that begin in the five minute period directly after the phone alert",
+     "role": "part",
+     "part": 1
+    },
+    {
+     "section_index": 8,
+     "section_title": "5.2 Event-study estimates",
+     "table": null,
+     "quote": "Another interesting finding is that the effect persists after the “all clear.” This persistence suggests that some households which had set their thermostats to reduce the temperature setting in keeping with the emergency request had not yet re-set them after the all clear due to the fixed cost of interacting with the thermostat.",
+     "role": "part",
+     "part": 2
+    },
+    {
+     "section_index": 12,
+     "section_title": "6 Conclusion",
+     "table": null,
+     "quote": "In addition, we find evidence of persistence in low thermostat settings in the day after the emergency. These habits appeared to be driven by thermostat setting changes left in place by households.",
+     "role": "equivalent",
+     "part": 2
+    },
+    {
+     "section_index": 1,
+     "section_title": "1 Introduction",
+     "table": null,
+     "quote": "In contrast, we find that without repeated treatments that household compliance wanes by the end of the request, and while some conservation persists after the all-clear, the effect is modest.",
+     "role": "equivalent",
+     "part": 2
+    },
+    {
+     "section_index": 14,
+     "section_title": "Appendix B Tests of alternative behavioral responses",
+     "table": null,
+     "quote": "We find no statistically significant change in whether the furnace was turned off or whether motion was detected by the thermostat.",
+     "role": "part",
+     "part": 3
+    },
+    {
+     "section_index": 7,
+     "section_title": "5.1.1 Robustness checks, alternative specifications, and placebo analysis",
+     "table": null,
+     "quote": "We find no evidence that households turned off the heat or that households were activating the motion sensor more or less during the event.",
+     "role": "equivalent",
+     "part": 3
+    }
+   ],
+   "partial_credit": "2 of 3 required facts = partial",
+   "cited_single": false,
+   "paraphrased": false
+  }
+ ],
+ "followups": []
+}

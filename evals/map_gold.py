@@ -306,13 +306,22 @@ def main(argv=None):
     ap.add_argument("--goldens", required=True)
     ap.add_argument("--blocks", required=True)
     ap.add_argument("--out", required=True)
+    ap.add_argument("--final-run", action="store_true", help="required for a held-out paper's goldens")
     a = ap.parse_args(argv)
+    refusal = "refusing: these are a held-out paper's goldens; --final-run maps them, once, at the very end"
+    # by file name first, so a held-out file is not even opened
+    if not a.final_run and common.split_of(Path(a.goldens).stem) == "heldout":
+        print(refusal, file=sys.stderr)
+        return 2
     try:
         goldens = json.loads(Path(a.goldens).read_text(encoding="utf-8"))
         blocks = json.loads(Path(a.blocks).read_text(encoding="utf-8"))
         goldens["questions"], goldens["followups"]
     except (OSError, ValueError, KeyError) as e:
         print(f"cannot read the input files: {type(e).__name__}", file=sys.stderr)
+        return 2
+    if not a.final_run and common.split_of(str(goldens.get("paper"))) == "heldout":
+        print(refusal, file=sys.stderr)
         return 2
     if not isinstance(blocks, dict) or blocks.get("schema") != 1 or not isinstance(blocks.get("blocks"), list):
         print("blocks.json is not schema 1 (needs \"schema\": 1 and a \"blocks\" list)", file=sys.stderr)

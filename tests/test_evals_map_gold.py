@@ -261,6 +261,21 @@ def test_unmatched_quotes_are_counted_by_what_they_are():
     assert c["none_by"] == {"table row": 1, "math": 1, "text": 1} and c["table_row"] == 0
 
 
+def test_held_out_goldens_are_refused_without_the_flag(tmp_path, capsys, monkeypatch):
+    blocks = tmp_path / "blocks.json"
+    blocks.write_text(json.dumps(doc(blk(1, Q))))
+    out = tmp_path / "map.json"
+    monkeypatch.setattr(map_gold.common, "HELDOUT_PAPERS", ("0000.00000",))
+    by_name = tmp_path / "0000.00000.json"            # refused by name, so this is never read
+    by_name.write_text("not json")
+    by_content = tmp_path / "renamed.json"
+    by_content.write_text(json.dumps({"paper": "0000.00000", "questions": [], "followups": []}))
+    for f in (by_name, by_content):
+        assert map_gold.main(["--goldens", str(f), "--blocks", str(blocks), "--out", str(out)]) == 2
+        assert "held-out" in capsys.readouterr().err and not out.exists()
+    assert map_gold.main(["--goldens", str(by_content), "--blocks", str(blocks), "--out", str(out), "--final-run"]) == 0
+
+
 def test_a_library_id_in_blocks_json_is_not_a_paper_mismatch(tmp_path, capsys):
     out = tmp_path / "m.json"
     b = json.loads(BLOCKS.read_text())
