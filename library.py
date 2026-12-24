@@ -20,6 +20,10 @@ Only one process at a time parses: it holds an exclusive lock on <library>/.lock
 (the app for its whole life, `library.py add` while it parses; it parses serially). A process that
 cannot get the lock only stores the PDFs; the one that holds it picks them up.
 
+Table readings (tableread.py) replace the parser's table text once every table of a paper has one (`tables_version`
+in meta.json). A ready paper made by another version of the parser is parsed again in the background and swapped in
+when complete, under the app's question lock; readings, chats and highlights follow the new block ids.
+
 The PDF and everything parsed from it are untrusted. An id is never joined into
 a path unless it is valid and names a package folder that already exists.
 """

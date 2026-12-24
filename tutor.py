@@ -9,6 +9,13 @@ arXiv download the user asks for.
 
 Every token count shown to the user is measured with the engine's /tokenize,
 never estimated.
+
+Endpoints: /api/papers... (the library; each entry's table and Prepare state is fixed words and counts, never paper
+text), /api/chats... and POST /api/chat (a saved and a stateless form), GET /api/models (never file names) and
+POST /api/models/select {id}: 202 a switch began, 200 that model is already loaded or loading, 404 unknown, 400 bad
+body, 409 with a `code` (busy, switching, unavailable, memory, closing); progress is read from GET /api/models. A
+question with no model loaded gets a 503 that says what to do. A question, a switch and a paper delete call
+yield_tables() before they take the question lock.
 """
 import argparse
 import base64
