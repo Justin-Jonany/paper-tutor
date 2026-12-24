@@ -285,6 +285,15 @@ Decided by the owner ("make a pr that cleans everything up, removing unnecessary
 - `ingest.py` moved to `evals/`: it only makes the parse-quality reference.
 - Unused functions, constants, parameters and imports.
 
+### 2026-12-24 — The final held-out test, and what it settles
+
+Run once on commit 9c91604 with the rules fixed beforehand (three setups, two models, one run each, judge Claude Sonnet, exact McNemar on three planned pairs per model). 594 answers, all labelled; the scores were recounted from the raw grades. Right of 84 short / 15 long / 99: 9B prepared with Claude 78 / 10 / 88, not prepared 76 / 11 / 87, whole 74 / 10 / 84; 27B 83 / 12 / 95, 82 / 13 / 95, 82 / 11 / 93. Every planned pair has p of 0.42 or more.
+- Lean without a pack does as well as the other two, so `--context auto` stays the default and Prepare stays optional. The gain of Claude's pack on the 9B seen on the development questions (66 against 59 of 71, p = 0.04) did not repeat (88 against 87). The development runs were made on 966669c, before a fix for tool calls printed as text; how much that explains was not measured.
+- Offline Prepare was not part of it (no gain on the development questions). It stays as an option for a paper that must not leave the machine; it is not tuned further.
+- Weak spots: figure questions 0 of 2 in all six runs, the 9B's table look-ups 12 to 14 of 17.
+- One run (27B, prepared) was stopped by the memory guard after 19 answers and resumed; one question cut mid-answer and 19 that got no connection were asked again. Seconds were measured on a machine that was swapping and are not compared.
+- The held-out questions are now used. A later change needs new ones for a fair final test.
+
 ## Status log
 
 - 2026-12-02: repo created (private), initial commit pushed, plan written. The three profile files, models, papers, logs and data are ignored by git.
